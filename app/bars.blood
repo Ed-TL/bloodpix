@@ -3,6 +3,10 @@ namespace bloodpix
 
 const TOOL_PT: f32 = 36.0
 const TOOL_GAP: f32 = 4.0
+/// How many tools paint. The ones that select come after a line.
+const PAINT_TOOLS: u64 = 6u64
+/// The room that line takes.
+const TOOL_BREAK: f32 = 13.0
 
 /// A tool as the tool bar lists it.
 struct ToolItem { tool: pix.Tool, icon: Icon, name: str, keys: str }
@@ -19,6 +23,9 @@ fn tool_items(a: App) -> Vec<ToolItem> {
         ToolItem { tool: .Shape, icon: shape, name: "Shape", keys: "R" },
         ToolItem { tool: .Fill, icon: .Fill, name: "Fill", keys: "G" },
         ToolItem { tool: .Picker, icon: .Picker, name: "Eyedropper", keys: "I" },
+        ToolItem { tool: .Select, icon: .Dashed { round: a.tools.select_shape == .Ellipse }, name: "Select", keys: "M" },
+        ToolItem { tool: .Lasso, icon: .Lasso, name: "Lasso", keys: "Q" },
+        ToolItem { tool: .Wand, icon: .Wand, name: "Magic wand", keys: "W" },
     ]
 }
 
@@ -31,7 +38,7 @@ fn tool_bar(mut v: ui.View<Msg>, a: App) {
     let st = v.style(ui.Style { pad: ui.Insets.xy((TOOLS_W - TOOL_PT) * 0.5, 8.0) })
     v.stack("tools", ui.Box { style: st, w: .Fixed { pt: TOOLS_W }, h: .Fill }) { mut v =>
         // One plate slides behind the icons to the chosen tool.
-        let y = v.spring("plate", chosen.to_f32() * (TOOL_PT + TOOL_GAP), motion.SWIFT)
+        let y = v.spring("plate", chosen.to_f32() * (TOOL_PT + TOOL_GAP) + (if chosen >= PAINT_TOOLS { TOOL_BREAK } else { 0.0 }), motion.SWIFT)
         v.col("rail", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.decorative()
             v.spacer("above", .Fill, .Fixed { pt: y })
@@ -39,6 +46,10 @@ fn tool_bar(mut v: ui.View<Msg>, a: App) {
         }
         v.col("items", ui.Box { w: .Fill, h: .Fill, gap: TOOL_GAP }) { mut v =>
             for i in 0..items.len() {
+                if i == PAINT_TOOLS {
+                    let around = v.style(ui.Style { pad: ui.Insets.xy(8.0, (TOOL_BREAK - TOOL_GAP - 1.0) * 0.5) })
+                    v.col("break", ui.Box { style: around, w: .Fill, h: .Fixed { pt: TOOL_BREAK - TOOL_GAP } }) { mut v => line_h(mut v, "line") }
+                }
                 tool_button(mut v, a, items[i], i == chosen)
             }
         }
@@ -73,6 +84,7 @@ fn top_bar(mut v: ui.View<Msg>, a: App) {
         v.row("menus", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
             menu_button(mut v, a, "File", .File)
             menu_button(mut v, a, "Edit", .Edit)
+            menu_button(mut v, a, "Select", .Select)
             menu_button(mut v, a, "Layer", .Layer)
             menu_button(mut v, a, "View", .View)
         }
@@ -103,9 +115,31 @@ fn tool_options(mut v: ui.View<Msg>, a: App) {
             if !a.tools.filled { brush_options(mut v, a, false) }
         }
         .Fill => ui.kit.segments(mut v, "reach", ["Connected", "Whole layer"], if a.tools.fill_all { 1u64 } else { 0u64 }, 188.0, DARK) { i => Msg.SetFillAll { all: i == 1u64 } }
-        .Picker => v.text("help", "Click takes the foreground colour, right click the background colour.", text_style(mut v, 12.0, ui.FACE_REGULAR, t.muted))
+        .Picker => tool_help(mut v, "Click takes the foreground colour, right click the background colour.")
+        .Select => {
+            ui.kit.segments(mut v, "select_shape", ["Rectangle", "Ellipse"], if a.tools.select_shape == .Rectangle { 0u64 } else { 1u64 }, 156.0, DARK) { i =>
+                Msg.SelectWith { shape: if i == 0u64 { .Rectangle } else { .Ellipse } }
+            }
+            tool_help(mut v, move_help(a, "Shift keeps the sides equal."))
+        }
+        .Lasso => tool_help(mut v, move_help(a, "Draw around the pixels to select."))
+        .Wand => {
+            ui.kit.segments(mut v, "wand_reach", ["Connected", "Whole layer"], if a.tools.wand_all { 1u64 } else { 0u64 }, 188.0, DARK) { i => Msg.SetWandAll { all: i == 1u64 } }
+            v.row("tolerance", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                v.text("label", "Tolerance", text_style(mut v, 12.0, ui.FACE_REGULAR, t.muted))
+                slider(mut v, "track", "Tolerance", a.tools.tolerance.to_f32() / 255.0, 1.0 / 255.0, 128.0) { at, _done =>
+                    Msg.SetTolerance { value: (at * 255.0).round().to_i64() }
+                }
+                v.text_box("value", "${a.tools.tolerance}", .Fixed { pt: 28.0 }, .Hug, number_style(mut v, 12.0, t.text, .Left))
+            }
+        }
     }
 }
+
+/// What to do with a selection once there is one, or else `first`.
+fn move_help(a: App, first: str) -> str { if a.doc.selection.is_empty() { first.clone() } else { "Drag the selection or press the arrow keys to move its pixels." } }
+
+fn tool_help(mut v: ui.View<Msg>, text: str) { v.text("help", text, text_style(mut v, 12.0, ui.FACE_REGULAR, ink().muted)) }
 
 fn brush_options(mut v: ui.View<Msg>, a: App, tips: bool) {
     let t = ink()

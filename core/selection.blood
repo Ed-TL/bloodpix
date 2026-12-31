@@ -1,0 +1,157 @@
+/// Which pixels edits may touch. Holds only the box around them, so a selection moves without any of it being copied.
+namespace pix
+
+/// A corner of the outline, in pixels from the corner of the selection's box.
+@derive(Copy, Eq, Show)
+pub struct Corner { x: u16, y: u16 }
+
+/// The default selects nothing.
+pub struct Selection {
+    /// The box around the selected pixels.
+    area: Rect = Rect {}
+    count: u64 = 0u64
+    /// One byte for each pixel of `area`, 1 where it's selected.
+    mask: Vec<u8> = []
+    /// Closed loops around the selected pixels, which are at the right hand all the way. Loop `i` ends before corner `ends[i]`.
+    corners: Vec<Corner> = []
+    ends: Vec<u64> = []
+}
+
+/// The outline can start anywhere, so it doesn't count.
+impl std.Eq for Selection {
+    fn eq(a: Selection, b: Selection) -> bool { a.area == b.area && a.mask == b.mask }
+}
+
+/// Selects the pixels of `runs` that are inside a `w` by `h` image. The runs mustn't overlap.
+pub fn Selection.from_runs(runs: [Run], w: i64, h: i64) -> Selection {
+    let area = Rect {}
+    for r in runs { area = area.join(run_box(r, w, h)) }
+    if area.is_empty() { return Selection {} }
+    let s = Selection { area, mask: Vec.filled<u8>((area.w() * area.h()).to_u64(), 0u8) }
+    for r in runs {
+        let c = run_box(r, w, h)
+        if c.is_empty() { continue }
+        let from = s.index(c.x0, c.y0)
+        let n = c.w().to_u64()
+        std.slice.fill(mut s.mask.slice_mut(from, from + n), 1u8)
+        s.count += n
+    }
+    // Every loop goes down somewhere, and that's at the end of a run.
+    let seen = Vec.filled<u8>(s.mask.len(), 0u8)
+    for r in runs {
+        let c = run_box(r, w, h)
+        if c.is_empty() || s.has(c.x1, c.y0) || seen[s.index(c.x1 - 1, c.y0)] != 0u8 { continue }
+        s.follow(c.x1 - area.x0, c.y0 - area.y0, mut seen)
+    }
+    s
+}
+
+fn run_box(r: Run, w: i64, h: i64) -> Rect { Rect { x0: r.x0, y0: r.y, x1: r.x1, y1: r.y + 1 }.clip(w, h) }
+
+/// Every pixel of a `w` by `h` image.
+pub fn Selection.whole(w: i64, h: i64) -> Selection {
+    let runs: Vec<Run> = []
+    add_filled_box(mut runs, Point {}, Point { x: w - 1, y: h - 1 })
+    Selection.from_runs(runs, w, h)
+}
+
+@inline pub fn Selection.is_empty(s: Selection) -> bool { s.count == 0u64 }
+
+/// Whether the selected pixels fill their box.
+pub fn Selection.is_box(s: Selection) -> bool { s.count == s.mask.len() }
+
+@inline
+fn Selection.index(s: Selection, x: i64, y: i64) -> u64 { ((y - s.area.y0) * (s.area.x1 - s.area.x0) + x - s.area.x0).to_u64() }
+
+@inline
+pub fn Selection.has(s: Selection, x: i64, y: i64) -> bool {
+    x >= s.area.x0 && y >= s.area.y0 && x < s.area.x1 && y < s.area.y1 && s.mask[s.index(x, y)] != 0u8
+}
+
+/// Whether an edit may touch the pixel. With nothing selected it may touch them all.
+@inline
+pub fn Selection.allows(s: Selection, x: i64, y: i64) -> bool { s.count == 0u64 || s.has(x, y) }
+
+/// The pixels of `area` that are selected, or those that aren't.
+fn Selection.runs_in(s: Selection, area: Rect, selected: bool) -> Vec<Run> {
+    let out: Vec<Run> = []
+    for y in area.y0..area.y1 {
+        let x = area.x0
+        while x < area.x1 {
+            if s.has(x, y) != selected {
+                x += 1
+                continue
+            }
+            let x0 = x
+            while x < area.x1 && s.has(x, y) == selected { x += 1 }
+            out.push(Run { y, x0, x1: x })
+        }
+    }
+    out
+}
+
+pub fn Selection.runs(s: Selection) -> Vec<Run> { s.runs_in(s.area, true) }
+
+/// What isn't selected in a `w` by `h` image. The opposite of nothing is everything.
+pub fn Selection.inverted(s: Selection, w: i64, h: i64) -> Selection {
+    Selection.from_runs(s.runs_in(Rect { x0: 0, y0: 0, x1: w, y1: h }, false), w, h)
+}
+
+/// The part inside a `w` by `h` image.
+pub fn Selection.clipped(s: Selection, w: i64, h: i64) -> Selection {
+    if s.area.clip(w, h) == s.area { s.clone() } else { Selection.from_runs(s.runs(), w, h) }
+}
+
+/// About how much memory it takes.
+pub fn Selection.bytes(s: Selection) -> u64 { s.mask.len() + s.corners.len() * 4u64 + s.ends.len() * 8u64 }
+
+/// Whether the pixel at `x`, `y` of the box is selected.
+@inline
+fn Selection.inner(s: Selection, x: i64, y: i64, w: i64, h: i64) -> bool {
+    x >= 0 && y >= 0 && x < w && y < h && s.mask[(y * w + x).to_u64()] != 0u8
+}
+
+/// Adds the loop that goes down along the right side of the pixel at `x0 - 1`, `y0` of the box. `seen` has a 1 for each
+/// pixel whose right side a loop has been along.
+fn Selection.follow(mut s: Selection, x0: i64, y0: i64, mut seen: Vec<u8>) {
+    let w = s.area.w()
+    let h = s.area.h()
+    let x = x0
+    let y = y0
+    // Right, down, left, up.
+    let way: u64 = 1
+    loop {
+        // The two pixels ahead, at the right and the left hand.
+        let right = false
+        let left = false
+        match way {
+            0u64 => {
+                x += 1
+                right = s.inner(x, y, w, h)
+                left = s.inner(x, y - 1, w, h)
+            }
+            1u64 => {
+                seen[(y * w + x - 1).to_u64()] = 1u8
+                y += 1
+                right = s.inner(x - 1, y, w, h)
+                left = s.inner(x, y, w, h)
+            }
+            2u64 => {
+                x -= 1
+                right = s.inner(x - 1, y - 1, w, h)
+                left = s.inner(x - 1, y, w, h)
+            }
+            _ => {
+                y -= 1
+                right = s.inner(x, y - 1, w, h)
+                left = s.inner(x - 1, y - 1, w, h)
+            }
+        }
+        // Pixels that only touch at a corner get loops of their own, as this turns right first.
+        let next = if !right { (way + 1u64) % 4u64 } else if left { (way + 3u64) % 4u64 } else { way }
+        if next != way { s.corners.push(Corner { x: x.to_u16(), y: y.to_u16() }) }
+        way = next
+        if x == x0 && y == y0 && way == 1u64 { break }
+    }
+    s.ends.push(s.corners.len())
+}

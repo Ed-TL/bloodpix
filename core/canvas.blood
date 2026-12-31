@@ -1,4 +1,5 @@
-/// Draws the canvas area: the blended image at any zoom, the checkerboard behind it, the pixel grid and the brush.
+/// Draws the canvas area: the blended image at any zoom, the checkerboard behind it, the pixel grid, the selection's
+/// outline and the brush.
 /// Keeps its pixels between frames and redraws only what changed.
 namespace pix
 
@@ -6,9 +7,14 @@ namespace pix
 @derive(Copy, Eq)
 pub struct Cursor { at: Point, brush: Brush, tint: Option<Color> }
 
-/// Everything besides the document that the canvas's look depends on. `scale` is screen pixels per point.
+/// Everything besides the document that the canvas's look depends on. `scale` is screen pixels per point. `march` is how
+/// far the outline's dashes have moved, in 256ths of the way from one dash to the next.
 @derive(Copy, Eq)
-pub struct Look { pose: Pose, scale: f64 = 1.0, grid: bool = false, cursor: Option<Cursor> = .None }
+pub struct Look { pose: Pose, scale: f64 = 1.0, grid: bool = false, cursor: Option<Cursor> = .None, march: u32 = 0u32 }
+
+/// A screen pixel of the outline: its place in the picture, and how far along its loop it is, in the same 256ths.
+@derive(Copy)
+struct Ant { at: u32, along: u32 }
 
 pub struct Canvas {
     w: i64 = 0
@@ -24,6 +30,16 @@ pub struct Canvas {
     priv columns: Vec<u64> = []
     priv checks: Vec<u32> = []
     priv rules: Vec<bool> = []
+    priv row: Vec<u32> = []
+    /// The outline of the selection as it's on the screen, and the area it's in.
+    priv ants: Vec<Ant> = []
+    priv ants_area: Rect = Rect {}
+    /// The revision of the selection and the length of the path that `ants` shows.
+    priv ants_rev: u64 = 0u64
+    priv ants_path: u64 = 0u64
+    /// The colours from one dash to the next.
+    priv dash: Vec<u32> = []
+    priv dash_px: f64 = 0.0
 }
 
 /// An empty canvas. The first `draw` gives it its size.
@@ -61,13 +77,28 @@ fn contrast(c: u32) -> u32 {
     if light >= 32768u32 { 0xff000000u32 } else { 0xffffffffu32 }
 }
 
-/// Blends the visible layers of `r` into `out`.
-fn flatten(d: Document, r: Rect, mut out: Image) {
+/// Blends the visible layers of `r` into `out`. `row` is room to work in.
+fn flatten(d: Document, r: Rect, mut out: Image, mut row: Vec<u32>) {
     out.erase(r)
     let first = true
-    for l in d.layers {
+    for n in 0u64..d.layers.len() {
+        let l = d.layers[n]
         if !l.visible || l.opacity == 0u8 { continue }
         let opacity = l.opacity.to_u32()
+        if d.lifts(n) {
+            if row.len() != d.w.to_u64() { row = Vec.filled<u32>(d.w.to_u64(), 0u32) }
+            for y in r.y0..r.y1 {
+                d.seen_row(n, y, r.x0, r.x1, mut row)
+                let to = out.index(0, y)
+                for x in r.x0.to_u64()..r.x1.to_u64() {
+                    let p = row[x]
+                    if p >> 24u32 == 0u32 { continue }
+                    out.px[to + x] = if first && opacity == 255u32 { p } else { blend_over(out.px[to + x], p, opacity) }
+                }
+            }
+            first = false
+            continue
+        }
         for y in r.y0..r.y1 {
             let from = out.index(r.x0, y)
             let to = out.index(r.x1, y)
@@ -126,7 +157,7 @@ fn halve(full: Image, r: Rect, mut half: Image) {
 
 /// Brings the blended image up to date in `r`, and the halved copies that exist with it.
 fn Canvas.refresh(mut c: Canvas, d: Document, r: Rect) {
-    flatten(d, r, mut c.levels[0])
+    flatten(d, r, mut c.levels[0], mut c.row)
     let part = r
     for i in 1u64..c.levels.len() {
         part = Rect { x0: part.x0 / 2, y0: part.y0 / 2, x1: (part.x1 + 1) / 2, y1: (part.y1 + 1) / 2 }
@@ -169,8 +200,9 @@ fn cursor_area(look: Look) -> Rect {
     Rect { x0: r.x0 - 1, y0: r.y0 - 1, x1: r.x1 + 1, y1: r.y1 + 1 }
 }
 
-/// Brings the canvas up to date. False if nothing changed, so there's nothing to upload.
-pub fn Canvas.draw(mut c: Canvas, mut d: Document, w: i64, h: i64, look: Look) -> bool requires w > 0 && h > 0 {
+/// Brings the canvas up to date. False if nothing changed, so there's nothing to upload. `path` is a lasso being drawn, by
+/// its pixel corners. It only grows, or starts over empty.
+pub fn Canvas.draw(mut c: Canvas, mut d: Document, w: i64, h: i64, look: Look, path: [Point] = []) -> bool requires w > 0 && h > 0 {
     let all = w != c.w || h != c.h || c.levels.is_empty()
         || look.pose != c.look.pose || look.scale != c.look.scale || look.grid != c.look.grid
     let damage = d.take_damage()
@@ -189,7 +221,9 @@ pub fn Canvas.draw(mut c: Canvas, mut d: Document, w: i64, h: i64, look: Look) -
             all = true
         }
     }
-    if !all && changed.is_empty() && look.cursor == c.look.cursor { return false }
+    let moved = d.selection_rev != c.ants_rev || path.len != c.ants_path
+    let marched = look.march != c.look.march && !c.ants.is_empty()
+    if !all && !moved && !marched && changed.is_empty() && look.cursor == c.look.cursor { return false }
 
     if w != c.w || h != c.h {
         c.w = w
@@ -213,16 +247,151 @@ pub fn Canvas.draw(mut c: Canvas, mut d: Document, w: i64, h: i64, look: Look) -
             x0: changed.x0 / block * block, y0: changed.y0 / block * block
             x1: (changed.x1 + block - 1) / block * block, y1: (changed.y1 + block - 1) / block * block
         }
+        let dirty = Rect {}
         if !changed.is_empty() {
             let r = on_screen(look.pose, spread)
-            c.redraw(d, level, Rect { x0: r.x0 - 1, y0: r.y0 - 1, x1: r.x1 + 1, y1: r.y1 + 1 })
+            dirty = Rect { x0: r.x0 - 1, y0: r.y0 - 1, x1: r.x1 + 1, y1: r.y1 + 1 }
         }
+        // The old outline goes. It's mostly where pixels have moved from, so the two are drawn as one.
+        if moved { dirty = dirty.join(c.ants_area) }
+        c.redraw(d, level, dirty)
         // The old brush goes, and the area under the new one must be clean before it's tinted.
         c.redraw(d, level, old)
         c.redraw(d, level, cursor_area(look))
     }
+    if all || moved {
+        c.ants_rev = d.selection_rev
+        c.ants_path = path.len
+        c.lay_ants(d.selection, path)
+    }
+    c.draw_ants()
     c.draw_cursor()
     true
+}
+
+// ---- The selection's outline
+
+/// The way from one dash to the next.
+priv const DASH_PT: f64 = 8.0
+priv const DASH_LIGHT: u32 = 0xffffffffu32
+priv const DASH_DARK: u32 = 0xff26211fu32
+
+/// Finds the screen pixels of the outline, and of the lasso's path.
+fn Canvas.lay_ants(mut c: Canvas, s: Selection, path: [Point]) {
+    c.ants.clear()
+    c.ants_area = Rect {}
+    if s.is_empty() && path.len < 2u64 { return }
+    let pose = c.look.pose
+    let loop_pts: Vec<Point> = []
+    // Where each column and row of the selection's box starts on the screen.
+    let xs: Vec<i64> = []
+    let ys: Vec<i64> = []
+    for x in s.area.x0..s.area.x1 + 1 { xs.push(edge(pose.x, pose.zoom, x)) }
+    for y in s.area.y0..s.area.y1 + 1 { ys.push(edge(pose.y, pose.zoom, y)) }
+    let i: u64 = 0
+    for end in s.ends {
+        loop_pts.clear()
+        // Loops that the screen shows no part of are left out.
+        let r = Rect { x0: c.w, y0: c.h, x1: 0, y1: 0 }
+        while i < end {
+            let k = s.corners[i]
+            let p = Point { x: xs[k.x.to_u64()], y: ys[k.y.to_u64()] }
+            r = Rect { x0: std.num.min(r.x0, p.x), y0: std.num.min(r.y0, p.y), x1: std.num.max(r.x1, p.x), y1: std.num.max(r.y1, p.y) }
+            loop_pts.push(p)
+            i += 1u64
+        }
+        if r.x0 < c.w && r.y0 < c.h && r.x1 >= 0 && r.y1 >= 0 { c.lay_loop(loop_pts) }
+    }
+    if path.len < 2u64 { return }
+    loop_pts.clear()
+    for p in path { loop_pts.push(Point { x: edge(pose.x, pose.zoom, p.x), y: edge(pose.y, pose.zoom, p.y) }) }
+    c.lay_loop(loop_pts)
+}
+
+/// How many pixels a line takes.
+@inline
+fn pixels_along(a: Point, b: Point) -> i64 { std.num.max((b.x - a.x).abs(), (b.y - a.y).abs()) }
+
+/// Adds a closed loop. The points lie between pixels, and the line runs at their right hand. The dashes are stretched a
+/// little so that a whole number of them goes around.
+fn Canvas.lay_loop(mut c: Canvas, pts: [Point]) {
+    let length = pixels_along(pts[pts.len - 1u64], pts[0])
+    for i in 1u64..pts.len { length += pixels_along(pts[i - 1u64], pts[i]) }
+    if length == 0 {
+        // Too small to have an inside at this zoom.
+        c.add_ant(pts[0].x, pts[0].y, 0u32)
+        return
+    }
+    let dashes = std.num.max((length.to_f64() / (DASH_PT * c.look.scale)).round().to_u64(), 1u64)
+    // 256ths of a dash per pixel, times 65536.
+    let rate = ((dashes * 256u64) << 16u64) / length.to_u64()
+    let thick = std.num.max(c.look.scale.round().to_i64(), 1i64)
+    let done: i64 = 0
+    for i in 0u64..pts.len {
+        let a = pts[i]
+        let b = pts[(i + 1u64) % pts.len]
+        let n = pixels_along(a, b)
+        if n == 0 { continue }
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        if dy == 0 || dx == 0 {
+            // One pixel on along the line, and one to its right hand.
+            let (sx, sy) = (dx / n, dy / n)
+            let x = a.x - (if sx < 0 || sy > 0 { 1i64 } else { 0i64 })
+            let y = a.y - (if sx < 0 || sy < 0 { 1i64 } else { 0i64 })
+            // Only the part on the screen, as the line can be much longer.
+            let (at, way, room) = if dy == 0 { (x, sx, c.w) } else { (y, sy, c.h) }
+            let from = std.num.max(0i64, if way > 0 { -at } else { at - room + 1 })
+            let to = std.num.min(n, if way > 0 { room - at } else { at + 1 })
+            for k in from..to {
+                let along = ((((done + k).to_u64() * rate) >> 16u64) & 255u64).to_u32()
+                for t in 0i64..thick { c.add_ant(x + sx * k - sy * t, y + sy * k + sx * t, along) }
+            }
+        } else {
+            for k in 0i64..n {
+                let along = ((((done + k).to_u64() * rate) >> 16u64) & 255u64).to_u32()
+                // The middle of the step, in halves of a pixel so that the sums stay whole.
+                let x = a.x * 2 * n + dx * (2 * k + 1)
+                let y = a.y * 2 * n + dy * (2 * k + 1)
+                for t in 0i64..thick {
+                    c.add_ant((x - dy * (2 * t + 1)).div_floor(2 * n), (y + dx * (2 * t + 1)).div_floor(2 * n), along)
+                }
+            }
+        }
+        done += n
+    }
+}
+
+@inline
+fn Canvas.add_ant(mut c: Canvas, x: i64, y: i64, along: u32) {
+    if x < 0 || y < 0 || x >= c.w || y >= c.h { return }
+    c.ants.push(Ant { at: (y * c.w + x).to_u32(), along })
+    c.ants_area = c.ants_area.join(Rect { x0: x, y0: y, x1: x + 1, y1: y + 1 })
+}
+
+/// Draws the outline over what's there. Its colours cover, so the dashes move without anything under them being redrawn.
+fn Canvas.draw_ants(mut c: Canvas) {
+    if c.ants.is_empty() { return }
+    let px = DASH_PT * c.look.scale
+    if c.dash_px != px {
+        c.dash_px = px
+        c.dash = []
+        for i in 0u32..256u32 {
+            // Half light and half dark, with ends as soft as a pixel, so that moves of part of a pixel show.
+            let off = ((i.to_f64() + 0.5) / 256.0 - 0.5).abs() * px
+            let light = std.num.clamp(px * 0.25 - off + 0.5, 0.0f64, 1.0f64)
+            c.dash.push(mix(DASH_DARK, DASH_LIGHT, (light * 256.0).round().to_u32()))
+        }
+    }
+    let march = 256u32 - (c.look.march & 255u32)
+    for a in c.ants {
+        let p = c.dash[((a.along + march) & 255u32).to_u64()]
+        let at = a.at.to_u64() * 4u64
+        c.bytes[at] = (p & 255u32).to_u8()
+        c.bytes[at + 1u64] = ((p >> 8u32) & 255u32).to_u8()
+        c.bytes[at + 2u64] = ((p >> 16u32) & 255u32).to_u8()
+        c.bytes[at + 3u64] = 255u8
+    }
 }
 
 /// The shadow's colours by distance from the image across and down, up to `size` pixels.

@@ -1,0 +1,574 @@
+namespace pix
+
+fn boxed(w: i64, h: i64, a: Point, b: Point) -> Selection {
+    let runs: Vec<Run> = []
+    add_filled_box(mut runs, a, b)
+    Selection.from_runs(runs, w, h)
+}
+
+/// Selects the box from `a` to `b` in `d`.
+fn select_box(mut d: Document, a: Point, b: Point) {
+    let s = boxed(d.w, d.h, a, b)
+    d.select(move s)
+}
+
+/// Numbers that look random and are the same every time.
+struct Dice { n: u64 }
+fn Dice.roll(mut k: Dice, sides: u64) -> u64 {
+    k.n = (k.n * 1_103_515_245u64 + 12_345u64) % 2_147_483_648u64
+    (k.n >> 8u64) % sides
+}
+fn Dice.within(mut k: Dice, low: i64, high: i64) -> i64 { low + k.roll((high - low).to_u64()).to_i64() }
+
+/// Selects about `share` of 8 pixels, spread over a part of the image.
+fn Dice.selection(mut k: Dice, w: i64, h: i64, share: u64) -> Selection {
+    let runs: Vec<Run> = []
+    for y in k.within(0, h)..h {
+        for x in k.within(0, w)..w { if k.roll(8u64) < share { runs.push(Run { y, x0: x, x1: x + 1 }) } }
+    }
+    Selection.from_runs(runs, w, h)
+}
+
+fn corners(s: Selection, i: u64) -> Vec<(u16, u16)> {
+    let out: Vec<(u16, u16)> = []
+    for k in (if i == 0u64 { 0u64 } else { s.ends[i - 1u64] })..s.ends[i] { out.push((s.corners[k].x, s.corners[k].y)) }
+    out
+}
+
+// ---- Masks
+
+test "a box selects its pixels, clipped to the image" {
+    let s = boxed(4, 4, pt(2, 2), pt(1, 1))
+    assert s.area == Rect { x0: 1, y0: 1, x1: 3, y1: 3 } && s.count == 4u64 && s.is_box()
+    assert s.has(1, 1) && s.has(2, 2) && !s.has(0, 0) && !s.has(3, 2) && !s.has(-1, 1)
+    assert boxed(4, 4, pt(-10, -10), pt(-2, -2)).is_empty()
+    assert boxed(4, 4, pt(-2, -2), pt(1, 1)).area == Rect { x0: 0, y0: 0, x1: 2, y1: 2 }
+    assert boxed(4, 4, pt(2, 2), pt(10, 10)).area == Rect { x0: 2, y0: 2, x1: 4, y1: 4 }
+}
+
+test "an ellipse is symmetric, and clipped to the image" {
+    let runs: Vec<Run> = []
+    add_filled_ellipse(mut runs, pt(0, 0), pt(4, 4))
+    let s = Selection.from_runs(runs, 5, 5)
+    for y in 0i64..5 { for x in 0i64..5 { assert s.has(x, y) == s.has(4 - x, y) && s.has(x, y) == s.has(x, 4 - y) } }
+    assert s.has(2, 2) && !s.has(0, 0) && !s.is_box()
+    runs.clear()
+    add_filled_ellipse(mut runs, pt(-2, -2), pt(1, 1))
+    let part = Selection.from_runs(runs, 4, 4)
+    assert part.has(0, 0) && !part.has(3, 3)
+}
+
+test "everything, the opposite, and nothing" {
+    let all = Selection.whole(4, 4)
+    assert all.count == 16u64 && all.inverted(4, 4).is_empty()
+    assert Selection {}.inverted(4, 4) == all
+    let s = boxed(4, 4, pt(0, 0), pt(1, 1))
+    let rest = s.inverted(4, 4)
+    assert rest.count == 12u64 && !rest.has(1, 1) && rest.has(2, 1) && rest.inverted(4, 4) == s
+}
+
+test "a lasso takes exactly the pixels inside its path" {
+    let runs: Vec<Run> = []
+    add_lasso(mut runs, [pt(0, 0), pt(2, 0), pt(2, 2), pt(0, 2)], 5)
+    let s = Selection.from_runs(runs, 5, 5)
+    assert s.count == 4u64 && s.has(0, 0) && s.has(1, 1) && !s.has(2, 0) && !s.has(0, 2)
+    runs.clear()
+    add_lasso(mut runs, [pt(0, 0), pt(4, 0), pt(0, 0)], 5)
+    add_lasso(mut runs, [pt(0, 0), pt(4, 0)], 5)
+    add_lasso(mut runs, [], 5)
+    assert runs.is_empty()
+    add_lasso(mut runs, [pt(0, 0), pt(4, 0), pt(0, 4)], 5)
+    let half = Selection.from_runs(runs, 5, 5)
+    assert half.has(0, 0) && half.has(1, 1) && !half.has(4, 4)
+}
+
+/// Whether the middle of a pixel is inside the path: how many times a line from it to the right crosses the path.
+fn encloses(path: Vec<Point>, x: i64, y: i64) -> bool {
+    let inside = false
+    let cx = x.to_f64() + 0.5
+    let cy = y.to_f64() + 0.5
+    for i in 0u64..path.len() {
+        let a = path[(i + 1u64) % path.len()]
+        let b = path[i]
+        if (a.y.to_f64() > cy) != (b.y.to_f64() > cy) && cx < (b.x - a.x).to_f64() * (cy - a.y.to_f64()) / (b.y - a.y).to_f64() + a.x.to_f64() { inside = !inside }
+    }
+    inside
+}
+
+test "lassos match testing every pixel, also when the path crosses itself and leaves the image" {
+    let k = Dice { n: 5u64 }
+    for _ in 0i64..400 {
+        let path: Vec<Point> = []
+        for _ in 0u64..3u64 + k.roll(9u64) { path.push(pt(k.within(-5, 25), k.within(-5, 20))) }
+        let runs: Vec<Run> = []
+        add_lasso(mut runs, path, 15)
+        let s = Selection.from_runs(runs, 20, 15)
+        let n: u64 = 0
+        for y in 0i64..15 {
+            for x in 0i64..20 {
+                assert s.has(x, y) == encloses(path, x, y)
+                if s.has(x, y) { n += 1u64 }
+            }
+        }
+        assert s.count == n
+    }
+}
+
+test "the wand takes like colours, connected or everywhere" {
+    let d = Document.new(4, 1)
+    dot(mut d, 0, 0, Color.rgba(200u8, 0u8, 0u8, 255u8))
+    dot(mut d, 1, 0, Color.rgba(210u8, 0u8, 0u8, 255u8))
+    dot(mut d, 2, 0, BLUE)
+    dot(mut d, 3, 0, Color.rgba(200u8, 0u8, 0u8, 255u8))
+    let image = d.layers[0].image
+    let cases: [(i64, bool, u64); 4] = [(0, true, 0b1001u64), (10, true, 0b1011u64), (0, false, 0b0001u64), (10, false, 0b0011u64)]
+    for (tolerance, all, want) in cases {
+        let s = Selection.from_runs(matching(image, Selection {}, pt(0, 0), tolerance, all), 4, 1)
+        for x in 0i64..4 { assert s.has(x, 0) == ((want >> x.to_u64()) & 1u64 == 1u64) }
+    }
+    assert matching(image, Selection {}, pt(4, 0), 0, true).is_empty()
+}
+
+/// Spreads from `p` one pixel at a time.
+fn slow_matching(m: Image, limit: Selection, p: Point, tolerance: i64) -> Vec<bool> {
+    let out = Vec.filled<bool>(m.px.len(), false)
+    let want = m.at(p.x, p.y).bits
+    out[m.index(p.x, p.y)] = limit.allows(p.x, p.y)
+    let grew = true
+    while grew {
+        grew = false
+        for y in 0i64..m.h {
+            for x in 0i64..m.w {
+                if out[m.index(x, y)] || !limit.allows(x, y) || !similar(m.px[m.index(x, y)], want, tolerance) { continue }
+                for (dx, dy) in [(1i64, 0i64), (-1i64, 0i64), (0i64, 1i64), (0i64, -1i64)] {
+                    if m.contains(x + dx, y + dy) && out[m.index(x + dx, y + dy)] {
+                        out[m.index(x, y)] = true
+                        grew = true
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+test "connected areas match spreading pixel by pixel, inside a selection too" {
+    let k = Dice { n: 9u64 }
+    for _ in 0i64..150 {
+        let m = Image.new(17, 13)
+        for i in 0u64..m.px.len() { m.px[i] = 0xff000000u32 + k.roll(3u64).to_u32() * 40u32 }
+        let limit = if k.roll(2u64) == 0u64 { Selection {} } else { k.selection(17, 13, 6u64) }
+        let p = pt(k.within(0, 17), k.within(0, 13))
+        let tolerance = k.within(0, 2) * 40
+        let want = slow_matching(m, limit, p, tolerance)
+        let got = Vec.filled<bool>(m.px.len(), false)
+        for r in matching(m, limit, p, tolerance, false) {
+            for x in r.x0..r.x1 {
+                assert !got[m.index(x, r.y)]
+                got[m.index(x, r.y)] = true
+            }
+        }
+        assert got == want
+    }
+}
+
+// ---- The outline
+
+test "the outline goes around the pixels and around holes in them" {
+    let block = boxed(4, 4, pt(1, 1), pt(2, 2))
+    assert block.ends.len() == 1u64 && corners(block, 0u64) == [(2u16, 2u16), (0u16, 2u16), (0u16, 0u16), (2u16, 0u16)]
+    let runs = [Run { y: 0, x0: 0, x1: 3 }, Run { y: 1, x0: 0, x1: 1 }, Run { y: 1, x0: 2, x1: 3 }, Run { y: 2, x0: 0, x1: 3 }]
+    let ring = Selection.from_runs(runs, 5, 5)
+    assert ring.ends.len() == 2u64 && corners(ring, 0u64).len() == 4u64
+    // The other way around, so that the selected pixels are at the right hand here too.
+    assert corners(ring, 1u64) == [(1u16, 2u16), (2u16, 2u16), (2u16, 1u16), (1u16, 1u16)]
+    // Two pixels that touch at a corner.
+    let pair = Selection.from_runs([Run { y: 0, x0: 0, x1: 1 }, Run { y: 1, x0: 1, x1: 2 }], 4, 4)
+    assert pair.ends.len() == 2u64 && pair.corners.len() == 8u64
+}
+
+test "the outline is every side between a selected and another pixel, once, with the selected one at the right hand" {
+    let k = Dice { n: 77u64 }
+    for turn in 0u64..300u64 {
+        let s = k.selection(14, 11, 1u64 + turn % 7u64)
+        let w = s.area.w()
+        let h = s.area.h()
+        let sides: i64 = 0
+        for y in s.area.y0..s.area.y1 {
+            for x in s.area.x0..s.area.x1 {
+                if !s.has(x, y) { continue }
+                for (dx, dy) in [(1i64, 0i64), (-1i64, 0i64), (0i64, 1i64), (0i64, -1i64)] { if !s.has(x + dx, y + dy) { sides += 1 } }
+            }
+        }
+        let walked: i64 = 0
+        for i in 0u64..s.ends.len() {
+            let loop_pts = corners(s, i)
+            assert loop_pts.len() >= 4u64
+            for j in 0u64..loop_pts.len() {
+                let a = loop_pts[j]
+                let b = loop_pts[(j + 1u64) % loop_pts.len()]
+                let dx = b.0.to_i64() - a.0.to_i64()
+                let dy = b.1.to_i64() - a.1.to_i64()
+                assert (dx == 0) != (dy == 0)
+                let n = std.num.max(dx.abs(), dy.abs())
+                walked += n
+                for m in 0i64..n {
+                    // The pixels at both sides of this step, from twice its middle.
+                    let mx = a.0.to_i64() * 2 + dx / n * (2 * m + 1)
+                    let my = a.1.to_i64() * 2 + dy / n * (2 * m + 1)
+                    assert s.inner((mx - dy / n).div_floor(2), (my + dx / n).div_floor(2), w, h)
+                    assert !s.inner((mx + dy / n).div_floor(2), (my - dx / n).div_floor(2), w, h)
+                }
+            }
+        }
+        assert walked == sides
+    }
+}
+
+// ---- Edits inside a selection
+
+test "a selection limits painting" {
+    let d = Document.new(4, 4)
+    select_box(mut d, pt(1, 1), pt(2, 2))
+    let t = Tools { fg: INK }
+    draw(mut t, mut d, pt(0, 0), pt(3, 3), false)
+    assert painted(d) == 2u64 && d.pixel(1, 1) == INK && d.pixel(0, 0) == CLEAR
+    t.tool = .Shape
+    t.filled = true
+    draw(mut t, mut d, pt(0, 0), pt(3, 3), false)
+    assert painted(d) == 4u64
+    d.select(Selection {})
+    draw(mut t, mut d, pt(0, 0), pt(3, 3), false)
+    assert painted(d) == 16u64
+}
+
+test "fills stay inside the selection, and don't start outside it" {
+    let d = Document.new(5, 1)
+    let t = Tools { fg: INK, tool: .Fill }
+    d.select(Selection.from_runs([Run { y: 0, x0: 0, x1: 2 }, Run { y: 0, x0: 4, x1: 5 }], 5, 1))
+    assert t.press(mut d, pt(3, 0), false, false) == .Done && painted(d) == 0u64 && d.history.undo.is_empty()
+    assert t.press(mut d, pt(0, 0), false, false) == .Done && painted(d) == 2u64 && d.pixel(4, 0) == CLEAR
+    assert d.undo()
+    t.fill_all = true
+    assert t.press(mut d, pt(0, 0), false, false) == .Done && painted(d) == 3u64 && d.pixel(2, 0) == CLEAR
+}
+
+test "deleting clears the selected pixels and keeps the selection" {
+    let d = Document.new(3, 1)
+    fill_layer(mut d, RED)
+    select_box(mut d, pt(0, 0), pt(1, 0))
+    d.mark_saved()
+    d.delete_selected()
+    assert painted(d) == 1u64 && d.pixel(2, 0) == RED && d.selection.count == 2u64 && d.dirty()
+    assert d.undo() && painted(d) == 3u64 && d.selection.count == 2u64 && !d.dirty()
+    d.select(Selection {})
+    d.delete_selected()
+    assert painted(d) == 3u64
+}
+
+test "selecting is no change to the document" {
+    let d = Document.new(4, 4)
+    select_box(mut d, pt(1, 1), pt(2, 2))
+    d.select(d.selection.inverted(4, 4))
+    assert !d.dirty() && d.history.undo.is_empty()
+}
+
+// ---- The tools
+
+test "the select tool selects boxes and ellipses, also from outside the image" {
+    let d = Document.new(8, 8)
+    let t = Tools { tool: .Select }
+    draw(mut t, mut d, pt(1, 1), pt(3, 3), false)
+    assert d.selection == boxed(8, 8, pt(1, 1), pt(3, 3))
+    d.select(Selection {})
+    draw(mut t, mut d, pt(-5, -5), pt(1, 1), false)
+    assert d.selection.area == Rect { x0: 0, y0: 0, x1: 2, y1: 2 }
+    draw(mut t, mut d, pt(-9, -9), pt(-2, -2), false)
+    assert d.selection.is_empty()
+    t.select_with(.Ellipse)
+    draw(mut t, mut d, pt(1, 1), pt(6, 6), false)
+    assert d.selection.has(3, 3) && !d.selection.has(1, 1) && d.selection.area == Rect { x0: 1, y0: 1, x1: 7, y1: 7 }
+}
+
+test "Shift makes the box square, and the selection follows the drag" {
+    let d = Document.new(8, 8)
+    let t = Tools { tool: .Select }
+    assert t.press(mut d, pt(1, 1), false, false) == .Started
+    t.drag(mut d, pt(6, 3), false)
+    assert d.selection.area == Rect { x0: 1, y0: 1, x1: 7, y1: 4 }
+    t.drag(mut d, pt(6, 3), true)
+    assert d.selection.area == Rect { x0: 1, y0: 1, x1: 7, y1: 7 }
+    // Back at the start, a drag selects that one pixel.
+    t.drag(mut d, pt(1, 1), false)
+    t.release(mut d, pt(1, 1), false)
+    assert d.selection.count == 1u64 && d.selection.has(1, 1)
+}
+
+test "a click selects nothing with the box and the lasso, and outside a selection clears it with any tool" {
+    for tool in [Tool.Select, Tool.Lasso, Tool.Wand] {
+        let d = Document.new(5, 1)
+        let t = Tools { tool }
+        if tool != .Wand {
+            draw(mut t, mut d, pt(3, 0), pt(3, 0), false)
+            assert d.selection.is_empty()
+        }
+        for p in [pt(3, 0), pt(-4, 0)] {
+            select_box(mut d, pt(0, 0), pt(0, 0))
+            draw(mut t, mut d, p, p, false)
+            assert d.selection.is_empty()
+        }
+    }
+}
+
+test "the lasso selects when it's let go, and follows pixel corners" {
+    let d = Document.new(6, 6)
+    let t = Tools { tool: .Lasso }
+    assert t.press(mut d, pt(0, 0), false, false, .Some(pt(1, 1))) == .Started
+    t.drag(mut d, pt(4, 0), false, .Some(pt(5, 1)))
+    t.drag(mut d, pt(4, 4), false, .Some(pt(5, 5)))
+    assert d.selection.is_empty() && t.path.len() == 3u64
+    t.release(mut d, pt(0, 4), false, .Some(pt(1, 5)))
+    assert d.selection == boxed(6, 6, pt(1, 1), pt(4, 4)) && t.path.is_empty()
+}
+
+test "the wand follows the drag, and outside a selection waits for one" {
+    let d = Document.new(6, 1)
+    dot(mut d, 2, 0, RED)
+    let t = Tools { tool: .Wand }
+    assert t.press(mut d, pt(0, 0), false, false) == .Started
+    assert d.selection.count == 2u64
+    t.drag(mut d, pt(2, 0), false)
+    assert d.selection.count == 1u64
+    t.release(mut d, pt(4, 0), false)
+    assert d.selection.count == 3u64 && d.selection.has(5, 0)
+    draw(mut t, mut d, pt(1, 0), pt(2, 0), false)
+    assert d.selection.count == 1u64 && d.selection.has(2, 0)
+}
+
+test "the second button does nothing with a selection tool" {
+    let d = Document.new(4, 4)
+    select_box(mut d, pt(0, 0), pt(1, 1))
+    for tool in [Tool.Select, Tool.Lasso, Tool.Wand] {
+        let t = Tools { tool }
+        assert t.press(mut d, pt(3, 3), true, false) == .Ignored && !t.active()
+    }
+    assert d.selection.count == 4u64
+}
+
+test "cancelling a selection brings back the one before" {
+    for tool in [Tool.Select, Tool.Lasso, Tool.Wand] {
+        let d = Document.new(6, 6)
+        select_box(mut d, pt(0, 0), pt(1, 1))
+        let t = Tools { tool }
+        assert t.press(mut d, pt(4, 4), false, false) == .Started
+        t.drag(mut d, pt(5, 5), false)
+        t.cancel(mut d)
+        assert d.selection == boxed(6, 6, pt(0, 0), pt(1, 1)) && !t.active() && t.path.is_empty()
+    }
+}
+
+// ---- Moving
+
+test "dragging from inside a selection moves its pixels, and undo brings both back" {
+    for tool in [Tool.Select, Tool.Lasso, Tool.Wand] {
+        let d = Document.new(4, 1)
+        dot(mut d, 0, 0, RED)
+        dot(mut d, 2, 0, BLUE)
+        select_box(mut d, pt(0, 0), pt(0, 0))
+        let t = Tools { tool }
+        assert t.press(mut d, pt(0, 0), false, false) == .Started && t.is_moving()
+        assert d.pixel(0, 0) == RED
+        t.drag(mut d, pt(2, 0), false)
+        // Until it's let go, the pixels are only drawn over the others.
+        assert d.pixel(0, 0) == CLEAR && d.pixel(2, 0) == BLUE && d.selection.has(2, 0) && !d.selection.has(0, 0)
+        t.release(mut d, pt(2, 0), false)
+        assert d.pixel(2, 0) == RED && d.selection.has(2, 0) && d.history.undo.len() == 3u64
+        assert d.undo() && d.pixel(0, 0) == RED && d.pixel(2, 0) == BLUE && d.selection.has(0, 0) && !d.selection.has(2, 0)
+        assert d.redo() && d.pixel(0, 0) == CLEAR && d.pixel(2, 0) == RED && d.selection.has(2, 0) && !d.selection.has(0, 0)
+    }
+}
+
+test "a click inside a selection and a move back to the start change nothing" {
+    let d = Document.new(4, 1)
+    dot(mut d, 1, 0, RED)
+    d.mark_saved()
+    select_box(mut d, pt(1, 0), pt(1, 0))
+    let t = Tools { tool: .Select }
+    draw(mut t, mut d, pt(1, 0), pt(1, 0), false)
+    assert t.press(mut d, pt(1, 0), false, false) == .Started
+    t.drag(mut d, pt(3, 0), false)
+    t.release(mut d, pt(1, 0), false)
+    assert !d.dirty() && d.pixel(1, 0) == RED && d.selection.has(1, 0) && d.history.undo.len() == 1u64
+}
+
+test "cancelling a move, or undoing during it, puts back the pixels and the selection" {
+    for undo in [false, true] {
+        let d = Document.new(4, 1)
+        dot(mut d, 1, 0, RED)
+        dot(mut d, 0, 0, BLUE)
+        d.mark_saved()
+        select_box(mut d, pt(1, 0), pt(1, 0))
+        let t = Tools { tool: .Lasso }
+        assert t.press(mut d, pt(1, 0), false, false) == .Started
+        t.drag(mut d, pt(3, 0), false)
+        if undo {
+            assert d.undo() && d.pixel(0, 0) == CLEAR
+            // The rest of the drag does nothing.
+            t.drag(mut d, pt(2, 0), false)
+            t.release(mut d, pt(2, 0), false)
+        } else {
+            t.cancel(mut d)
+            assert !d.dirty()
+        }
+        assert d.pixel(1, 0) == RED && d.pixel(3, 0) == CLEAR && d.pixel(2, 0) == CLEAR && d.selection.has(1, 0) && d.selection.count == 1u64
+        assert !d.is_drawing() && !t.active()
+    }
+}
+
+test "hidden and locked layers can be selected on, but not moved or deleted" {
+    let d = Document.new(4, 4)
+    fill_layer(mut d, RED)
+    d.set_locked(d.layers[0].id, true)
+    let t = Tools { tool: .Select }
+    draw(mut t, mut d, pt(0, 0), pt(1, 1), false)
+    assert d.selection.count == 4u64
+    assert t.press(mut d, pt(1, 1), false, false) == .ReadOnly && !t.active()
+    d.delete_selected()
+    d.move_selected(1, 0)
+    assert painted(d) == 16u64 && d.selection.has(0, 0)
+}
+
+/// What a move should leave, worked out pixel by pixel.
+fn moved_pixels(m: Image, s: Selection, dx: i64, dy: i64) -> Vec<u32> {
+    let out = m.px.clone()
+    for y in 0i64..m.h { for x in 0i64..m.w { if s.has(x, y) { out[m.index(x, y)] = 0u32 } } }
+    for y in 0i64..m.h {
+        for x in 0i64..m.w {
+            let p = m.at(x, y).bits
+            if s.has(x, y) && p >> 24u32 != 0u32 && m.contains(x + dx, y + dy) { out[m.index(x + dx, y + dy)] = p }
+        }
+    }
+    out
+}
+
+test "moves match moving pixel by pixel, and look the same before and after they're let go" {
+    let k = Dice { n: 3u64 }
+    for _ in 0i64..200 {
+        let d = painting()
+        d.set_active(k.roll(3u64))
+        for _ in 0i64..60 {
+            let c = Color { bits: [0u32, 0x80ff0000u32, 0xff00ff00u32][k.roll(3u64)] }
+            dot(mut d, k.within(0, 23), k.within(0, 17), c)
+        }
+        d.select(k.selection(23, 17, 5u64))
+        if d.selection.is_empty() { continue }
+        let was = d.layers[d.active].image.clone()
+        let s = d.selection.clone()
+        let from = s.runs()[0]
+        let (dx, dy) = (k.within(-26, 27), k.within(-20, 21))
+        if dx == 0 && dy == 0 { continue }
+        let t = Tools { tool: .Wand }
+        assert t.press(mut d, pt(from.x0, from.y), false, false) == .Started
+        t.drag(mut d, pt(from.x0 + k.within(-9, 9), from.y + k.within(-9, 9)), false)
+        t.drag(mut d, pt(from.x0 + dx, from.y + dy), false)
+        let whole = Rect { x0: 0, y0: 0, x1: 23, y1: 17 }
+        let before = Image.new(23, 17)
+        let after = Image.new(23, 17)
+        let row: Vec<u32> = []
+        flatten(d, whole, mut before, mut row)
+        t.release(mut d, pt(from.x0 + dx, from.y + dy), false)
+        flatten(d, whole, mut after, mut row)
+        assert before.px == after.px
+        assert d.layers[d.active].image.px == moved_pixels(was, s, dx, dy)
+        for y in 0i64..17 { for x in 0i64..23 { assert d.selection.has(x, y) == s.has(x - dx, y - dy) } }
+        assert d.selection == Selection.from_runs(d.selection.runs(), 23, 17)
+        assert d.undo() && d.layers[d.active].image.px == was.px && d.selection == s
+    }
+}
+
+test "moving by keys is one step each time" {
+    let d = Document.new(6, 6)
+    dot(mut d, 1, 1, RED)
+    select_box(mut d, pt(1, 1), pt(2, 2))
+    d.move_selected(1, 0)
+    d.move_selected(0, 1)
+    assert d.pixel(2, 2) == RED && d.selection.area == Rect { x0: 2, y0: 2, x1: 4, y1: 4 } && d.history.undo.len() == 3u64
+    assert d.undo() && d.pixel(2, 1) == RED && d.selection.area == Rect { x0: 2, y0: 1, x1: 4, y1: 3 }
+    // Moved out of the image altogether.
+    d.move_selected(9, 0)
+    assert painted(d) == 0u64 && d.selection.is_empty()
+    assert d.undo() && d.pixel(2, 1) == RED && d.selection.count == 4u64
+}
+
+// ---- On the canvas
+
+test "the outline covers the selection's edge and only that" {
+    let d = Document.new(8, 8)
+    fill_layer(mut d, RED)
+    select_box(mut d, pt(2, 2), pt(4, 3))
+    // Two pixels wide on a screen with twice the pixels, and part of it off the screen.
+    for thick in [1i64, 2i64] {
+        for off in [0i64, -30i64] {
+            let c = Canvas {}
+            assert c.draw(mut d, 80, 80, Look { pose: Pose { zoom: 10.0, x: off.to_f64() }, scale: thick.to_f64() })
+            for y in 0i64..80 {
+                for x in 0i64..80 + off {
+                    let i = x - off
+                    let on = i >= 20 && i < 50 && y >= 20 && y < 40 && (i < 20 + thick || i >= 50 - thick || y < 20 + thick || y >= 40 - thick)
+                    assert (at(c, x, y) != RED.bits) == on
+                }
+            }
+        }
+    }
+}
+
+test "marching moves the dashes and changes nothing else" {
+    let d = painting()
+    select_box(mut d, pt(2, 2), pt(14, 9))
+    let look = Look { pose: Pose { zoom: 3.0, x: 5.0, y: 4.0 }, cursor: .Some(Cursor { at: pt(2, 4), brush: Brush { size: 3 }, tint: .Some(INK) }) }
+    let c = Canvas {}
+    assert c.draw(mut d, 90, 70, look)
+    assert !c.draw(mut d, 90, 70, look)
+    for march in [16u32, 100u32, 240u32, 0u32] {
+        look.march = march
+        assert c.draw(mut d, 90, 70, look)
+        assert c.bytes == fresh(mut d, 90, 70, look)
+    }
+    d.select(Selection {})
+    assert c.draw(mut d, 90, 70, look)
+    look.march = 32u32
+    assert !c.draw(mut d, 90, 70, look)
+}
+
+test "selecting, moving and drawing a lasso redraw all that changes" {
+    let k = Dice { n: 41u64 }
+    let poses = [
+        Pose { zoom: 1.0, x: 3.0, y: 2.0 }, Pose { zoom: 7.0, x: -20.0, y: -11.0 }, Pose { zoom: 3.37, x: 4.6, y: -9.2 }
+        Pose { zoom: 0.31, x: 9.4, y: 12.7 }, Pose { zoom: 24.0, x: -100.0, y: -60.5 }
+    ]
+    for pose in poses {
+        for scale in [1.0f64, 2.0f64] {
+            let d = painting()
+            let c = Canvas {}
+            let look = Look { pose, scale, grid: true }
+            let path: Vec<Point> = []
+            for turn in 0u32..24u32 {
+                match turn % 6u32 {
+                    0u32 => d.select(k.selection(23, 17, 6u64))
+                    1u32 => d.move_selected(k.within(-4, 5), k.within(-4, 5))
+                    2u32 => { let _ = d.lift() }
+                    3u32 => d.move_lifted(k.within(-9, 10), k.within(-9, 10))
+                    4u32 => if turn < 12u32 { d.cancel_stroke() } else { d.end_stroke() }
+                    _ => { let _ = d.undo() }
+                }
+                if turn == 14u32 { path.clear() } else { path.push(pt(k.within(-3, 26), k.within(-3, 20))) }
+                look.march = (turn * 40u32) % 256u32
+                let _ = c.draw(mut d, 90, 70, look, path)
+                let whole = Canvas {}
+                d.damage = .All
+                assert whole.draw(mut d, 90, 70, look, path)
+                assert c.bytes == whole.bytes
+            }
+        }
+    }
+}

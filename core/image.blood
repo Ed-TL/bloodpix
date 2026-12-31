@@ -25,16 +25,21 @@ pub fn Rect.join(a: Rect, b: Rect) -> Rect {
     }
 }
 
-/// The part inside a `w` by `h` image.
-pub fn Rect.clip(r: Rect, w: i64, h: i64) -> Rect {
+/// The part inside both.
+@inline
+pub fn Rect.common(a: Rect, b: Rect) -> Rect {
     let c = Rect {
-        x0: std.num.max(r.x0, 0i64)
-        y0: std.num.max(r.y0, 0i64)
-        x1: std.num.min(r.x1, w)
-        y1: std.num.min(r.y1, h)
+        x0: std.num.max(a.x0, b.x0)
+        y0: std.num.max(a.y0, b.y0)
+        x1: std.num.min(a.x1, b.x1)
+        y1: std.num.min(a.y1, b.y1)
     }
     if c.is_empty() { Rect {} } else { c }
 }
+
+/// The part inside a `w` by `h` image.
+@inline
+pub fn Rect.clip(r: Rect, w: i64, h: i64) -> Rect { r.common(Rect { x0: 0, y0: 0, x1: w, y1: h }) }
 
 /// `w` by `h` packed pixels (see `Color`), top row first.
 pub struct Image { w: i64, h: i64, px: Vec<u32> }

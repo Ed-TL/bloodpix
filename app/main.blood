@@ -12,6 +12,7 @@ fn shell(a: App, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     sh.on_close(Msg.Ask { next: .Quit })
     if a.view.moving() { sh.frame() }
     if a.sized_ns != 0u64 { sh.at("sized", a.sized_ns + SIZE_CHECK_NS, Msg.Sized) }
+    if a.focused && a.has_outline() { sh.at("march", (a.now_ns / MARCH_NS + 1u64) * MARCH_NS, Msg.March) }
     if a.tip is .Some(t) && !t.open { sh.at("tip", t.since_ns + TIP_DELAY_NS, Msg.TipDue) }
     // Before the first tick a message has no time yet.
     if a.now_ns != 0u64 && a.notice is .Some(n) { sh.at("notice", n.until_ns, Msg.NoticeOver) }
@@ -25,17 +26,25 @@ fn show_canvas(mut a: App, mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.Wi
     let h = ((win.h - TOP_H - STATUS_H).to_f64() * scale).round()
     if w < 1.0 || h < 1.0 { return }
     a.resize(w, h, scale)
+    if a.focused != win.focused {
+        a.focused = win.focused
+        r.invalidate(WIN)
+    }
     // A frame that still waits for the screen keeps its picture. The change is drawn on the next turn, which mustn't
     // wait for input: the end of a stroke or a resize would stay undrawn until the pointer moves.
     let busy = false
-    let _ = r.with_window(WIN) { mut sh => busy = sh.has_pending_submit() }
+    let hand = a.grabs()
+    let _ = r.with_window(WIN) { mut sh =>
+        busy = sh.has_pending_submit()
+        let _ = sh.set_cursor(if hand { ui.PointerCursor.Pointer } else { ui.PointerCursor.Default })
+    }
     if busy {
         r.wake_now()
         return
     }
     show_picker(mut a, mut r)
     let look = a.look()
-    if !a.canvas.draw(mut a.doc, w.to_i64(), h.to_i64(), look) { return }
+    if !a.canvas.draw(mut a.doc, w.to_i64(), h.to_i64(), look, a.tools.path) { return }
     let bytes = a.canvas.bytes
     let (cw, ch) = (a.canvas.w.to_u64(), a.canvas.h.to_u64())
     let _ = r.with_window(WIN) { mut sh => let _ = sh.upload_external(CANVAS_SLOT, bytes, cw, ch, .Rgba8) }
@@ -63,7 +72,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
         defer r.close()
         while r.next(mut a, shell, draw, update) {
             a.tick(r.now_ns())
-            if std.mem.take(mut a.job) is .Some(job) {
+            // A file made during a gesture would miss the pixels being moved, so files wait for its end.
+            if !a.tools.active() && std.mem.take(mut a.job) is .Some(job) {
                 if job is .Quit { r.request_quit() } else { a.run(job) }
                 if std.mem.take(mut a.quit) { r.request_quit() }
                 r.invalidate(WIN)

@@ -2,7 +2,7 @@
 namespace bloodpix
 
 @derive(Copy, Eq, Show)
-pub enum Menu { Closed, File, Edit, Layer, View }
+pub enum Menu { Closed, File, Edit, Select, Layer, View }
 
 /// What waits for the question about unsaved changes.
 @derive(Copy, Eq, Show)
@@ -77,6 +77,10 @@ pub struct App {
     swatch_carry: Option<Carry> = .None
     /// The canvas has the keyboard.
     keys: bool = false
+    /// The window is the one in use. The selection's outline stands still when it isn't.
+    focused: bool = false
+    /// How far the outline's dashes have moved, as `pix.Look` has it.
+    march: u32 = 0u32
     job: Option<Job> = .None
     quit: bool = false
     /// The name an image had before it became this document.
@@ -106,6 +110,17 @@ pub enum Msg {
     SetBrush { size: i64 }
     StepBrush { by: i64 }
     SetRound { round: bool }
+    SelectWith { shape: pix.ShapeKind }
+    SetTolerance { value: i64 }
+    SetWandAll { all: bool }
+
+    SelectAll
+    Deselect
+    InvertSelection
+    DeleteSelected
+    Nudge { dx: i64, dy: i64 }
+    /// The dashes of the selection's outline move on.
+    March
 
     SwapColors
     EditSecond { second: bool }
@@ -169,6 +184,8 @@ pub const TIP_DELAY_NS: u64 = 450_000_000u64
 /// this long after each change.
 pub const SIZE_CHECK_NS: u64 = 30_000_000u64
 priv const NOTICE_NS: u64 = 3_500_000_000u64
+/// The outline's dashes move one dash length on in 16 steps of this long.
+pub const MARCH_NS: u64 = 50_000_000u64
 /// The editing time runs on this long after the last input.
 priv const ACTIVE_NS: u64 = 60_000_000_000u64
 /// Screen points of smooth scrolling that make one zoom step.
@@ -184,13 +201,14 @@ pub fn App.new(move doc: pix.Document) -> App {
 
 /// Shows `doc` instead of the document that was open.
 pub fn App.show(mut a: App, move doc: pix.Document, path: Option<str>) {
+    // The gesture belongs to the old document, and gives back what was selected there.
+    a.stop_gesture()
     a.doc = move doc
     a.path = path.clone()
     a.export_path = .None
     a.import_name = .None
     a.edit_ms = 0u64
     a.tools.forget_stroke()
-    a.stop_gesture()
     a.rename = .None
     a.layer_carry = .None
     a.swatch_carry = .None
@@ -213,20 +231,34 @@ pub fn App.project_bytes(a: App) -> Vec<u8> fails { pix.BadFile } {
     pix.project_bytes(a.doc, a.tools.fg, a.tools.bg, a.grid, a.edit_ms)?
 }
 
+/// Whether something is selected, or a lasso is being drawn, so that there's an outline.
+pub fn App.has_outline(a: App) -> bool { !a.doc.selection.is_empty() || a.tools.path.len() > 1u64 }
+
+/// Whether the pointer holds or would hold something that moves with it: the selected pixels or the whole view.
+pub fn App.grabs(a: App) -> bool {
+    if a.panning || a.space || a.tools.is_moving() { return true }
+    let .Some((x, y)) = a.pointer else { return false }
+    let p = a.point(x, y)
+    a.tool_now().selects() && !a.tools.active() && a.doc.selection.has(p.x, p.y)
+}
+
 /// How the canvas looks now. The brush shows where the pointer is, unless it pans or takes a colour.
 pub fn App.look(a: App) -> pix.Look {
     let cursor: Option<pix.Cursor> = .None
-    if a.pointer is .Some((x, y)) && !a.panning && !a.space {
+    if a.pointer is .Some((x, y)) && !a.grabs() {
         let at = a.point(x, y)
         let one = pix.Brush { size: 1 }
         cursor = match a.tool_now() {
             .Pencil | .Line => .Some(pix.Cursor { at, brush: a.tools.brush, tint: .Some(a.tools.fg) })
             .Shape => .Some(pix.Cursor { at, brush: if a.tools.filled { one } else { a.tools.brush }, tint: .Some(a.tools.fg) })
             .Eraser => .Some(pix.Cursor { at, brush: a.tools.brush, tint: .None })
-            .Fill | .Picker => .Some(pix.Cursor { at, brush: one, tint: .None })
+            .Fill | .Picker | .Wand => .Some(pix.Cursor { at, brush: one, tint: .None })
+            // The outline shows where these are once they're going.
+            .Select => if a.tools.active() { Option<pix.Cursor>.None } else { .Some(pix.Cursor { at, brush: one, tint: .None }) }
+            .Lasso => .None
         }
     }
-    pix.Look { pose: a.view.at, scale: a.scale, grid: a.grid, cursor }
+    pix.Look { pose: a.view.at, scale: a.scale, grid: a.grid, cursor, march: a.march }
 }
 
 /// The colour that the colour panel edits.
@@ -250,6 +282,12 @@ fn App.sync_hsv(mut a: App) {
 fn App.point(a: App, x: f64, y: f64) -> pix.Point {
     let (px, py) = a.view.pixel_at(x, y)
     pix.Point { x: px, y: py }
+}
+
+/// The pixel corner nearest to a place in the canvas area.
+fn App.corner(a: App, x: f64, y: f64) -> pix.Point {
+    let half = a.view.at.zoom * 0.5
+    a.point(x + half, y + half)
 }
 
 /// The tool that a press would use now.
@@ -277,6 +315,7 @@ pub fn App.resize(mut a: App, w: f64, h: f64, scale: f64) {
 pub fn App.tick(mut a: App, now_ns: u64) {
     let was = a.now_ns
     a.now_ns = now_ns
+    if a.focused { a.march = ((now_ns / MARCH_NS) % 16u64).to_u32() * 16u32 }
     if was == 0u64 {
         // A message from before the window opened starts its time now.
         if a.notice is .Some(n) { a.notice = .Some(Notice { until_ns: n.until_ns + now_ns, ..n.clone() }) }
@@ -325,7 +364,7 @@ fn whole_number(text: str) -> Option<i64> {
 }
 
 pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
-    let wakes = !(msg is .TipDue | .NoticeOver | .Sized)
+    let wakes = !(msg is .TipDue | .NoticeOver | .Sized | .March)
     if wakes { a.input_ns = a.now_ns }
     let asked = a.dialog is .New { w: _, h: _ }
     match move msg {
@@ -348,7 +387,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.keys = on
             if !on { a.space = false }
         }
-        .Escape => a.stop_gesture()
+        .Escape => { if a.held is .Some(_) { a.stop_gesture() } else if !a.is_typing() { a.doc.select(pix.Selection {}) } }
 
         .SetTool { tool } => { if !a.tools.active() { a.tools.tool = tool } }
         .CycleShape { kind } => { if !a.tools.active() { a.tools.cycle_shape(kind) } }
@@ -361,6 +400,16 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.tools.set_brush_size(size)
         }
         .SetRound { round } => a.tools.brush.round = round
+        .SelectWith { shape } => { if !a.tools.active() { a.tools.select_with(shape) } }
+        .SetTolerance { value } => a.tools.set_tolerance(value)
+        .SetWandAll { all } => a.tools.wand_all = all
+
+        .SelectAll => { if !a.tools.active() { a.doc.select(pix.Selection.whole(a.doc.w, a.doc.h)) } }
+        .Deselect => { if !a.tools.active() { a.doc.select(pix.Selection {}) } }
+        .InvertSelection => { if !a.tools.active() { a.doc.select(a.doc.selection.inverted(a.doc.w, a.doc.h)) } }
+        .DeleteSelected => { if a.can_change_selected() { a.doc.delete_selected() } }
+        .Nudge { dx, dy } => { if a.can_change_selected() { a.doc.move_selected(dx, dy) } }
+        .March => ()
 
         .SwapColors => a.tools.swap_colors()
         .EditSecond { second } => a.second = second
@@ -545,6 +594,26 @@ fn App.add_swatch(mut a: App) {
     a.doc.set_palette(move next, "Add palette colour")
 }
 
+/// Whether a text field is in use. It passes on the keys it has no use for, and those aren't meant for the image.
+fn App.is_typing(a: App) -> bool { a.rename is .Some(_) || a.hex is .Some(_) }
+
+/// Whether the selected pixels can be moved or deleted now. Says why if it's the layer that prevents it.
+fn App.can_change_selected(mut a: App) -> bool {
+    if a.doc.selection.is_empty() || a.tools.active() || a.is_typing() { return false }
+    if a.doc.active_read_only() {
+        a.refuse("changed")
+        return false
+    }
+    true
+}
+
+/// Says that the active layer can't be `done`, and why.
+fn App.refuse(mut a: App, done: str) {
+    let l = a.doc.active
+    let why = if a.doc.layers[l].locked { "locked" } else { "hidden" }
+    a.say("${a.doc.layers[l].name} is $why, so it can't be $done.", true)
+}
+
 /// Keyboard zoom goes to the pointer when it's over the canvas, else to the middle.
 fn App.zoom_center(a: App) -> (f64, f64) { a.pointer ?? (a.view.w * 0.5, a.view.h * 0.5) }
 
@@ -568,10 +637,9 @@ fn App.press(mut a: App, button: ui.Button, x: f64, y: f64, mods: ui.Mods) {
         let _ = a.tools.pick(a.doc, p, second)
         return
     }
-    if a.tools.press(mut a.doc, p, second, mods.shift) == .ReadOnly {
-        let l = a.doc.active
-        let why = if a.doc.layers[l].locked { "locked" } else { "hidden" }
-        a.say("${a.doc.layers[l].name} is $why, so it can't be painted on.", true)
+    let corner = a.corner(x, y)
+    if a.tools.press(mut a.doc, p, second, mods.shift, .Some(corner)) == .ReadOnly {
+        a.refuse(if a.tools.tool.selects() { "changed" } else { "painted on" })
     }
 }
 
@@ -591,14 +659,16 @@ fn App.follow(mut a: App, x: f64, y: f64, mods: ui.Mods) {
         let _ = a.tools.pick(a.doc, p, a.held == .Some(.Right))
         return
     }
-    a.tools.drag(mut a.doc, p, mods.shift)
+    let corner = a.corner(x, y)
+    a.tools.drag(mut a.doc, p, mods.shift, .Some(corner))
 }
 
 fn App.release(mut a: App, button: ui.Button, x: f64, y: f64, mods: ui.Mods) {
     if a.held != .Some(button) { return }
     a.follow(x, y, mods)
     let p = a.point(x, y)
-    a.tools.release(mut a.doc, p, mods.shift)
+    let corner = a.corner(x, y)
+    a.tools.release(mut a.doc, p, mods.shift, .Some(corner))
     a.held = .None
     a.panning = false
     a.picking = false

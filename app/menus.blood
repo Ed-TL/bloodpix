@@ -7,7 +7,7 @@ const MENU_LIST_W: f32 = 248.0
 struct MenuItem { label: str, keys: str = "", enabled: bool = true, ticked: bool = false, msg: Msg }
 
 fn menu_place(m: Menu) -> f32 {
-    let at: f32 = match m { .Closed | .File => 0.0, .Edit => 1.0, .Layer => 2.0, .View => 3.0 }
+    let at: f32 = match m { .Closed | .File => 0.0, .Edit => 1.0, .Select => 2.0, .Layer => 3.0, .View => 4.0 }
     8.0 + at * (MENU_W + 2.0)
 }
 
@@ -32,6 +32,7 @@ fn menu_button(mut v: ui.View<Msg>, a: App, label: str, menu: Menu) {
 fn menu_groups(a: App) -> Vec<Vec<MenuItem>> {
     let many = a.doc.layers.len() > 1u64
     let layer = a.doc.active
+    let selected = !a.doc.selection.is_empty()
     match a.menu {
         .Closed => []
         .File => [
@@ -55,6 +56,14 @@ fn menu_groups(a: App) -> Vec<Vec<MenuItem>> {
                 MenuItem { label: "Redo", keys: "Ctrl+Y", enabled: a.doc.history.can_redo(), msg: .Redo },
             ],
             [MenuItem { label: "Swap colours", keys: "X", msg: .SwapColors }],
+        ]
+        .Select => [
+            [
+                MenuItem { label: "Everything", keys: "Ctrl+A", msg: .SelectAll },
+                MenuItem { label: "Nothing", keys: "Ctrl+D", enabled: selected, msg: .Deselect },
+                MenuItem { label: "Invert", keys: "Ctrl+Shift+I", msg: .InvertSelection },
+            ],
+            [MenuItem { label: "Delete pixels", keys: "Del", enabled: selected, msg: .DeleteSelected }],
         ]
         .Layer => [
             [
@@ -104,7 +113,7 @@ fn menu_layer(mut v: ui.View<Msg>, a: App) {
 
 fn menu_under(x: f32, y: f32) -> Option<Menu> {
     if y < 8.0 || y > 36.0 { return .None }
-    for m in [Menu.File, Menu.Edit, Menu.Layer, Menu.View] {
+    for m in [Menu.File, Menu.Edit, Menu.Select, Menu.Layer, Menu.View] {
         if x >= menu_place(m) && x < menu_place(m) + MENU_W { return .Some(m) }
     }
     .None

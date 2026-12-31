@@ -1,0 +1,110 @@
+/// Finds pixels by their colour or by a path around them, as runs. The fill tool and the selection tools share these.
+namespace pix
+
+/// Whether no channel of the two packed colours differs by more than `tolerance`.
+@inline
+fn similar(a: u32, b: u32, tolerance: i64) -> bool {
+    if a == b { return true }
+    if tolerance <= 0 { return false }
+    for shift in [0u32, 8u32, 16u32, 24u32] {
+        let x = ((a >> shift) & 255u32).to_i64()
+        let y = ((b >> shift) & 255u32).to_i64()
+        if (x - y).abs() > tolerance { return false }
+    }
+    true
+}
+
+/// What `matching` looks for.
+@derive(Copy)
+struct Want { color: u32, tolerance: i64 }
+
+@inline
+fn Want.at(k: Want, m: Image, limit: Selection, x: i64, y: i64) -> bool {
+    similar(m.px[m.index(x, y)], k.color, k.tolerance) && limit.allows(x, y)
+}
+
+/// The pixels of `m` that look like the one at `p`: all of them, or only those joined to it through sides. They are inside
+/// `limit` if that selects anything. The runs don't overlap.
+pub fn matching(m: Image, limit: Selection, p: Point, tolerance: i64, all: bool) -> Vec<Run> {
+    let out: Vec<Run> = []
+    if !m.contains(p.x, p.y) || !limit.allows(p.x, p.y) { return out }
+    let k = Want { color: m.at(p.x, p.y).bits, tolerance }
+    if all {
+        for y in 0i64..m.h {
+            let x: i64 = 0
+            while x < m.w {
+                if !k.at(m, limit, x, y) {
+                    x += 1
+                    continue
+                }
+                let x0 = x
+                while x < m.w && k.at(m, limit, x, y) { x += 1 }
+                out.push(Run { y, x0, x1: x })
+            }
+        }
+        return out
+    }
+
+    let taken = Vec.filled<u8>(m.px.len(), 0u8)
+    let seeds: Vec<Point> = [p]
+    loop {
+        let s = try { seeds.pop()? } catch { std.NotFound {} => break }
+        if taken[m.index(s.x, s.y)] != 0u8 { continue }
+        let x0 = s.x
+        while x0 > 0 && k.at(m, limit, x0 - 1, s.y) { x0 -= 1 }
+        let x1 = s.x + 1
+        while x1 < m.w && k.at(m, limit, x1, s.y) { x1 += 1 }
+        std.slice.fill(mut taken.slice_mut(m.index(x0, s.y), m.index(x1, s.y)), 1u8)
+        out.push(Run { y: s.y, x0, x1 })
+        for y in [s.y - 1, s.y + 1] {
+            if y < 0 || y >= m.h { continue }
+            // One seed for each stretch that isn't taken yet.
+            let was = false
+            for x in x0..x1 {
+                let hit = taken[m.index(x, y)] == 0u8 && k.at(m, limit, x, y)
+                if hit && !was { seeds.push(Point { x, y }) }
+                was = hit
+            }
+        }
+    }
+    out
+}
+
+/// Adds the pixels whose middles are inside the closed path through `pts`, in rows 0 up to `h`. The points are pixel
+/// corners. Where the path crosses itself, every other part is inside.
+pub fn add_lasso(mut out: Vec<Run>, pts: [Point], h: i64) {
+    if pts.len < 3u64 { return }
+    let top = pts[0].y
+    let bottom = pts[0].y
+    for p in pts {
+        top = std.num.min(top, p.y)
+        bottom = std.num.max(bottom, p.y)
+    }
+    let crossings: Vec<f64> = []
+    for y in std.num.max(top, 0i64)..std.num.min(bottom, h) {
+        let mid = y.to_f64() + 0.5
+        crossings.clear()
+        let a = pts[pts.len - 1u64]
+        for b in pts {
+            if (a.y > y) != (b.y > y) {
+                let x = (a.x - b.x).to_f64() * (mid - b.y.to_f64()) / (a.y - b.y).to_f64() + b.x.to_f64()
+                // Kept in order from left to right.
+                let at = crossings.len()
+                crossings.push(x)
+                while at > 0u64 && crossings[at - 1u64] > x {
+                    crossings[at] = crossings[at - 1u64]
+                    at -= 1u64
+                }
+                crossings[at] = x
+            }
+            a = b
+        }
+        let i: u64 = 0
+        while i + 1u64 < crossings.len() {
+            let x0 = (crossings[i] - 0.5).ceil().to_i64()
+            let x1 = (crossings[i + 1u64] - 0.5).ceil().to_i64()
+            if x0 < x1 { out.push(Run { y, x0, x1 }) }
+            i += 2u64
+        }
+    }
+}

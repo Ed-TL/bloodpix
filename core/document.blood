@@ -35,6 +35,10 @@ pub fn Damage.join(a: Damage, b: Damage) -> Damage {
 /// A layer setting being dragged, such as opacity: one undo step from the first change to the last.
 struct PropEdit { layer: u64, label: str, before: LayerProps }
 
+/// Selected pixels under way to another place. `image` has the size of the selection's box, and is clear where nothing
+/// is selected. The document's selection moves along with it.
+struct Lifted { image: Image, from: Selection }
+
 pub struct Document {
     w: i64
     h: i64
@@ -43,6 +47,10 @@ pub struct Document {
     active: u64 = 0u64
     palette: Vec<Color>
     history: History = History {}
+    /// What edits are limited to, unless it's empty. It isn't saved, and changing it is no undo step.
+    selection: Selection = Selection {}
+    /// Goes up whenever the selection changes or moves.
+    selection_rev: u64 = 0u64
     /// Goes up with every visible change.
     revision: u64 = 1u64
     priv next_id: u64
@@ -56,6 +64,7 @@ pub struct Document {
     /// One byte per pixel: 1 where this stroke has been. Cleared through `changes`, so a stroke costs what it touches.
     priv touched: Vec<u8> = []
     priv edit: Option<PropEdit> = .None
+    priv lifted: Option<Lifted> = .None
 }
 
 pub fn Document.new(w: i64, h: i64) -> Document requires size_ok(w, h) {
@@ -145,25 +154,37 @@ pub fn Document.begin_stroke(mut d: Document, move label: str) {
     if d.touched.len() != need { d.touched = Vec.filled<u8>(need, 0u8) }
 }
 
-/// Paints a run of the stroke. The part outside the image is ignored.
-pub fn Document.paint(mut d: Document, run: Run, color: Color) {
-    let y = run.y
-    let x0 = std.num.max(run.x0, 0i64)
-    let x1 = std.num.min(run.x1, d.w)
-    if !d.drawing || y < 0 || y >= d.h || x0 >= x1 { return }
+/// Gives pixel `i` of the stroke's layer a colour. False if it has that one already.
+@inline
+fn Document.put(mut d: Document, i: u64, bits: u32) -> bool {
     let at = d.stroke_layer
-    let changed = false
-    for i in (y * d.w + x0).to_u64()..(y * d.w + x1).to_u64() {
-        let before = d.layers[at].image.px[i]
-        if before == color.bits { continue }
-        changed = true
-        if d.touched[i] == 0u8 {
-            d.touched[i] = 1u8
-            d.changes.push(PixelChange { index: i.to_u32(), before, after: color.bits })
-        }
-        d.layers[at].image.px[i] = color.bits
+    let before = d.layers[at].image.px[i]
+    if before == bits { return false }
+    if d.touched[i] == 0u8 {
+        d.touched[i] = 1u8
+        d.changes.push(PixelChange { index: i.to_u32(), before, after: bits })
     }
-    if changed { d.changed(.Region { rect: Rect { x0, y0: y, x1, y1: y + 1 } }) }
+    d.layers[at].image.px[i] = bits
+    true
+}
+
+/// Paints a run of the stroke. The part outside the image or the selection is ignored.
+pub fn Document.paint(mut d: Document, run: Run, color: Color) {
+    let limited = !d.selection.is_empty()
+    let r = Rect { x0: run.x0, y0: run.y, x1: run.x1, y1: run.y + 1 }.clip(d.w, d.h)
+    if limited { r = r.common(d.selection.area) }
+    if !d.drawing || r.is_empty() { return }
+    let changed = false
+    let from = (r.y0 * d.w + r.x0).to_u64()
+    if limited {
+        let m = d.selection.index(r.x0, r.y0)
+        for k in 0u64..r.w().to_u64() {
+            if d.selection.mask[m + k] != 0u8 && d.put(from + k, color.bits) { changed = true }
+        }
+    } else {
+        for i in from..from + r.w().to_u64() { if d.put(i, color.bits) { changed = true } }
+    }
+    if changed { d.changed(.Region { rect: r }) }
 }
 
 /// Takes back what the stroke has painted and lets it go on. Lines and shapes redraw themselves this way.
@@ -180,12 +201,14 @@ pub fn Document.restart_stroke(mut d: Document) {
 fn Document.finish_stroke(mut d: Document) {
     for c in d.changes { d.touched[c.index.to_u64()] = 0u8 }
     d.changes = []
+    d.lifted = .None
     d.drawing = false
 }
 
-/// Ends the stroke as one undo step, or none if no pixel ended up different.
+/// Ends the stroke as one undo step, or none if nothing ended up different. Puts lifted pixels down first.
 pub fn Document.end_stroke(mut d: Document) {
     if !d.drawing { return }
+    let moved = d.put_down()
     let kept = Vec.with_capacity<PixelChange>(d.changes.len())
     for c in d.changes {
         let after = d.layers[d.stroke_layer].image.px[c.index.to_u64()]
@@ -194,12 +217,16 @@ pub fn Document.end_stroke(mut d: Document) {
     let layer = d.layers[d.stroke_layer].id
     let label = std.mem.take(mut d.stroke_label)
     d.finish_stroke()
-    if !kept.is_empty() { d.history.push(move label, .Pixels { layer, changes: move kept }) }
+    if !kept.is_empty() || moved is .Some(_) { d.history.push(move label, .Pixels { layer, changes: move kept, moved: move moved }) }
 }
 
-/// Puts back every pixel the stroke touched.
+/// Puts back every pixel the stroke touched, and the selection if it was moved.
 pub fn Document.cancel_stroke(mut d: Document) {
     if !d.drawing { return }
+    if std.mem.replace(mut d.lifted, .None) is .Some(l) {
+        d.changed(.Region { rect: d.selection.area.clip(d.w, d.h) })
+        d.put_selection(l.from.clone())
+    }
     d.restart_stroke()
     d.finish_stroke()
 }
@@ -227,6 +254,110 @@ pub fn Document.color_at(d: Document, x: i64, y: i64) -> Color {
         if l.visible { out = blend_over(out, l.image.at(x, y).bits, l.opacity.to_u32()) }
     }
     Color { bits: out }
+}
+
+// ---- Selection
+
+fn Document.put_selection(mut d: Document, move s: Selection) {
+    d.selection = move s
+    d.selection_rev += 1u64
+}
+
+/// Limits edits to `s`, or to nothing if it's empty. Does nothing during a stroke.
+pub fn Document.select(mut d: Document, move s: Selection) {
+    if d.drawing || (s.is_empty() && d.selection.is_empty()) { return }
+    d.put_selection(move s)
+}
+
+/// Clears the selected pixels of the active layer as one undo step.
+pub fn Document.delete_selected(mut d: Document) {
+    if d.drawing || d.selection.is_empty() || d.active_read_only() { return }
+    d.begin_stroke("Delete selection")
+    d.clear_selected()
+    d.end_stroke()
+}
+
+fn Document.clear_selected(mut d: Document) {
+    let a = d.selection.area
+    for y in a.y0..a.y1 { d.paint(Run { y, x0: a.x0, x1: a.x1 }, CLEAR) }
+}
+
+/// Lifts the selected pixels off the active layer, for `move_lifted` to move. `end_stroke` puts them down as one undo step,
+/// and `cancel_stroke` puts them back. False if nothing is selected or the layer can't be painted on.
+pub fn Document.lift(mut d: Document) -> bool {
+    if d.drawing || d.selection.is_empty() || d.active_read_only() { return false }
+    let a = d.selection.area
+    let image = Image.new(a.w(), a.h())
+    let to: u64 = 0
+    for y in a.y0..a.y1 {
+        let from = (y * d.w + a.x0).to_u64()
+        for k in 0u64..a.w().to_u64() {
+            if d.selection.mask[to + k] != 0u8 { image.px[to + k] = d.layers[d.active].image.px[from + k] }
+        }
+        to += a.w().to_u64()
+    }
+    d.begin_stroke("Move selection")
+    d.clear_selected()
+    d.lifted = .Some(Lifted { image: move image, from: d.selection.clone() })
+    true
+}
+
+/// Takes the lifted pixels to `dx`, `dy` from where they came from. The selection follows, also past the image's edge.
+pub fn Document.move_lifted(mut d: Document, dx: i64, dy: i64) {
+    let .Some(l) = d.lifted else { return }
+    let was = d.selection.area
+    let a = l.from.area
+    let to = Rect { x0: a.x0 + dx, y0: a.y0 + dy, x1: a.x1 + dx, y1: a.y1 + dy }
+    if to == was { return }
+    d.selection.area = to
+    d.selection_rev += 1u64
+    d.changed(.Region { rect: was.clip(d.w, d.h).join(to.clip(d.w, d.h)) })
+}
+
+/// Paints the lifted pixels where they are now, and keeps the part of the selection that's inside the image. Clear pixels
+/// leave what's under them. Gives the selection before and after, if it moved.
+fn Document.put_down(mut d: Document) -> Option<Moved> {
+    let .Some(l) = std.mem.replace(mut d.lifted, .None) else { return .None }
+    let a = d.selection.area
+    let r = a.clip(d.w, d.h)
+    for y in r.y0..r.y1 {
+        let from = l.image.index(r.x0 - a.x0, y - a.y0)
+        let to = (y * d.w + r.x0).to_u64()
+        for k in 0u64..r.w().to_u64() {
+            let p = l.image.px[from + k]
+            if p >> 24u32 != 0u32 { let _ = d.put(to + k, p) }
+        }
+    }
+    d.changed(.Region { rect: r })
+    if a == l.from.area { return .None }
+    let after = d.selection.clipped(d.w, d.h)
+    d.put_selection(after.clone())
+    .Some(Moved { before: l.from.clone(), after: move after })
+}
+
+/// Moves the selected pixels and the selection as one undo step.
+pub fn Document.move_selected(mut d: Document, dx: i64, dy: i64) {
+    if !d.lift() { return }
+    d.move_lifted(dx, dy)
+    d.end_stroke()
+}
+
+/// Whether pixels lifted off layer `at` are under way.
+fn Document.lifts(d: Document, at: u64) -> bool { d.lifted is .Some(_) && at == d.stroke_layer }
+
+/// Copies pixels `x0` up to `x1` of row `y` in layer `at` to the same places in `out`, with the lifted pixels over them.
+fn Document.seen_row(d: Document, at: u64, y: i64, x0: i64, x1: i64, mut out: Vec<u32>) {
+    let row = (y * d.w).to_u64()
+    for x in x0.to_u64()..x1.to_u64() { out[x] = d.layers[at].image.px[row + x] }
+    let .Some(l) = d.lifted else { return }
+    let r = Rect { x0, y0: y, x1, y1: y + 1 }.common(d.selection.area)
+    if r.is_empty() { return }
+    let from = l.image.index(r.x0 - d.selection.area.x0, y - d.selection.area.y0)
+    let to = r.x0.to_u64()
+    for k in 0u64..r.w().to_u64() {
+        let p = l.image.px[from + k]
+        if p >> 24u32 != 0u32 { out[to + k] = p }
+    }
 }
 
 // ---- Palette
@@ -377,9 +508,10 @@ pub fn Document.rename(mut d: Document, id: u64, move name: str) {
 /// Does `action`, backwards when `undo`, and gives it back holding whatever the document no longer has.
 fn Document.apply(mut d: Document, move action: Action, undo: bool) -> Action {
     match move action {
-        .Pixels { layer, changes } => {
+        .Pixels { layer, changes, moved } => {
             d.put_pixels(layer, changes.view_of(), undo)
-            .Pixels { layer, changes: move changes }
+            if moved is .Some(m) { d.put_selection(if undo { m.before.clone() } else { m.after.clone() }) }
+            .Pixels { layer, changes: move changes, moved: move moved }
         }
         .Palette { before, after } => {
             d.palette = if undo { before.clone() } else { after.clone() }

@@ -168,7 +168,8 @@ pub fn Project.from_bytes(bytes: [u8]) -> Project fails { BadFile } {
 /// The document as it looks, as a PNG file.
 pub fn Document.to_png(d: Document) -> Vec<u8> fails { BadFile } {
     let flat = Image.new(d.w, d.h)
-    flatten(d, flat.bounds(), mut flat)
+    let row: Vec<u32> = []
+    flatten(d, flat.bounds(), mut flat, mut row)
     let b = std.bytes.Bytes.new()
     push_pixels(mut b, flat)
     let source = image.Image { w: d.w.to_u32(), h: d.h.to_u32(), pixels: b.into_vec() }

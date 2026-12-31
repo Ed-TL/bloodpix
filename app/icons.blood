@@ -8,6 +8,8 @@ pub enum Icon {
     Pencil, Eraser, Line, Fill, Picker
     Rectangle { filled: bool }
     Ellipse { filled: bool }
+    Dashed { round: bool }
+    Lasso, Wand
     Round, Square
     Undo, Redo, Swap
     Plus, Minus, Trash, Copy, Reset
@@ -60,6 +62,35 @@ fn draw_icon(mut v: ui.View<Msg>, icon: Icon, ink: ui.Color) {
                     disc.circle(mut c, 10.0, 10.0, 3.2)
                 }
                 p.circle(mut c, 10.0, 10.0, 6.4)
+            }
+            .Dashed { round } => {
+                if round {
+                    for i in 0u64..6u64 { c.arc(at(10.0, 10.0), 6.6, motion.TAU * (i.to_f32() + 0.18) / 6.0, motion.TAU * (i.to_f32() + 0.82) / 6.0, p.st) }
+                } else {
+                    p.path(mut c, [(3.5, 5.5), (3.5, 3.5), (5.5, 3.5)], false)
+                    p.path(mut c, [(14.5, 3.5), (16.5, 3.5), (16.5, 5.5)], false)
+                    p.path(mut c, [(16.5, 14.5), (16.5, 16.5), (14.5, 16.5)], false)
+                    p.path(mut c, [(5.5, 16.5), (3.5, 16.5), (3.5, 14.5)], false)
+                    for far in [3.5f32, 16.5f32] {
+                        p.path(mut c, [(8.7, far), (11.3, far)], false)
+                        p.path(mut c, [(far, 8.7), (far, 11.3)], false)
+                    }
+                }
+            }
+            .Lasso => {
+                c.quad_bezier(at(3.4, 8.2), at(3.6, 3.6), at(10.2, 3.6), p.st)
+                c.quad_bezier(at(10.2, 3.6), at(16.6, 3.6), at(16.6, 7.8), p.st)
+                c.quad_bezier(at(16.6, 7.8), at(16.4, 12.4), at(9.6, 12.4), p.st)
+                c.quad_bezier(at(9.6, 12.4), at(3.4, 12.2), at(3.4, 8.2), p.st)
+                p.circle(mut c, 6.4, 13.2, 1.6)
+                c.quad_bezier(at(6.6, 14.8), at(7.2, 16.6), at(4.6, 17.0), p.st)
+            }
+            .Wand => {
+                p.path(mut c, [(3.6, 16.4), (11.4, 8.6)], false)
+                p.path(mut c, [(13.6, 2.8), (13.6, 5.2)], false)
+                p.path(mut c, [(17.2, 6.4), (14.8, 6.4)], false)
+                p.path(mut c, [(9.6, 6.4), (11.6, 6.4)], false)
+                p.path(mut c, [(13.6, 10.4), (13.6, 8.4)], false)
             }
             .Fill => {
                 p.path(mut c, [(3.2, 10.8), (9.4, 4.6), (15.2, 10.4), (9.0, 16.6)], true)

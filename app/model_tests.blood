@@ -115,6 +115,156 @@ test "painting on a locked or hidden layer says why it doesn't work" {
     assert a.notice is .None
 }
 
+/// An editor with one painted pixel at 5, 6 and the box from 4, 4 to 9, 9 selected.
+fn selected(scale: f64) -> App {
+    let a = editor(scale)
+    drag(mut a, .Left, (5, 6), (5, 6), NONE)
+    send(mut a, .SelectWith { shape: .Rectangle })
+    drag(mut a, .Left, (4, 4), (9, 9), NONE)
+    a
+}
+
+test "a drag selects, a drag from inside moves the pixels, and a click outside selects nothing" {
+    for scale in [1.0f64, 1.25f64, 1.5f64, 2.0f64] {
+        let a = selected(scale)
+        assert a.doc.selection.area == pix.Rect { x0: 4, y0: 4, x1: 10, y1: 10 } && selection_text(a.doc.selection) == "Selected 6 × 6"
+        drag(mut a, .Left, (4, 4), (14, 5), NONE)
+        assert a.doc.pixel(15, 7) == a.tools.fg && a.doc.pixel(5, 6) == pix.CLEAR && a.doc.selection.has(14, 5)
+        send(mut a, .Undo)
+        assert a.doc.pixel(5, 6) == a.tools.fg && a.doc.selection.has(4, 4)
+        drag(mut a, .Left, (30, 20), (30, 20), NONE)
+        assert a.doc.selection.is_empty() && !a.has_outline()
+    }
+}
+
+test "Escape ends the gesture first, and then the selection" {
+    let a = selected(1.0)
+    let (x, y) = middle_of(a, 5, 6)
+    let (tx, ty) = middle_of(a, 20, 20)
+    send(mut a, .Down { button: .Left, x, y, mods: NONE })
+    send(mut a, .Move { x: tx, y: ty, mods: NONE })
+    assert a.doc.pixel(5, 6) == pix.CLEAR && a.grabs()
+    send(mut a, .Escape)
+    assert a.doc.pixel(5, 6) == a.tools.fg && a.doc.selection.has(4, 4)
+    send(mut a, .Escape)
+    assert a.doc.selection.is_empty()
+}
+
+test "the arrow keys move the selected pixels and Delete clears them, but not while something is typed" {
+    let a = selected(1.0)
+    send(mut a, .Nudge { dx: 1, dy: 0 })
+    send(mut a, .Nudge { dx: 0, dy: FAR_NUDGE })
+    assert a.doc.pixel(6, 16) == a.tools.fg && a.doc.selection.has(5, 14) && a.doc.history.undo.len() == 3u64
+    send(mut a, .StartRename)
+    send(mut a, .Nudge { dx: 1, dy: 0 })
+    send(mut a, .DeleteSelected)
+    send(mut a, .Escape)
+    send(mut a, .RenameDone)
+    assert a.doc.selection.count == 36u64
+    send(mut a, .SetHex { text: "12" })
+    send(mut a, .DeleteSelected)
+    send(mut a, .HexDone)
+    assert a.doc.pixel(6, 16) == a.tools.fg
+    send(mut a, .DeleteSelected)
+    assert a.doc.pixel(6, 16) == pix.CLEAR && a.doc.selection.count == 36u64
+    let steps = a.doc.history.undo.len()
+    send(mut a, .Deselect)
+    send(mut a, .Nudge { dx: 1, dy: 0 })
+    send(mut a, .DeleteSelected)
+    assert a.doc.history.undo.len() == steps
+}
+
+test "a locked layer says why its pixels stay" {
+    let a = selected(1.0)
+    let id = a.doc.layers[0].id
+    send(mut a, .LockLayer { id, locked: true })
+    let tries: Vec<Msg> = [.Nudge { dx: 1, dy: 0 }, .DeleteSelected]
+    for m in tries {
+        send(mut a, .NoticeOver)
+        send(mut a, m.clone())
+        assert a.notice is .Some(n) && n.text == "Layer 1 is locked, so it can't be changed."
+    }
+    send(mut a, .NoticeOver)
+    drag(mut a, .Left, (5, 6), (8, 8), NONE)
+    assert a.notice is .Some(n) && n.bad
+    assert a.doc.pixel(5, 6) == a.tools.fg && a.doc.selection.has(4, 4)
+    // Selecting something else still works.
+    drag(mut a, .Left, (20, 20), (22, 21), NONE)
+    assert a.doc.selection.count == 6u64
+}
+
+test "the selection keys select everything, nothing and the opposite" {
+    let a = selected(1.0)
+    send(mut a, .InvertSelection)
+    assert a.doc.selection.count == 1164u64 && selection_text(a.doc.selection) == "Selected 40 × 30, 1164 px"
+    send(mut a, .SelectAll)
+    assert a.doc.selection.count == 1200u64
+    send(mut a, .Deselect)
+    assert a.doc.selection.is_empty()
+    send(mut a, .InvertSelection)
+    assert a.doc.selection.count == 1200u64
+    a.go(.New)
+    send(mut a, .Create)
+    assert a.doc.selection.is_empty()
+}
+
+test "a document that opens during a gesture gets nothing of it" {
+    for x in [5i64, 30i64] {
+        let a = selected(1.0)
+        let (x0, y0) = middle_of(a, x, 6)
+        let (x1, y1) = middle_of(a, 33, 20)
+        send(mut a, .Down { button: .Left, x: x0, y: y0, mods: NONE })
+        send(mut a, .Move { x: x1, y: y1, mods: NONE })
+        a.show(pix.Document.new(3, 2), .None)
+        send(mut a, .Move { x: x0, y: y0, mods: NONE })
+        send(mut a, .Up { button: .Left, x: x0, y: y0, mods: NONE })
+        assert a.doc.selection.is_empty() && !a.doc.dirty() && a.held is .None
+    }
+}
+
+test "the lasso follows the pixel corners nearest to the pointer" {
+    let a = editor(1.0)
+    send(mut a, .SetTool { tool: .Lasso })
+    // 1.4 screen pixels off the corners of the box from 4, 4 to 9, 9, at 4 times its size.
+    let spots = [(4.0f64, 4.0f64), (10.0f64, 4.0f64), (10.0f64, 10.0f64), (4.0f64, 10.0f64)]
+    for off in [-1.4f64, 1.4f64] {
+        for i in 0u64..4u64 {
+            let x = (100.0 + spots[i].0 * 4.0 + off).to_f32()
+            let y = (50.0 + spots[i].1 * 4.0 - off).to_f32()
+            if i == 0u64 { send(mut a, .Down { button: .Left, x, y, mods: NONE }) } else { send(mut a, .Move { x, y, mods: NONE }) }
+            assert a.has_outline() == (i > 0u64)
+            if i == 3u64 { send(mut a, .Up { button: .Left, x, y, mods: NONE }) }
+        }
+        assert a.doc.selection.area == pix.Rect { x0: 4, y0: 4, x1: 10, y1: 10 } && a.doc.selection.is_box()
+        // A click inside moves nothing, although the pointer is nearest to another pixel's corner.
+        a.doc.mark_saved()
+        send(mut a, .Down { button: .Left, x: 123.8, y: 73.8, mods: NONE })
+        send(mut a, .Up { button: .Left, x: 123.8, y: 73.8, mods: NONE })
+        assert !a.doc.dirty() && a.doc.selection.count == 36u64
+        send(mut a, .Deselect)
+    }
+}
+
+test "the outline's dashes move with the time while the window is in use" {
+    let a = selected(1.0)
+    a.focused = true
+    a.tick(1_000_000_000u64)
+    let was = a.look().march
+    a.tick(1_000_000_000u64 + MARCH_NS / 2u64)
+    assert a.look().march == was
+    a.tick(1_000_000_000u64 + MARCH_NS)
+    assert a.look().march == (was + 16u32) % 256u32
+    a.focused = false
+    a.tick(1_000_000_000u64 + MARCH_NS * 5u64)
+    assert a.look().march == (was + 16u32) % 256u32
+    // They don't count as work on the image.
+    let ms = a.edit_ms
+    a.input_ns = 0u64
+    send(mut a, .March)
+    a.tick(3_000_000_000u64)
+    assert a.edit_ms == ms
+}
+
 test "the wheel zooms at the pointer, and changes the brush with Ctrl" {
     let a = editor(1.0)
     let (x, y) = middle_of(a, 10, 10)
@@ -276,7 +426,7 @@ test "a new image gets the typed size, if it's one an image can have" {
 }
 
 test "every menu item does something the editor knows, and closes the menu" {
-    for menu in [Menu.File, Menu.Edit, Menu.Layer, Menu.View] {
+    for menu in [Menu.File, Menu.Edit, Menu.Select, Menu.Layer, Menu.View] {
         let probe = editor(1.0)
         send(mut probe, .OpenMenu { menu })
         let groups = menu_groups(probe)

@@ -73,7 +73,19 @@ fn shortcuts(mut v: ui.View<Msg>) {
     tool_key(mut v, 114u32, true, Msg.CycleShape { kind: .Ellipse })
     tool_key(mut v, 103u32, false, Msg.SetTool { tool: .Fill })
     tool_key(mut v, 105u32, false, Msg.SetTool { tool: .Picker })
+    tool_key(mut v, 109u32, false, Msg.SelectWith { shape: .Rectangle })
+    tool_key(mut v, 109u32, true, Msg.SelectWith { shape: .Ellipse })
+    tool_key(mut v, 113u32, false, Msg.SetTool { tool: .Lasso })
+    tool_key(mut v, 119u32, false, Msg.SetTool { tool: .Wand })
     tool_key(mut v, 120u32, false, Msg.SwapColors)
+    v.key(letter(97u32), ctrl, Msg.SelectAll)
+    v.key(letter(100u32), ctrl, Msg.Deselect)
+    v.key(letter(105u32), ctrl_shift, Msg.InvertSelection)
+    v.key(.Delete, none, Msg.DeleteSelected)
+    for (key, dx, dy) in [(ui.KeyIn.Left, -1i64, 0i64), (ui.KeyIn.Right, 1i64, 0i64), (ui.KeyIn.Up, 0i64, -1i64), (ui.KeyIn.Down, 0i64, 1i64)] {
+        v.key(key, none, Msg.Nudge { dx, dy })
+        v.key(key, shift, Msg.Nudge { dx: dx * FAR_NUDGE, dy: dy * FAR_NUDGE })
+    }
     v.key(letter(91u32), none, Msg.StepBrush { by: -1 })
     v.key(letter(93u32), none, Msg.StepBrush { by: 1 })
     // The brackets need AltGr on Nordic keyboards.
@@ -98,6 +110,9 @@ fn shortcuts(mut v: ui.View<Msg>) {
     v.key(letter(113u32), ctrl, Msg.Ask { next: .Quit })
     v.key(.Escape, none, Msg.Escape)
 }
+
+/// How far Shift and an arrow key move the selected pixels.
+const FAR_NUDGE: i64 = 10
 
 fn letter(ch: u32) -> ui.KeyIn { .Char { ch } }
 
@@ -126,6 +141,7 @@ fn status_bar(mut v: ui.View<Msg>, a: App) {
             let p = a.point(x, y)
             if p.x >= 0 && p.y >= 0 && p.x < a.doc.w && p.y < a.doc.h { v.text("place", "${p.x}, ${p.y}", quiet) }
         }
+        if !a.doc.selection.is_empty() { v.text("selection", selection_text(a.doc.selection), quiet) }
         v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
         v.text("time", time_text(a.edit_ms), quiet)
         v.row("zoom", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 2.0 }) { mut v =>
@@ -140,6 +156,12 @@ fn status_bar(mut v: ui.View<Msg>, a: App) {
 fn percent_text(zoom: f64) -> str {
     let tenths = (zoom * 1000.0).round().to_i64()
     if tenths % 10 == 0 { "${tenths / 10} %" } else { "${tenths / 10}.${tenths % 10} %" }
+}
+
+/// The size of the selection's box, and the number of pixels if they don't fill it.
+fn selection_text(s: pix.Selection) -> str {
+    let size = "Selected ${s.area.w()} × ${s.area.h()}"
+    if s.is_box() { size } else { "$size, ${s.count} px" }
 }
 
 fn time_text(ms: u64) -> str {
