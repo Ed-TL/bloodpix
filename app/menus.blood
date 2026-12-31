@@ -9,15 +9,19 @@ const MENU_ITEM_H: f32 = 28.0
 
 struct MenuItem { label: str, keys: str = "", enabled: bool = true, ticked: bool = false, msg: Msg }
 
-/// How wide its button is.
-fn menu_width(m: Menu) -> f32 { match m { .Select | .Image => 52.0, .Layer => 48.0, .View => 46.0, _ => 40.0 } }
+/// How wide its button is, which goes by its name in the language. The Finnish names are longer, so they have less room around
+/// them: the options of the tools have to fit beside them in the smallest window.
+fn menu_width(m: Menu, finnish: bool) -> f32 {
+    if finnish { return match m { .File => 62.0, .Edit => 64.0, .Select => 50.0, .Image => 40.0, .Layer => 38.0, _ => 46.0 } }
+    match m { .Select | .Image => 52.0, .Layer => 48.0, .View => 46.0, _ => 40.0 }
+}
 
 /// Where its button starts.
-fn menu_place(m: Menu) -> f32 {
+fn menu_place(m: Menu, finnish: bool) -> f32 {
     let at: f32 = 8.0
     for other in MENUS {
         if other == m { return at }
-        at += menu_width(other) + MENU_GAP
+        at += menu_width(other, finnish) + MENU_GAP
     }
     8.0
 }
@@ -32,15 +36,23 @@ fn menu_button(mut v: ui.View<Msg>, a: App, label: str, menu: Menu) {
         bg: .Some(if on { t.border } else { ui.Color.clear() })
         hover_bg: .Some(if on { t.border } else { hover_ink() })
         pressed_bg: .Some(press_ink())
+        // The Finnish names need nearly all of the width.
+        pad: ui.Insets.xy(4.0, 5.0)
         radius: 6.0
         focus_for: id
     })
-    v.button_box(label, label, .Fixed { pt: menu_width(menu) }, .Fixed { pt: 28.0 }, st, Msg.OpenMenu { menu: if on { .Closed } else { menu } })
+    v.button_box(label, a.tr(label), .Fixed { pt: menu_width(menu, a.is_finnish()) }, .Fixed { pt: 28.0 }, st, Msg.OpenMenu { menu: if on { .Closed } else { menu } })
     v.describe(if on { ui.EXPANDED } else { 0u8 }, "")
 }
 
 /// Groups of items, with a line between the groups.
 fn menu_groups(a: App) -> Vec<Vec<MenuItem>> {
+    let groups = english_groups(a)
+    for g in mut groups { for item in mut g { item.label = a.tr(item.label) } }
+    groups
+}
+
+fn english_groups(a: App) -> Vec<Vec<MenuItem>> {
     let n = a.doc.layers.len()
     let chosen = a.chosen_layers().len()
     let layer = a.doc.active
@@ -135,6 +147,12 @@ fn menu_groups(a: App) -> Vec<Vec<MenuItem>> {
                 MenuItem { label: "Tile horizontally", ticked: a.tools.tiling.across, msg: .ToggleTiling { across: true } },
                 MenuItem { label: "Tile vertically", ticked: a.tools.tiling.down, msg: .ToggleTiling { across: false } },
             ],
+            // Each language has its own name, so that it's found by those who don't know the other one.
+            [
+                MenuItem { label: "Language of Windows", ticked: a.language == .System, msg: .SetLanguage { language: .System } },
+                MenuItem { label: "English", ticked: a.language == .English, msg: .SetLanguage { language: .English } },
+                MenuItem { label: "Suomi", ticked: a.language == .Finnish, msg: .SetLanguage { language: .Finnish } },
+            ],
         ]
     }
 }
@@ -148,15 +166,15 @@ fn menu_layer(mut v: ui.View<Msg>, a: App) {
         // The rest of the window: a press anywhere closes the menu, and resting on another menu's button opens that one.
         v.rect("away", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
         v.decorative()
-        let open = a.menu
+        let (open, finnish) = (a.menu, a.is_finnish())
         v.on_input_masked(ui.InputMask.of(.Down).union(ui.InputMask.of(.Move))) { move e =>
             match e.kind {
                 .Down { button: _, clicks: _ } => .Send(Msg.OpenMenu { menu: .Closed })
-                .Move => if open is .Row { .. } { .Pass } else if menu_under(e.x, e.y) is .Some(m) && m != open { .Send(Msg.OpenMenu { menu: m }) } else { .Pass }
+                .Move => if open is .Row { .. } { .Pass } else if menu_under(e.x, e.y, finnish) is .Some(m) && m != open { .Send(Msg.OpenMenu { menu: m }) } else { .Pass }
                 _ => .Pass
             }
         }
-        let (left, top) = if a.menu is .Row { x, y } { a.menu_corner(x, y, groups) } else { (menu_place(a.menu), TOP_H - 6.0) }
+        let (left, top) = if a.menu is .Row { x, y } { a.menu_corner(x, y, groups) } else { (menu_place(a.menu, finnish), TOP_H - 6.0) }
         let frame = v.style(ui.Style { pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } })
         v.col("frame", ui.Box { style: frame, w: .Fill, h: .Fill }) { mut v => menu_list(mut v, groups) }
     }
@@ -173,10 +191,11 @@ fn App.menu_corner(a: App, x: f32, y: f32, groups: [Vec<MenuItem>]) -> (f32, f32
     (std.num.max(left, 0.0f32), std.num.max(std.num.min(y, h - tall - 6.0), 0.0f32))
 }
 
-fn menu_under(x: f32, y: f32) -> Option<Menu> {
+fn menu_under(x: f32, y: f32, finnish: bool) -> Option<Menu> {
     if y < 8.0 || y > 36.0 { return .None }
     for m in MENUS {
-        if x >= menu_place(m) && x < menu_place(m) + menu_width(m) { return .Some(m) }
+        let left = menu_place(m, finnish)
+        if x >= left && x < left + menu_width(m, finnish) { return .Some(m) }
     }
     .None
 }
@@ -240,11 +259,11 @@ fn dialog_layer(mut v: ui.View<Msg>, a: App) {
         .Sheet => sheet_card(mut v, a)
         .Replace { files, .. } => {
             sheet_card(mut v, a)
-            replace_dialog(mut v, files)
+            replace_dialog(mut v, a, files)
         }
         .Tiles => tiles_card(mut v, a)
         .Unsaved { next } => unsaved_dialog(mut v, a, next)
-        .Rescue { found } => rescue_dialog(mut v, found)
+        .Rescue { found } => rescue_dialog(mut v, a, found)
     }
 }
 
@@ -274,65 +293,66 @@ fn new_width_id() -> ui.Id { ui.key("window").child("dialog").child("center").ch
 fn new_dialog(mut v: ui.View<Msg>, a: App, w: str, h: str) {
     let fault = a.size_fault(w, h)
     let good = fault is .None
-    dialog_card(mut v, "New image") { mut v =>
+    dialog_card(mut v, a.tr("New image")) { mut v =>
         if good { v.key(.Enter, ui.Mods {}, Msg.Create) }
         v.row("size", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
-            size_field(mut v, "width", "Width", a.numbers.first, .First)
-            size_field(mut v, "height", "Height", a.numbers.second, .Second)
+            size_field(mut v, "width", a.tr("Width"), a.numbers.first, .First)
+            size_field(mut v, "height", a.tr("Height"), a.numbers.second, .Second)
         }
         v.row("presets", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
             for side in [16i64, 32i64, 64i64, 128i64, 256i64] { preset_button(mut v, "$side", Msg.Preset { side }) }
         }
-        size_note(mut v, fault, "Pixels. Each side can be 1 to ${pix.MAX_SIDE}.")
-        dialog_end(mut v, "create", "Create", good, Msg.Create)
+        size_note(mut v, fault, a.tr("Pixels. Each side can be 1 to ${pix.MAX_SIDE}."))
+        dialog_end(mut v, a, "create", a.tr("Create"), good, Msg.Create)
     }
 }
 
 fn canvas_dialog(mut v: ui.View<Msg>, a: App, w: str, h: str, at: pix.Pivot) {
     let ready = a.size_asked() is .Some(_)
-    dialog_card(mut v, "Canvas size") { mut v =>
+    dialog_card(mut v, a.tr("Canvas size")) { mut v =>
         if ready { v.key(.Enter, ui.Mods {}, Msg.Resize) }
         v.row("size", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
-            size_field(mut v, "width", "Width", a.numbers.first, .First)
-            size_field(mut v, "height", "Height", a.numbers.second, .Second)
+            size_field(mut v, "width", a.tr("Width"), a.numbers.first, .First)
+            size_field(mut v, "height", a.tr("Height"), a.numbers.second, .Second)
         }
         v.row("anchor", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 12.0 }) { mut v =>
-            dot_picker(mut v, "at", 20.0, at, "Keep the picture at the") { at => Msg.SetAnchor { at } }
-            v.text("where", "The picture stays ${if at == (pix.Pivot { x: 1, y: 1 }) { "in" } else { "at" }} the ${pivot_name(at)}.", text_style(mut v, 13.0, ui.FACE_REGULAR, ink().text))
+            dot_picker(mut v, a, "at", 20.0, at, "The place that stays") { at => Msg.SetAnchor { at } }
+            v.text("where", a.tr("The picture stays ${if at == (pix.Pivot { x: 1, y: 1 }) { "in" } else { "at" }} the ${pivot_name(at)}."), text_style(mut v, 13.0, ui.FACE_REGULAR, ink().text))
         }
-        size_note(mut v, a.size_fault(w, h), edges_text(a.doc, new_size(w, h) ?? (a.doc.w, a.doc.h), at))
-        dialog_end(mut v, "resize", "Resize", ready, Msg.Resize)
+        size_note(mut v, a.size_fault(w, h), a.edges_text(new_size(w, h) ?? (a.doc.w, a.doc.h), at))
+        dialog_end(mut v, a, "resize", a.tr("Resize"), ready, Msg.Resize)
     }
 }
 
 /// How many pixels each side of the canvas gets or loses.
-fn edges_text(d: pix.Document, size: (i64, i64), at: pix.Pivot) -> str {
+fn App.edges_text(a: App, size: (i64, i64), at: pix.Pivot) -> str {
+    let d = a.doc
     let (w, h) = size
     let (x, y) = d.offset(w, h, at)
     let out = ""
     for (name, by) in [("left", x), ("right", w - d.w - x), ("top", y), ("bottom", h - d.h - y)] {
         if by == 0 { continue }
         let sign = if by > 0 { "+" } else { "−" }
-        out = "$out${if out == "" { "Pixels: " } else { ", " }}$name $sign${by.abs()}"
+        out = "$out${if out == "" { "${a.tr("Pixels")}: " } else { ", " }}${a.tr(name)} $sign${by.abs()}"
     }
-    if out == "" { "The canvas is ${d.w} × ${d.h} now." } else { out }
+    if out == "" { a.tr("The canvas is ${d.w} × ${d.h} now.") } else { out }
 }
 
 fn sprite_dialog(mut v: ui.View<Msg>, a: App, w: str, h: str) {
     let ready = a.size_asked() is .Some(_)
-    dialog_card(mut v, "Sprite size") { mut v =>
+    dialog_card(mut v, a.tr("Sprite size")) { mut v =>
         if ready { v.key(.Enter, ui.Mods {}, Msg.Resize) }
         v.row("size", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
-            size_field(mut v, "width", "Width", a.numbers.first, .First)
-            size_field(mut v, "height", "Height", a.numbers.second, .Second)
-            size_field(mut v, "percent", "Scale %", a.numbers.third, .Third)
+            size_field(mut v, "width", a.tr("Width"), a.numbers.first, .First)
+            size_field(mut v, "height", a.tr("Height"), a.numbers.second, .Second)
+            size_field(mut v, "percent", a.tr("Scale %"), a.numbers.third, .Third)
         }
         v.row("presets", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
             for part in [50i64, 200i64, 300i64, 400i64, 800i64] { preset_button(mut v, "$part %", Msg.NewPercent { text: "$part" }) }
         }
-        ui.kit.checkbox(mut v, "keep", "Keep the proportions", if a.keep_sides { .Checked } else { .Unchecked }, Msg.SetKeepSides { on: !a.keep_sides }, DARK)
-        size_note(mut v, a.size_fault(w, h), "Scales every layer from ${a.doc.w} × ${a.doc.h}. The pixels stay sharp.")
-        dialog_end(mut v, "resize", "Resize", ready, Msg.Resize)
+        ui.kit.checkbox(mut v, "keep", a.tr("Keep the proportions"), if a.keep_sides { .Checked } else { .Unchecked }, Msg.SetKeepSides { on: !a.keep_sides }, DARK)
+        size_note(mut v, a.size_fault(w, h), a.tr("Scales every layer from ${a.doc.w} × ${a.doc.h}. The pixels stay sharp."))
+        dialog_end(mut v, a, "resize", a.tr("Resize"), ready, Msg.Resize)
     }
 }
 
@@ -353,9 +373,9 @@ fn size_note(mut v: ui.View<Msg>, fault: Option<str>, text: str) {
 }
 
 /// Cancel, and the button that does what the dialog is for.
-fn dialog_end(mut v: ui.View<Msg>, key: str, label: str, ready: bool, move msg: Msg) {
+fn dialog_end(mut v: ui.View<Msg>, a: App, key: str, label: str, ready: bool, move msg: Msg) {
     v.row("buttons", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { mut v =>
-        dialog_button(mut v, "cancel", "Cancel", .Secondary, false, Msg.CloseDialog)
+        dialog_button(mut v, "cancel", a.tr("Cancel"), .Secondary, false, Msg.CloseDialog)
         dialog_button(mut v, key, label, .Primary, !ready, msg.clone())
     }
 }
@@ -395,13 +415,13 @@ fn unsaved_dialog(mut v: ui.View<Msg>, a: App, next: Next) {
         .Open => "Opening another image takes its place."
         .Quit => "Closing the editor drops them."
     }
-    dialog_card(mut v, "Save the changes to $name?") { mut v =>
+    dialog_card(mut v, a.fill("Save the changes to {}?", [name])) { mut v =>
         v.key(.Enter, ui.Mods {}, Msg.SaveFirst)
-        v.text("why", why, text_style(mut v, 13.0, ui.FACE_REGULAR, t.muted))
+        v.text("why", a.tr(why), text_style(mut v, 13.0, ui.FACE_REGULAR, t.muted))
         v.row("buttons", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { mut v =>
-            dialog_button(mut v, "cancel", "Cancel", .Secondary, false, Msg.CloseDialog)
-            dialog_button(mut v, "drop", "Don't save", .Secondary, false, Msg.DropChanges)
-            dialog_button(mut v, "save", "Save", .Primary, false, Msg.SaveFirst)
+            dialog_button(mut v, "cancel", a.tr("Cancel"), .Secondary, false, Msg.CloseDialog)
+            dialog_button(mut v, "drop", a.tr("Don't save"), .Secondary, false, Msg.DropChanges)
+            dialog_button(mut v, "save", a.tr("Save"), .Primary, false, Msg.SaveFirst)
         }
     }
 }

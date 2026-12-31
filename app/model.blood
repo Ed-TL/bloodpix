@@ -156,6 +156,13 @@ pub struct App {
     count_at: Option<CountPart> = .None
     count_field: ui.TextField = ui.TextField {}
     control: Control = Control {}
+    /// The language that the user chose, whether Windows is in Finnish, and the texts that come of those.
+    language: Language = .System
+    system_finnish: bool = false
+    words: Words = Words {}
+    /// Where the choice is kept, and whether it's still to be written there.
+    settings_path: str = ""
+    unsaved_settings: bool = false
 }
 
 pub enum Msg {
@@ -320,6 +327,7 @@ pub enum Msg {
     DropCopy
     CloseDialog
 
+    SetLanguage { language: Language }
     OpenMenu { menu: Menu }
     Pick { group: u64, item: u64 }
     Hover { text: str, keys: str, x: f32, y: f32, below: bool }
@@ -769,11 +777,15 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if a.can_merge(all) { let _ = a.doc.flatten_layers() }
         }
         .Flip { across } => a.flip(across)
-        .AddLayer => { if a.doc.no_room(1u64) is .Some(why) { a.say(why, true) } else { let _ = a.doc.add_layer() } }
+        .SetLanguage { language } => {
+            a.set_language(language)
+            a.unsaved_settings = true
+        }
+        .AddLayer => { if a.doc.no_room(1u64) is .Some(why) { a.say(a.tr(why), true) } else { let _ = a.doc.add_layer() } }
         .DuplicateLayer => {
             if a.tools.active() { return }
             let ids = a.chosen_layers()
-            if a.doc.no_room(ids.len()) is .Some(why) { return a.say(why, true) }
+            if a.doc.no_room(ids.len()) is .Some(why) { return a.say(a.tr(why), true) }
             let made = a.doc.duplicate_layers(ids)
             if !made.is_empty() { a.chosen = move made }
         }
@@ -1133,10 +1145,10 @@ fn percent_of(n: i64, whole: i64) -> str {
 /// Why the document can't have the size typed into a dialog, if it can't.
 fn App.size_fault(a: App, w: str, h: str) -> Option<str> {
     let (nw, nh) = (whole_number(w) ?? 0i64, whole_number(h) ?? 0i64)
-    if nw < 1 || nh < 1 || nw > pix.MAX_SIDE || nh > pix.MAX_SIDE { return .Some("Each side has to be a whole number from 1 to ${pix.MAX_SIDE}.") }
-    if !pix.size_ok(nw, nh) { return .Some("That's more than ${pix.MAX_PIXELS / 1_000_000} million pixels.") }
+    if nw < 1 || nh < 1 || nw > pix.MAX_SIDE || nh > pix.MAX_SIDE { return .Some(a.tr("Each side has to be a whole number from 1 to ${pix.MAX_SIDE}.")) }
+    if !pix.size_ok(nw, nh) { return .Some(a.tr("That's more than ${pix.MAX_PIXELS / 1_000_000} million pixels.")) }
     if a.dialog is .New { .. } || a.doc.can_be(nw, nh) { return .None }
-    .Some("With ${a.doc.layers.len()} layers that's too large to save.")
+    .Some(a.tr("With ${a.doc.layers.len()} layers that's too large to save."))
 }
 
 /// The size in the dialog, if the document can have it and doesn't already.
@@ -1158,15 +1170,16 @@ fn App.apply_size(mut a: App) -> bool {
 fn App.trim(mut a: App) {
     if a.tools.active() || a.is_typing() { return }
     let used = a.doc.used()
-    if used.is_empty() { return a.say("The image is empty, so there's nothing to trim.", false) }
+    if used.is_empty() { return a.say(a.tr("The image is empty, so there's nothing to trim."), false) }
     let hidden = a.doc.hides_outside(used)
-    if !a.doc.trim(used) { return a.say("There are no empty edges to trim.", false) }
-    a.say("Trimmed to ${a.doc.w} × ${a.doc.h}.${if hidden { " A hidden layer was cut too." } else { "" }}", false)
+    if !a.doc.trim(used) { return a.say(a.tr("There are no empty edges to trim."), false) }
+    let size = a.tr("Trimmed to ${a.doc.w} × ${a.doc.h}.")
+    a.say(if hidden { "$size ${a.tr("A hidden layer was cut too.")}" } else { size }, false)
 }
 
 fn App.crop(mut a: App) {
     if a.tools.active() || a.is_typing() || a.doc.selection.is_empty() { return }
-    if a.doc.crop() { a.say("Cropped to ${a.doc.w} × ${a.doc.h}.", false) } else { a.say("The selection reaches every edge, so there's nothing to crop.", false) }
+    if a.doc.crop() { a.say(a.tr("Cropped to ${a.doc.w} × ${a.doc.h}."), false) } else { a.say(a.tr("The selection reaches every edge, so there's nothing to crop."), false) }
 }
 
 /// Keeps the picture in place on the screen when the document gets another size, and shows all of it again if it did before.
@@ -1222,11 +1235,11 @@ fn App.can_merge(mut a: App, ids: [u64]) -> bool {
         for id in ids { if l.id == id && !l.visible { hidden += 1u64 } }
     }
     if hidden == ids.len {
-        a.say("All of those layers are hidden, so there's nothing to merge.", true)
+        a.say(a.tr("All of those layers are hidden, so there's nothing to merge."), true)
         return false
     }
-    if hidden == 1u64 { a.say("One layer was hidden, so it was left out.", false) }
-    if hidden > 1u64 { a.say("$hidden layers were hidden, so they were left out.", false) }
+    if hidden == 1u64 { a.say(a.tr("One layer was hidden, so it was left out."), false) }
+    if hidden > 1u64 { a.say(a.tr("$hidden layers were hidden, so they were left out."), false) }
     true
 }
 
@@ -1234,7 +1247,7 @@ fn App.merge(mut a: App) {
     if a.is_typing() { return }
     let ids = a.chosen_layers()
     if ids.len() == 1u64 {
-        if a.doc.active == 0u64 { return a.say("There's no layer below to merge with.", false) }
+        if a.doc.active == 0u64 { return a.say(a.tr("There's no layer below to merge with."), false) }
         ids.push(a.doc.layers[a.doc.active - 1u64].id)
     }
     if a.can_merge(ids) { let _ = a.doc.merge_layers(ids) }
@@ -1260,8 +1273,8 @@ fn App.finish_rename(mut a: App) {
 
 fn App.add_swatch(mut a: App) {
     let c = a.color()
-    if pix.palette_find(a.doc.palette, c) is .Some(_) { return a.say("That colour is in the palette already.", false) }
-    if a.doc.palette.len() >= pix.MAX_PALETTE { return a.say("A palette can have ${pix.MAX_PALETTE} colours.", true) }
+    if pix.palette_find(a.doc.palette, c) is .Some(_) { return a.say(a.tr("That colour is in the palette already."), false) }
+    if a.doc.palette.len() >= pix.MAX_PALETTE { return a.say(a.tr("A palette can have ${pix.MAX_PALETTE} colours."), true) }
     let next = a.doc.palette.clone()
     next.push(c)
     a.doc.set_palette(move next, "Add palette colour")
@@ -1323,7 +1336,7 @@ fn App.refuse(mut a: App, done: str) { a.refuse_layer(a.doc.active, done) }
 
 fn App.refuse_layer(mut a: App, l: u64, done: str) {
     let why = if a.doc.layers[l].locked { "locked" } else { "hidden" }
-    a.say("${a.doc.layers[l].name} is $why, so it can't be $done.", true)
+    a.say(a.fill("{} is $why, so it can't be $done.", [a.doc.layers[l].name.clone()]), true)
 }
 
 /// Keyboard zoom goes to the pointer when it's over the canvas, else to the middle.

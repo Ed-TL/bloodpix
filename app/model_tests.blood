@@ -127,7 +127,7 @@ fn selected(scale: f64) -> App {
 test "a drag selects, a drag from inside moves the pixels, and a click outside selects nothing" {
     for scale in [1.0f64, 1.25f64, 1.5f64, 2.0f64] {
         let a = selected(scale)
-        assert a.doc.selection.area == pix.Rect { x0: 4, y0: 4, x1: 10, y1: 10 } && selection_text(a.doc.selection) == "Selected 6 × 6"
+        assert a.doc.selection.area == pix.Rect { x0: 4, y0: 4, x1: 10, y1: 10 } && a.selection_text() == "Selected 6 × 6"
         drag(mut a, .Left, (4, 4), (14, 5), NONE)
         assert a.doc.pixel(15, 7) == a.tools.fg && a.doc.pixel(5, 6) == pix.CLEAR && a.doc.selection.has(14, 5)
         send(mut a, .Undo)
@@ -196,7 +196,7 @@ test "a locked layer says why its pixels stay" {
 test "the selection keys select everything, nothing and the opposite" {
     let a = selected(1.0)
     send(mut a, .InvertSelection)
-    assert a.doc.selection.count == 1164u64 && selection_text(a.doc.selection) == "Selected 40 × 30, 1164 px"
+    assert a.doc.selection.count == 1164u64 && a.selection_text() == "Selected 40 × 30, 1164 px"
     send(mut a, .SelectAll)
     assert a.doc.selection.count == 1200u64
     send(mut a, .Deselect)

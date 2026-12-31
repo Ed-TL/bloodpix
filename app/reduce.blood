@@ -6,26 +6,26 @@ const NEW_SWATCH: f32 = 12.0
 const NEW_COLUMNS: u64 = 16u64
 
 fn reduce_card(mut v: ui.View<Msg>, a: App, how: pix.Reduce) {
-    try_card(mut v, "reduce", "Generate palette", false, Msg.ApplyReduce, { mut v =>
+    try_card(mut v, "reduce", a.tr("Generate palette"), false, Msg.ApplyReduce, { mut v =>
         let s = Scale { value: how.colors, low: 1, high: pix.MAX_PALETTE.to_i64(), doubles: true }
-        number_row(mut v, "first", "Colours", s, a.numbers.first, .First, { value, done => Msg.SetColors { value, done } }, { by => Msg.StepColors { by } })
-        dither_picker(mut v, how.dither)
+        number_row(mut v, "first", a.tr("Colours"), s, a.numbers.first, .First, { value, done => Msg.SetColors { value, done } }, { by => Msg.StepColors { by } })
+        dither_picker(mut v, a, how.dither)
         new_swatches(mut v, a.doc.tried_palette())
         card_note(mut v, a.reduce_note())
     }) { mut v =>
         v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
-        dialog_button(mut v, "cancel", "Cancel", .Secondary, false, Msg.CloseDialog)
-        dialog_button(mut v, "apply", "Generate", .Primary, false, Msg.ApplyReduce)
+        dialog_button(mut v, "cancel", a.tr("Cancel"), .Secondary, false, Msg.CloseDialog)
+        dialog_button(mut v, "apply", a.tr("Generate"), .Primary, false, Msg.ApplyReduce)
     }
 }
 
 /// The ways of mixing, two in a row.
-fn dither_picker(mut v: ui.View<Msg>, now: pix.Dither) {
+fn dither_picker(mut v: ui.View<Msg>, a: App, now: pix.Dither) {
     v.col("dither", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-        v.text("label", "Dithering", text_style(mut v, 12.5, ui.FACE_REGULAR, ink().text))
+        v.text("label", a.tr("Dithering"), text_style(mut v, 12.5, ui.FACE_REGULAR, ink().text))
         for r in 0u64..3u64 {
             v.row_ix(r, ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-                for i in r * 2u64..r * 2u64 + 2u64 { choice_button(mut v, i, pix.DITHERS[i].label(), pix.DITHERS[i] == now, Msg.SetDither { dither: pix.DITHERS[i] }) }
+                for i in r * 2u64..r * 2u64 + 2u64 { choice_button(mut v, i, a.tr(pix.DITHERS[i].label()), pix.DITHERS[i] == now, Msg.SetDither { dither: pix.DITHERS[i] }) }
             }
         }
     }
@@ -47,9 +47,13 @@ fn new_swatches(mut v: ui.View<Msg>, palette: [pix.Color]) {
 /// What gets the colours.
 fn App.reduce_note(a: App) -> str {
     let n = a.doc.tried_palette().len()
-    let these = if n == 1u64 { "this one colour" } else { "these $n colours" }
-    let more = if a.doc.lacks_colors() { " The layer has no others." } else { "" }
-    if a.doc.selection.is_empty() { "The palette and the active layer get $these.$more" } else { "The palette and the selected pixels get $these, taken from the whole layer.$more" }
+    let out = a.tr(match (a.doc.selection.is_empty(), n == 1u64) {
+        (true, true) => "The palette and the active layer get this one colour."
+        (true, false) => "The palette and the active layer get these $n colours."
+        (false, true) => "The palette and the selected pixels get this one colour, taken from the whole layer."
+        (false, false) => "The palette and the selected pixels get these $n colours, taken from the whole layer."
+    })
+    if a.doc.lacks_colors() { "$out ${a.tr("The layer has no others.")}" } else { out }
 }
 
 // ---- What it does
@@ -57,7 +61,7 @@ fn App.reduce_note(a: App) -> str {
 fn App.open_reduce(mut a: App) {
     if a.tools.active() || a.is_typing() { return }
     if a.doc.active_read_only() { return a.refuse("changed") }
-    if !a.doc.begin_reduce(a.reduce) { return a.say("The layer is empty, so there are no colours for a palette.", false) }
+    if !a.doc.begin_reduce(a.reduce) { return a.say(a.tr("The layer is empty, so there are no colours for a palette."), false) }
     a.dialog = .Reduce { how: a.reduce, colors: "${a.reduce.colors}" }
 }
 
@@ -99,5 +103,5 @@ fn App.apply_reduce(mut a: App) {
     a.doc.end_stroke()
     a.reduce = how
     a.dialog = .Closed
-    a.say(if n == 1u64 { "Generated a palette of one colour." } else { "Generated a palette of $n colours." }, false)
+    a.say(a.tr(if n == 1u64 { "Generated a palette of one colour." } else { "Generated a palette of $n colours." }), false)
 }

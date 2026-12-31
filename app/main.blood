@@ -82,15 +82,20 @@ fn send_picture(mut r: ui.app.Runner<ui.app.Main, Msg>, slot: ui.ExternalSlot, p
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let a = App.new(pix.Document.new(320, 240))
     let start = start_from(std.os.args())
-    provide { ui.WindowHost, native.Dialogs, native.Paths, native.Pipe, native.Windows, native.ClipboardCalls, native.Clipboard.System } {
+    provide { ui.WindowHost, native.Dialogs, native.Paths, native.Pipe, native.Windows, native.Languages, native.ClipboardCalls, native.Clipboard.System } {
+        let home: Option<str> = .None
+        if std.sys.Env.var("LOCALAPPDATA") is .Some(local) { home = .Some("$local/bloodpix") }
+        // Before anything is said.
+        a.system_finnish = native.speaks_finnish()
+        if home is .Some(h) { a.load_settings("$h/settings.toml") } else { a.set_language(.System) }
         if start.file is .Some(path) {
             a.open(native.full_path(path))
         } else if copied_size() is .Some((w, h)) {
             a.show(pix.Document.new(w, h), .None)
-            a.say("The canvas has the size of the copied image.", false)
+            a.say(a.tr("The canvas has the size of the copied image."), false)
         }
-        if std.sys.Env.var("LOCALAPPDATA") is .Some(local) {
-            let dir = "$local/bloodpix/unsaved"
+        if home is .Some(h) {
+            let dir = "$h/unsaved"
             let now = std.sys.Clock.wall().ns
             a.left_copies = find_copies(dir, now)
             a.claim(dir, "$now")
@@ -98,7 +103,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
         } else { a.rescue.refused = true }
         if start.pipe is .Some(name) {
             a.control.on = native.start_pipe(name)
-            if !a.control.on { a.say("The control pipe can't be started. Another window may have one with this name.", true) }
+            if !a.control.on { a.say(a.tr("The control pipe can't be started. Another window may have one with this name."), true) }
         }
         let closed = false
         let r = ui.app.Runner.open<ui.app.Main, Msg>()

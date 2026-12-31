@@ -1,0 +1,403 @@
+/// The Finnish texts of the interface. Each line has the English text as the code has it, and the Finnish one after the bar.
+/// `{}` stands for a number or a name, and there must be as many of them, in the same order. A test tells if one is missing.
+/// The terms are vkpix's. The names of layers belong to the document, so they stay as they are.
+namespace bloodpix
+
+const FINNISH: str = """
+# Menus
+File | Tiedosto
+Edit | Muokkaa
+Select | Valinta
+Image | Kuva
+Layer | Taso
+View | Näytä
+New… | Uusi…
+Open… | Avaa…
+Save | Tallenna
+Save as… | Tallenna nimellä…
+Export PNG | Vie PNG
+Export PNG as… | Vie PNG nimellä…
+Export sprite sheet… | Vie spritearkki…
+Quit | Lopeta
+Undo | Kumoa
+Redo | Tee uudelleen
+Undo {} | Kumoa: {}
+Redo {} | Tee uudelleen: {}
+Cut | Leikkaa
+Copy | Kopioi
+Paste | Liitä
+Paste from outside | Liitä muualta
+Swap colours | Vaihda värit
+Everything | Kaikki
+Nothing | Ei mitään
+Invert | Käänteinen
+Delete pixels | Poista pikselit
+Canvas size… | Piirtoalueen koko…
+Sprite size… | Spriten koko…
+Trim | Rajaa reunat
+Crop to selection | Rajaa valintaan
+Brightness and contrast… | Kirkkaus ja kontrasti…
+Hue and saturation… | Sävy ja kylläisyys…
+Generate palette… | Luo paletti…
+New layer | Uusi taso
+Duplicate | Monista
+Rename | Nimeä uudelleen
+Delete | Poista
+Move up | Siirrä ylös
+Move down | Siirrä alas
+Flip horizontally | Peilaa vaakasuunnassa
+Flip vertically | Peilaa pystysuunnassa
+Merge {} layers | Yhdistä {} tasoa
+Merge down | Yhdistä alempaan
+Flatten image | Litistä kuva
+Fit to window | Sovita ikkunaan
+Actual size | Todellinen koko
+Zoom in | Lähennä
+Zoom out | Loitonna
+Pixel grid | Pikseliruudukko
+Tile grid | Ruutuverkko
+Tile grid size… | Ruutuverkon koko…
+Tile horizontally | Toista vaakasuunnassa
+Tile vertically | Toista pystysuunnassa
+Language of Windows | Windowsin kieli
+
+# Tools and their options
+Pencil | Kynä
+Eraser | Pyyhekumi
+Line | Viiva
+Shape | Muoto
+Fill | Täyttö
+Eyedropper | Pipetti
+Lasso | Lasso
+Magic wand | Taikasauva
+Transform | Muunna
+Rectangle | Suorakulmio
+Ellipse | Ellipsi
+Outline | Ääriviiva
+Filled | Täytetty
+Connected | Yhtenäinen
+Whole layer | Koko taso
+Click takes the foreground colour, right click the background colour. | Napsautus poimii edustavärin, oikea painike taustavärin.
+Shift keeps the sides equal. | Shift pitää sivut yhtä pitkinä.
+Draw around the pixels to select. | Piirrä valittavien pikselien ympäri.
+Drag it or press the arrow keys to move the pixels. | Siirrä pikseleitä vetämällä tai nuolinäppäimillä.
+Select pixels first, for example all of them with Ctrl+A. | Valitse ensin pikseleitä, vaikka kaikki: Ctrl+A.
+Tolerance | Toleranssi
+Size | Koko
+Brush size | Siveltimen koko
+Round brush | Pyöreä sivellin
+Square brush | Neliösivellin
+Left edge | Vasen reuna
+Top edge | Yläreuna
+Width | Leveys
+Height | Korkeus
+X | X
+Y | Y
+W | L
+H | K
+Angle | Kulma
+Keep the proportions | Säilytä mittasuhteet
+Scale around the middle | Skaalaa keskeltä
+The point it turns around | Kiertopiste
+The place that stays | Paikallaan pysyvä kohta
+top left | vasen yläkulma
+top | yläreuna
+top right | oikea yläkulma
+left | vasen reuna
+middle | keskikohta
+right | oikea reuna
+bottom left | vasen alakulma
+bottom | alareuna
+bottom right | oikea alakulma
+
+# The panel at the right, and the bar at the bottom
+Saturation and brightness | Kylläisyys ja kirkkaus
+Hue | Sävy
+Opacity of the colour | Värin peittävyys
+Foreground colour | Edustaväri
+Background colour | Taustaväri
+Hex value | Heksa-arvo
+Palette | Paletti
+Generate from the active layer | Luo aktiivisesta tasosta
+Add this colour | Lisää tämä väri
+Remove this colour | Poista tämä väri
+Back to the starting palette | Palauta alkuperäinen paletti
+Layers | Tasot
+Ctrl+click or Shift+click selects several | Ctrl- tai Shift-napsautus valitsee useita
+Duplicate {} layers | Monista {} tasoa
+Duplicate layer | Monista taso
+Merge with the layer below | Yhdistä alempaan tasoon
+Delete {} layers | Poista {} tasoa
+Delete layer | Poista taso
+Opacity | Peittävyys
+Layer opacity | Tason peittävyys
+Hide layer | Piilota taso
+Show layer | Näytä taso
+Layer name | Tason nimi
+Unlock layer | Avaa tason lukitus
+Lock layer | Lukitse taso
+Canvas | Piirtoalue
+Selected {} × {} | Valittu {} × {}
+
+# Dialogs
+New image | Uusi kuva
+Pixels. Each side can be {} to {}. | Pikseleinä. Kumpikin sivu voi olla {}–{}.
+Create | Luo
+Cancel | Peruuta
+Canvas size | Piirtoalueen koko
+The picture stays at the top left. | Kuva pysyy vasemmassa yläkulmassa.
+The picture stays at the top. | Kuva pysyy yläreunassa.
+The picture stays at the top right. | Kuva pysyy oikeassa yläkulmassa.
+The picture stays at the left. | Kuva pysyy vasemmassa reunassa.
+The picture stays in the middle. | Kuva pysyy keskellä.
+The picture stays at the right. | Kuva pysyy oikeassa reunassa.
+The picture stays at the bottom left. | Kuva pysyy vasemmassa alakulmassa.
+The picture stays at the bottom. | Kuva pysyy alareunassa.
+The picture stays at the bottom right. | Kuva pysyy oikeassa alakulmassa.
+Resize | Muuta kokoa
+Pixels | Pikseleitä
+The canvas is {} × {} now. | Piirtoalue on nyt {} × {}.
+Sprite size | Spriten koko
+Scale % | Skaalaus %
+Scales every layer from {} × {}. The pixels stay sharp. | Skaalaa kaikki tasot koosta {} × {}. Pikselit pysyvät terävinä.
+Each side has to be a whole number from {} to {}. | Kummankin sivun on oltava kokonaisluku väliltä {}–{}.
+That's more than {} million pixels. | Se on yli {} miljoonaa pikseliä.
+With {} layers that's too large to save. | {} tason kanssa se on liian suuri tallennettavaksi.
+Save the changes to {}? | Tallennetaanko muutokset: {}?
+A new image takes its place. | Uusi kuva tulee sen tilalle.
+Opening another image takes its place. | Avattava kuva tulee sen tilalle.
+Closing the editor drops them. | Muuten ne häviävät, kun ohjelma suljetaan.
+Don't save | Älä tallenna
+Untitled | Nimetön
+Replace this file? | Korvataanko tämä tiedosto?
+Replace these {} files? | Korvataanko nämä {} tiedostoa?
+and {} more | ja {} muuta
+The sheet would be written over what's there now. | Arkki kirjoitettaisiin nykyisen sisällön päälle.
+Replace | Korvaa
+Bring back unsaved work? | Palautetaanko tallentamaton työ?
+bloodpix wasn't closed properly, but it kept a copy of | bloodpix ei sulkeutunut kunnolla, mutta siltä jäi kopio:
+an untitled image | nimetön kuva
+from less than a minute ago. | alle minuutin takaa.
+from a minute ago. | minuutin takaa.
+from {} minutes ago. | {} minuutin takaa.
+from an hour ago. | tunnin takaa.
+from {} hours ago. | {} tunnin takaa.
+from {} days ago. | {} päivän takaa.
+The file has been saved since then, so it won't be replaced. | Tiedosto on tallennettu sen jälkeen, joten sitä ei korvata.
+Not now | Ei nyt
+Delete the copy | Poista kopio
+Bring back | Palauta
+
+# Adjusting colours, and generating a palette
+Brightness and contrast | Kirkkaus ja kontrasti
+Hue and saturation | Sävy ja kylläisyys
+Brightness | Kirkkaus
+Contrast | Kontrasti
+Saturation | Kylläisyys
+Reset | Nollaa
+Apply | Käytä
+Changes the active layer. | Muuttaa aktiivista tasoa.
+Changes one layer. | Muuttaa yhtä tasoa.
+Changes {} layers. | Muuttaa {} tasoa.
+Changes the selected pixels of the active layer. | Muuttaa aktiivisen tason valittuja pikseleitä.
+Changes the selected pixels of one layer. | Muuttaa yhden tason valittuja pikseleitä.
+Changes the selected pixels of {} layers. | Muuttaa {} tason valittuja pikseleitä.
+One more is hidden or locked, so it's left out. | Lisäksi yksi on piilotettu tai lukittu, joten se jää pois.
+{} more are hidden or locked, so they're left out. | Lisäksi {} on piilotettu tai lukittu, joten ne jäävät pois.
+Generate palette | Luo paletti
+Colours | Värejä
+Dithering | Rasterointi
+None | Ei mitään
+Floyd–Steinberg | Floyd–Steinberg
+Bayer {} × {} | Bayer {} × {}
+Noise | Kohina
+Generate | Luo
+The palette and the active layer get this one colour. | Paletti ja aktiivinen taso saavat tämän yhden värin.
+The palette and the active layer get these {} colours. | Paletti ja aktiivinen taso saavat nämä {} väriä.
+The palette and the selected pixels get this one colour, taken from the whole layer. | Paletti ja valitut pikselit saavat tämän yhden värin, joka on poimittu koko tasosta.
+The palette and the selected pixels get these {} colours, taken from the whole layer. | Paletti ja valitut pikselit saavat nämä {} väriä, jotka on poimittu koko tasosta.
+The layer has no others. | Tasolla ei ole muita.
+
+# Sprite sheets and the tile grid
+Export sprite sheet | Vie spritearkki
+A frame is | Ruudut otetaan
+a grid cell | ruutuverkosta
+a layer | tasoista
+Visible | Näkyvät
+All | Kaikki
+Selected | Valitut
+A sheet for each layer | Oma arkki joka tasolle
+Layout | Asettelu
+Packed | Tiivis
+Grid | Verkko
+Row | Rivi
+Column | Sarake
+Columns | Sarakkeita
+Rows | Rivejä
+Cut clear edges | Rajaa tyhjät reunat
+No | Ei
+Each | Erikseen
+All alike | Yhdessä
+Between frames | Ruutujen väli
+Around the sheet | Arkin reunus
+Around frames | Ruudun reunus
+Repeat edges | Toista reunaa
+Merge equal frames | Yhdistä samanlaiset
+Leave out empty frames | Jätä tyhjät pois
+Fill the tightest rows | Täytä ahtaimmat rivit
+Sides are powers of two | Sivut kahden potensseja
+Square sheet | Neliön muotoinen arkki
+Write a JSON file too | Kirjoita myös JSON
+Width at most | Leveys enintään
+Height at most | Korkeus enintään
+Export… | Vie…
+{} of {} | {}/{}
+The sheet before | Edellinen arkki
+The next sheet | Seuraava arkki
+Hide | Piilota
+Done | Valmis
+From the left | Vasemmalta
+From the top | Ylhäältä
+{} × {}, {} frame | {} × {}, {} ruutu
+{} × {}, {} frames | {} × {}, {} ruutua
+{} × {}, {} frames in {} place | {} × {}, {} ruutua {} paikassa
+{} × {}, {} frames in {} places | {} × {}, {} ruutua {} paikassa
+Click a frame to see its numbers. | Ruudun luvut näkyvät napsauttamalla sitä.
+Frame {}: layer {}. | Ruutu {}: taso {}.
+Frame {}: column {}, row {}. | Ruutu {}: sarake {}, rivi {}.
+It's at {}, {} and {} × {}. | Se on kohdassa {}, {} ja kooltaan {} × {}.
+Cut from {} × {}, starting at {}, {}. | Rajattu koosta {} × {} alkaen kohdasta {}, {}.
+Frame {} looks the same. | Ruutu {} on samanlainen.
+Frames {} look the same. | Ruudut {} ovat samanlaisia.
+Frames {} and {} more look the same. | Ruudut {} ja {} muuta ovat samanlaisia.
+No whole tile fits in the image. | Kuvaan ei mahdu yhtään kokonaista ruutua.
+{} × {} whole tile. A sprite sheet cuts its frames with the same grid. | {} × {} kokonainen ruutu. Spritearkin ruudut leikataan samalla verkolla.
+{} × {} whole tiles. A sprite sheet cuts its frames with the same grid. | {} × {} kokonaista ruutua. Spritearkin ruudut leikataan samalla verkolla.
+All layers are hidden. | Kaikki tasot on piilotettu.
+No layers are selected. | Tasoja ei ole valittu.
+The frames don't fill the image evenly. What's left over at its edges isn't in the sheet. | Ruudut eivät täytä kuvaa tasan. Reunoilta yli jäävä osa ei tule arkille.
+All frames are empty. | Kaikki ruudut ovat tyhjiä.
+One empty frame was left out. | Yksi tyhjä ruutu jätettiin pois.
+{} empty frames were left out. | {} tyhjää ruutua jätettiin pois.
+One frame looks like another and shares its place. | Yksi ruutu on samanlainen kuin toinen ja jakaa sen paikan.
+{} frames look like others and share their places. | {} ruutua on samanlaisia kuin toiset ja jakaa niiden paikat.
+There are more frames than places in the grid, so it has more rows. | Ruutuja on enemmän kuin verkossa paikkoja, joten siihen lisättiin rivejä.
+No whole frame fits in the image. | Kuvaan ei mahdu yhtään kokonaista ruutua.
+That makes {} frames. A sheet can have {}. | Siitä tulisi {} ruutua. Arkille mahtuu {}.
+The sheet would be {} × {}, and the most is {} × {}. | Arkista tulisi {} × {}, ja enimmäiskoko on {} × {}.
+The sheet would be too large. | Arkista tulisi liian suuri.
+The sheets would take too much memory together. | Arkit veisivät yhdessä liikaa muistia.
+
+# Short messages
+Select the pixels to copy first. | Valitse ensin kopioitavat pikselit.
+Nothing of the copied image would show here. | Kopioidusta kuvasta ei näkyisi tässä mitään.
+The copied image is {} × {}, so its edges were left out. | Kopioitu kuva on {} × {}, joten sen reunat jäivät pois.
+Other programs didn't get the copy, because the clipboard is in use. | Muut ohjelmat eivät saaneet kopiota, koska leikepöytä on käytössä.
+There's no image to paste. | Liitettävää kuvaa ei ole.
+Another program is using the clipboard. | Toinen ohjelma käyttää leikepöytää.
+The copied image can't be read. | Kopioitua kuvaa ei voi lukea.
+The copied image is too large. | Kopioitu kuva on liian suuri.
+This kind of copied image is not supported. | Tällaista kopioitua kuvaa ei tueta.
+The copied image is damaged. | Kopioitu kuva on vioittunut.
+The file dialog didn't open. | Tiedostoikkuna ei auennut.
+The copy can't be deleted now. | Kopiota ei voi poistaa nyt.
+The canvas has the size of the copied image. | Piirtoalue on kopioidun kuvan kokoinen.
+The control pipe can't be started. Another window may have one with this name. | Ohjausputkea ei voi käynnistää. Toisella ikkunalla voi olla samanniminen.
+The settings can't be saved. | Asetuksia ei voi tallentaa.
+A document can have {} layers. | Kuvassa voi olla {} tasoa.
+With more layers the project would be too large to save. | Useammalla tasolla projekti olisi liian suuri tallennettavaksi.
+The image is empty, so there's nothing to trim. | Kuva on tyhjä, joten rajattavaa ei ole.
+There are no empty edges to trim. | Tyhjiä reunoja ei ole.
+Trimmed to {} × {}. | Rajattiin kokoon {} × {}.
+A hidden layer was cut too. | Myös piilotettu taso rajautui.
+Cropped to {} × {}. | Rajattiin kokoon {} × {}.
+The selection reaches every edge, so there's nothing to crop. | Valinta ulottuu joka reunaan, joten rajattavaa ei ole.
+All of those layers are hidden, so there's nothing to merge. | Kaikki nuo tasot on piilotettu, joten yhdistettävää ei ole.
+One layer was hidden, so it was left out. | Yksi taso oli piilotettu, joten se jätettiin pois.
+{} layers were hidden, so they were left out. | {} tasoa oli piilotettu, joten ne jätettiin pois.
+There's no layer below to merge with. | Alla ei ole tasoa, johon yhdistää.
+That colour is in the palette already. | Väri on jo paletissa.
+A palette can have {} colours. | Paletissa voi olla {} väriä.
+{} is locked, so it can't be changed. | {} on lukittu, joten sitä ei voi muuttaa.
+{} is hidden, so it can't be changed. | {} on piilotettu, joten sitä ei voi muuttaa.
+{} is locked, so it can't be painted on. | {} on lukittu, joten sille ei voi piirtää.
+{} is hidden, so it can't be painted on. | {} on piilotettu, joten sille ei voi piirtää.
+{} is locked, so it can't be pasted on. | {} on lukittu, joten sille ei voi liittää.
+{} is hidden, so it can't be pasted on. | {} on piilotettu, joten sille ei voi liittää.
+Those layers are all hidden or locked, so they can't be changed. | Kaikki nuo tasot on piilotettu tai lukittu, joten niitä ei voi muuttaa.
+The layer is empty, so there are no colours for a palette. | Taso on tyhjä, joten siinä ei ole värejä palettiin.
+Generated a palette of one colour. | Luotiin yhden värin paletti.
+Generated a palette of {} colours. | Luotiin {} värin paletti.
+No copy of the unsaved work could be made. | Tallentamattomasta työstä ei voitu tehdä kopiota.
+It's best to save often. | Kannattaa tallentaa usein.
+The disk may be full. | Levy voi olla täynnä.
+The copy can't be read. Another window may have it already. | Kopiota ei voi lukea. Se voi olla jo toisella ikkunalla.
+The copy didn't open. | Kopio ei auennut.
+Your work is back, but no new copy of it could be made. It's best to save it now. | Työsi on palautettu, mutta siitä ei voitu tehdä uutta kopiota. Tallenna se heti.
+Your work is back. Its file is newer, so saving asks for another. | Työsi on palautettu. Sen tiedosto on uudempi, joten tallennettaessa kysytään uutta tiedostoa.
+Your work is back. It isn't saved yet. | Työsi on palautettu. Sitä ei ole vielä tallennettu.
+
+# Files
+Open | Avaa
+Save the project | Tallenna projekti
+Export as PNG | Vie PNG-kuvana
+Export the sprite sheet | Vie spritearkki
+Projects and images | Projektit ja kuvat
+All files | Kaikki tiedostot
+Project | Projekti
+PNG image | PNG-kuva
+{} can't be read. | Tiedostoa {} ei voi lukea.
+{} can't be written. | Tiedostoon {} ei voi kirjoittaa.
+{} didn't open. | {} ei auennut.
+The project wasn't saved. | Projektia ei tallennettu.
+The image wasn't exported. | Kuvaa ei viety.
+The sprite sheet wasn't exported. | Spritearkkia ei viety.
+Exported {} | Vietiin {}
+Exported {} and {} | Vietiin {} ja {}
+Exported {} sprite sheets | Vietiin {} spritearkkia
+The layers are too large to save in one project. | Tasot ovat liian suuria yhteen projektiin.
+The project file is incomplete. | Projektitiedosto on vajaa.
+This file is not a vkpix project. | Tiedosto ei ole vkpix-projekti.
+This project uses format version {}, which is not supported. | Projektin muotoversiota {} ei tueta.
+The project's canvas size is not supported. | Projektin piirtoalueen kokoa ei tueta.
+The project has an unsupported number of layers. | Projektin tasojen määrää ei tueta.
+The project's active layer does not exist. | Projektin aktiivista tasoa ei ole.
+The project's layers are too large. | Projektin tasot ovat liian suuria.
+The project's grid setting is damaged. | Projektin ruudukkoasetus on vioittunut.
+The project's palette is damaged. | Projektin paletti on vioittunut.
+A layer name in the project is damaged. | Projektissa on vioittunut tason nimi.
+A layer in the project is damaged. | Projektissa on vioittunut taso.
+A layer in the project has the wrong size. | Projektissa on vääränkokoinen taso.
+The project file has unexpected data at the end. | Projektitiedoston lopussa on ylimääräistä tietoa.
+The image could not be written as PNG. | Kuvaa ei voitu kirjoittaa PNG-muotoon.
+The image is too large. | Kuva on liian suuri.
+This kind of image is not supported. | Tällaista kuvaa ei tueta.
+The image file is damaged, or not an image. | Kuvatiedosto on vioittunut, tai se ei ole kuva.
+
+# What can be undone
+Add layer | Lisää taso
+Duplicate layers | Monista tasot
+Delete layers | Poista tasot
+Merge layers | Yhdistä tasot
+Flip layer | Peilaa taso
+Flip layers | Peilaa tasot
+Move layer | Siirrä taso
+Layer visibility | Tason näkyvyys
+Rename layer | Nimeä taso uudelleen
+Delete selection | Poista valitut
+Cut selection | Leikkaa valinta
+Move selection | Siirrä valintaa
+Scale selection | Skaalaa valinta
+Rotate selection | Kierrä valintaa
+Flip selection | Peilaa valinta
+Crop | Rajaa
+Flood fill | Täyttö
+Fill all regions | Täytä kaikki alueet
+Draw pixel | Piirrä pikseli
+Draw line | Piirrä viiva
+Draw rectangle | Piirrä suorakulmio
+Add palette colour | Lisää väri palettiin
+Remove palette colour | Poista väri paletista
+Move palette colour | Siirrä paletin väriä
+Reset palette | Palauta paletti
+"""

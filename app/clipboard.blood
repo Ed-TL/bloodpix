@@ -8,7 +8,7 @@ pub struct Clip { piece: pix.Piece, count: Option<u32> }
 fn App.copy_selected(mut a: App) -> bool {
     if a.tools.active() || a.is_busy() { return false }
     let .Some(piece) = a.doc.piece() else {
-        a.say("Select the pixels to copy first.", false)
+        a.say(a.tr("Select the pixels to copy first."), false)
         return false
     }
     a.clip = .Some(Clip { piece: move piece, count: .None })
@@ -41,8 +41,8 @@ fn App.paste_own(mut a: App) {
 
 /// Pastes an image from another program in the middle.
 fn App.paste_theirs(mut a: App, m: pix.Image) {
-    if !a.doc.paste_image(m) { return a.say("Nothing of the copied image would show here.", true) }
-    if m.w > a.doc.w || m.h > a.doc.h { a.say("The copied image is ${m.w} × ${m.h}, so its edges were left out.", false) }
+    if !a.doc.paste_image(m) { return a.say(a.tr("Nothing of the copied image would show here."), true) }
+    if m.w > a.doc.w || m.h > a.doc.h { a.say(a.tr("The copied image is ${m.w} × ${m.h}, so its edges were left out."), false) }
 }
 
 /// Gives the last copy to other programs.
@@ -56,7 +56,7 @@ pub fn App.share_clip(mut a: App) needs { native.Clipboard } {
         // What another program copied since is newer.
         .Replaced => .None
         .Failed => {
-            a.say("Other programs didn't get the copy, because the clipboard is in use.", true)
+            a.say(a.tr("Other programs didn't get the copy, because the clipboard is in use."), true)
             // What was there before is older, and mustn't be pasted in place of this copy.
             .Some(was)
         }
@@ -69,8 +69,8 @@ fn App.paste(mut a: App, outside: bool) needs { native.Clipboard } {
     if a.doc.active_read_only() { return a.refuse("pasted on") }
     let there = native.Clipboard.has_image()
     if !a.wants_theirs(outside, there, native.Clipboard.count()) { return a.paste_own() }
-    if !there { return a.say("There's no image to paste.", false) }
-    let m = try { copied_image()? } catch { e => return a.say(e.why, true) }
+    if !there { return a.say(a.tr("There's no image to paste."), false) }
+    let m = try { copied_image()? } catch { e => return a.say(a.tr(e.why), true) }
     a.paste_theirs(m)
 }
 

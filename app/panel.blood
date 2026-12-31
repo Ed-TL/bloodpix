@@ -60,7 +60,7 @@ fn part(at: f32, size: f32) -> f32 { std.num.clamp(at / size, 0.0f32, 1.0f32) }
 /// Saturation across, brightness up.
 fn shade_field(mut v: ui.View<Msg>, a: App) {
     let c = shown(pix.Color { bits: a.color().bits | 0xff000000u32 })
-    pick_area(mut v, "shades", "Saturation and brightness", FIELD_H, SHADES_SLOT, a.hsv.s * CONTENT_W, (1.0 - a.hsv.v) * FIELD_H, 7.0, c) { x, y =>
+    pick_area(mut v, "shades", a.tr("Saturation and brightness"), FIELD_H, SHADES_SLOT, a.hsv.s * CONTENT_W, (1.0 - a.hsv.v) * FIELD_H, 7.0, c) { x, y =>
         Msg.SetSv { s: part(x, CONTENT_W), v: 1.0 - part(y, FIELD_H) }
     }
 }
@@ -68,13 +68,13 @@ fn shade_field(mut v: ui.View<Msg>, a: App) {
 fn hue_strip(mut v: ui.View<Msg>, a: App) {
     let r = STRIP_H * 0.5
     let c = shown(pix.Hsv { h: a.hsv.h, s: 1.0, v: 1.0 }.to_color(255u8))
-    pick_area(mut v, "hues", "Hue", STRIP_H, HUES_SLOT, r + a.hsv.h * (CONTENT_W - STRIP_H), r, r, c) { x, _y => Msg.SetHue { h: part(x - r, CONTENT_W - STRIP_H) } }
+    pick_area(mut v, "hues", a.tr("Hue"), STRIP_H, HUES_SLOT, r + a.hsv.h * (CONTENT_W - STRIP_H), r, r, c) { x, _y => Msg.SetHue { h: part(x - r, CONTENT_W - STRIP_H) } }
 }
 
 fn alpha_strip(mut v: ui.View<Msg>, a: App) {
     let r = STRIP_H * 0.5
     let level = a.color().a().to_f32() / 255.0
-    pick_area(mut v, "alphas", "Opacity of the colour", STRIP_H, ALPHAS_SLOT, r + level * (CONTENT_W - STRIP_H), r, r, ui.Color.clear()) { x, _y => Msg.SetAlpha { a: part(x - r, CONTENT_W - STRIP_H) } }
+    pick_area(mut v, "alphas", a.tr("Opacity of the colour"), STRIP_H, ALPHAS_SLOT, r + level * (CONTENT_W - STRIP_H), r, r, ui.Color.clear()) { x, _y => Msg.SetAlpha { a: part(x - r, CONTENT_W - STRIP_H) } }
 }
 /// The light squares of a small checkerboard.
 fn checks(mut v: ui.View<Msg>, w: f32, h: f32, side: f32) {
@@ -97,13 +97,13 @@ fn checks(mut v: ui.View<Msg>, w: f32, h: f32, side: f32) {
 /// The two colours, the swap between them, and the hex value of the one being edited.
 fn color_row(mut v: ui.View<Msg>, a: App) {
     v.row("pair", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
-        color_well(mut v, a, "fg", "Foreground colour", a.tools.fg, !a.second, Msg.EditSecond { second: false })
-        color_well(mut v, a, "bg", "Background colour", a.tools.bg, a.second, Msg.EditSecond { second: true })
-        icon_button(mut v, a, "swap", 28.0, .Swap, false, true, Hint { text: "Swap colours", keys: "X" }, Msg.SwapColors)
+        color_well(mut v, a, "fg", a.tr("Foreground colour"), a.tools.fg, !a.second, Msg.EditSecond { second: false })
+        color_well(mut v, a, "bg", a.tr("Background colour"), a.tools.bg, a.second, Msg.EditSecond { second: true })
+        icon_button(mut v, a, "swap", 28.0, .Swap, false, true, Hint { text: a.tr("Swap colours"), keys: "X" }, Msg.SwapColors)
         v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
         let text = a.hex ?? a.color().to_hex()
         let good = pix.Color.from_hex(text) is .Some(_)
-        v.field("hex", "Hex value", text, ui.FieldSpec { w: .Fixed { pt: 100.0 }, h: .Fixed { pt: 28.0 }, style: field_style(mut v, "hex", 12.0, good) }) { move text => Msg.SetHex { text } }
+        v.field("hex", a.tr("Hex value"), text, ui.FieldSpec { w: .Fixed { pt: 100.0 }, h: .Fixed { pt: 28.0 }, style: field_style(mut v, "hex", 12.0, good) }) { move text => Msg.SetHex { text } }
         field_use(mut v, Msg.HexDone { leave: false })
         v.on_key(.Enter, ui.Mods {}, Msg.HexDone { leave: true })
         v.on_key(.Escape, ui.Mods {}, Msg.HexDone { leave: true })
@@ -135,12 +135,12 @@ fn palette_part(mut v: ui.View<Msg>, a: App) {
     let found = pix.palette_find(a.doc.palette, a.color())
     v.col("palette", part_box(mut v, .Hug, 8.0)) { mut v =>
         v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
-            heading(mut v, "Palette")
+            heading(mut v, a.tr("Palette"))
             v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
-            icon_button(mut v, a, "generate", 26.0, .Spark, false, true, Hint { text: "Generate from the active layer" }, Msg.OpenReduce)
-            icon_button(mut v, a, "add", 26.0, .Plus, false, true, Hint { text: "Add this colour" }, Msg.AddSwatch)
-            icon_button(mut v, a, "remove", 26.0, .Trash, false, found is .Some(_) && a.doc.palette.len() > 1u64, Hint { text: "Remove this colour" }, Msg.RemoveSwatch)
-            icon_button(mut v, a, "reset", 26.0, .Reset, false, true, Hint { text: "Back to the starting palette" }, Msg.ResetPalette)
+            icon_button(mut v, a, "generate", 26.0, .Spark, false, true, Hint { text: a.tr("Generate from the active layer") }, Msg.OpenReduce)
+            icon_button(mut v, a, "add", 26.0, .Plus, false, true, Hint { text: a.tr("Add this colour") }, Msg.AddSwatch)
+            icon_button(mut v, a, "remove", 26.0, .Trash, false, found is .Some(_) && a.doc.palette.len() > 1u64, Hint { text: a.tr("Remove this colour") }, Msg.RemoveSwatch)
+            icon_button(mut v, a, "reset", 26.0, .Reset, false, true, Hint { text: a.tr("Back to the starting palette") }, Msg.ResetPalette)
         }
         let order = carried_order(a.doc.palette.len(), a.swatch_carry)
         let rows = (order.len() + SWATCH_COLUMNS - 1u64) / SWATCH_COLUMNS
@@ -213,18 +213,18 @@ fn layers_part(mut v: ui.View<Msg>, a: App) {
     let chosen = a.chosen_layers().len()
     v.col("layers", part_box(mut v, .Fill, 8.0)) { mut v =>
         v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
-            heading(mut v, "Layers")
-            if n > 1u64 { hint(mut v, a, Hint { text: "Ctrl+click or Shift+click selects several" }) }
+            heading(mut v, a.tr("Layers"))
+            if n > 1u64 { hint(mut v, a, Hint { text: a.tr("Ctrl+click or Shift+click selects several") }) }
             v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
-            icon_button(mut v, a, "add", 26.0, .Plus, false, true, Hint { text: "New layer" }, Msg.AddLayer)
-            icon_button(mut v, a, "copy", 26.0, .Copy, false, true, Hint { text: if chosen > 1u64 { "Duplicate $chosen layers" } else { "Duplicate layer" } }, Msg.DuplicateLayer)
-            icon_button(mut v, a, "merge", 26.0, .Merge, false, chosen > 1u64 || d.active > 0u64, Hint { text: if chosen > 1u64 { "Merge $chosen layers" } else { "Merge with the layer below" }, keys: "Ctrl+M" }, Msg.MergeLayers)
-            icon_button(mut v, a, "delete", 26.0, .Trash, false, chosen < n, Hint { text: if chosen > 1u64 { "Delete $chosen layers" } else { "Delete layer" } }, Msg.DeleteLayer)
+            icon_button(mut v, a, "add", 26.0, .Plus, false, true, Hint { text: a.tr("New layer") }, Msg.AddLayer)
+            icon_button(mut v, a, "copy", 26.0, .Copy, false, true, Hint { text: a.tr(if chosen > 1u64 { "Duplicate $chosen layers" } else { "Duplicate layer" }) }, Msg.DuplicateLayer)
+            icon_button(mut v, a, "merge", 26.0, .Merge, false, chosen > 1u64 || d.active > 0u64, Hint { text: a.tr(if chosen > 1u64 { "Merge $chosen layers" } else { "Merge with the layer below" }), keys: "Ctrl+M" }, Msg.MergeLayers)
+            icon_button(mut v, a, "delete", 26.0, .Trash, false, chosen < n, Hint { text: a.tr(if chosen > 1u64 { "Delete $chosen layers" } else { "Delete layer" }) }, Msg.DeleteLayer)
         }
         let level = a.doc.layers[a.doc.active].opacity.to_f32() / 255.0
         v.row("opacity", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
-            v.text("label", "Opacity", text_style(mut v, 12.0, ui.FACE_REGULAR, t.muted))
-            slider(mut v, "track", "Layer opacity", level, 1.0 / 255.0, 124.0) { value, done => Msg.LayerOpacity { value, done } }
+            v.text("label", a.tr("Opacity"), text_style(mut v, 12.0, ui.FACE_REGULAR, t.muted))
+            slider(mut v, "track", a.tr("Layer opacity"), level, 1.0 / 255.0, 112.0) { value, done => Msg.LayerOpacity { value, done } }
             v.text_box("value", "${(level * 100.0).round().to_i64()} %", .Fill, .Hug, number_style(mut v, 12.0, t.text, .Right))
         }
         v.scroll("list", ui.Box { w: .Fill, h: .Fill }) { mut v =>
@@ -284,9 +284,9 @@ fn layer_row(mut v: ui.View<Msg>, a: App, index: u64, at: u64) {
         }
         let inner = v.style(ui.Style { pad: ui.Insets { left: 4.0, top: 0.0, right: 4.0, bottom: 0.0 } })
         v.row("row", ui.Box { style: inner, w: .Fill, h: .Fill, align: .Center, gap: 4.0 }) { mut v =>
-            icon_button_in(mut v, a, "eye", 24.0, .Eye { open: l.visible }, false, true, if l.visible { t.muted } else { t.subtle }, Hint { text: if l.visible { "Hide layer" } else { "Show layer" } }, Msg.ShowLayer { id: l.id, visible: !l.visible })
+            icon_button_in(mut v, a, "eye", 24.0, .Eye { open: l.visible }, false, true, if l.visible { t.muted } else { t.subtle }, Hint { text: a.tr(if l.visible { "Hide layer" } else { "Show layer" }) }, Msg.ShowLayer { id: l.id, visible: !l.visible })
             if a.rename is .Some(r) && r.id == l.id {
-                v.field("name", "Layer name", r.text, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 24.0 }, style: field_style(mut v, "name", 12.5, true) }) { move text => Msg.RenameTo { text } }
+                v.field("name", a.tr("Layer name"), r.text, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 24.0 }, style: field_style(mut v, "name", 12.5, true) }) { move text => Msg.RenameTo { text } }
                 v.on_input_masked(ui.InputMask.of(.Blur)) { move _e => .Send(Msg.RenameDone { leave: false }) }
                 v.on_key(.Enter, ui.Mods {}, Msg.RenameDone { leave: true })
                 v.on_key(.Escape, ui.Mods {}, Msg.RenameDone { leave: true })
@@ -298,7 +298,7 @@ fn layer_row(mut v: ui.View<Msg>, a: App, index: u64, at: u64) {
                 v.text_box("name", l.name, .Fill, .Hug, name)
                 v.decorative()
             }
-            icon_button_in(mut v, a, "lock", 24.0, .Lock { closed: l.locked }, false, true, if l.locked { t.text } else { ui.Color.from_rgb(0x52525bu32, 1.0) }, Hint { text: if l.locked { "Unlock layer" } else { "Lock layer" } }, Msg.LockLayer { id: l.id, locked: !l.locked })
+            icon_button_in(mut v, a, "lock", 24.0, .Lock { closed: l.locked }, false, true, if l.locked { t.text } else { ui.Color.from_rgb(0x52525bu32, 1.0) }, Hint { text: a.tr(if l.locked { "Unlock layer" } else { "Lock layer" }) }, Msg.LockLayer { id: l.id, locked: !l.locked })
         }
     }
 }

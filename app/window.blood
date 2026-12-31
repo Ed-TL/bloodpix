@@ -36,7 +36,7 @@ fn canvas_area(mut v: ui.View<Msg>, a: App) {
     // fractional screen scale that could put it between pixels.
     let mid = a.scale == a.scale.floor()
     v.stack("canvas", ui.Box { style: st, w: .Fill, h: .Fill, align: if mid { .Center } else { .Start }, justify: if mid { .Center } else { .Start } }) { mut v =>
-        v.describe_label("Canvas")
+        v.describe_label(a.tr("Canvas"))
         if a.canvas.w > 0 {
             let size = ui.Size { w: (a.canvas.w.to_f64() / a.scale).to_f32(), h: (a.canvas.h.to_f64() / a.scale).to_f32() }
             v.image("picture", size, ui.ImageId.external(CANVAS_SLOT))
@@ -158,14 +158,14 @@ fn status_bar(mut v: ui.View<Msg>, a: App) {
             let p = a.pixel(x, y)
             if p.x >= 0 && p.y >= 0 && p.x < w && p.y < h { v.text("place", "${p.x}, ${p.y}", quiet) }
         }
-        if !a.doc.selection.is_empty() && !a.sheet.open { v.text("selection", selection_text(a.doc.selection), quiet) }
+        if !a.doc.selection.is_empty() && !a.sheet.open { v.text("selection", a.selection_text(), quiet) }
         v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
         v.text("time", time_text(a.edit_ms), quiet)
         v.row("zoom", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 2.0 }) { mut v =>
-            icon_button(mut v, a, "out", 24.0, .Minus, false, true, Hint { text: "Zoom out", keys: "−", below: false }, Msg.Zoom { steps: -1 })
-            v.text_box("percent", percent_text(a.view.to.zoom), .Fixed { pt: 48.0 }, .Hug, number_style(mut v, 11.5, t.text, .Center))
-            icon_button(mut v, a, "in", 24.0, .Plus, false, true, Hint { text: "Zoom in", keys: "+", below: false }, Msg.Zoom { steps: 1 })
-            icon_button(mut v, a, "fit", 24.0, .Fit, false, true, Hint { text: "Fit to window", keys: "0", below: false }, Msg.Fit)
+            icon_button(mut v, a, "out", 24.0, .Minus, false, true, Hint { text: a.tr("Zoom out"), keys: "−", below: false }, Msg.Zoom { steps: -1 })
+            v.text_box("percent", a.decimal(percent_text(a.view.to.zoom)), .Fixed { pt: 48.0 }, .Hug, number_style(mut v, 11.5, t.text, .Center))
+            icon_button(mut v, a, "in", 24.0, .Plus, false, true, Hint { text: a.tr("Zoom in"), keys: "+", below: false }, Msg.Zoom { steps: 1 })
+            icon_button(mut v, a, "fit", 24.0, .Fit, false, true, Hint { text: a.tr("Fit to window"), keys: "0", below: false }, Msg.Fit)
         }
     }
 }
@@ -176,8 +176,9 @@ fn percent_text(zoom: f64) -> str {
 }
 
 /// The size of the selection's box, and the number of pixels if they don't fill it.
-fn selection_text(s: pix.Selection) -> str {
-    let size = "Selected ${s.area.w()} × ${s.area.h()}"
+fn App.selection_text(a: App) -> str {
+    let s = a.doc.selection
+    let size = a.tr("Selected ${s.area.w()} × ${s.area.h()}")
     if s.is_box() { size } else { "$size, ${s.count} px" }
 }
 

@@ -1,0 +1,195 @@
+/// The language of the interface. The code has the texts in English, and the Finnish ones are found by those. The choice is kept
+/// in a settings file like vkpix's.
+namespace bloodpix
+
+/// What the user has chosen. Without a choice it's Finnish if Windows is.
+@derive(Copy, Eq, Show)
+pub enum Language { System, English, Finnish }
+
+fn Language.code(l: Language) -> str { match l { .System => "system", .English => "en", .Finnish => "fi" } }
+
+/// The texts of a language other than English, by the English ones. Empty for English.
+pub struct Words { texts: std.Map<str, str> = std.Map.new<str, str>() }
+
+fn Words.finnish() -> Words {
+    let w = Words {}
+    for line in FINNISH.lines() {
+        if line.starts_with("#") { continue }
+        let parts = line.split(" | ")
+        if parts.len() == 2u64 { w.texts.insert(parts[0].clone(), parts[1].clone()) }
+    }
+    w
+}
+
+/// `text` in this language, or as it is if there's no other. Numbers in it are found as `{}`, so they can be any.
+fn Words.tr(w: Words, text: str) -> str {
+    if w.texts.is_empty() { return text.clone() }
+    let (key, numbers) = without_numbers(text)
+    let found = w.texts.get(key) ?? ""
+    if found == "" { text.clone() } else if numbers.is_empty() { found } else { filled(found, numbers) }
+}
+
+/// `text` with `{}` in place of each number, and those numbers.
+fn without_numbers(text: str) -> (str, Vec<str>) {
+    let key: Vec<u8> = []
+    let numbers: Vec<str> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let from = i
+        while i < text.len() && text.byte(i) >= 48u8 && text.byte(i) <= 57u8 { i += 1u64 }
+        if i > from {
+            numbers.push(text[from..i].clone())
+            key.push(123u8)
+            key.push(125u8)
+        } else {
+            key.push(text.byte(i))
+            i += 1u64
+        }
+    }
+    (std.text.from_utf8_lossy(key), move numbers)
+}
+
+/// `text` in this language, with `parts` in place of its `{}`. For names, which aren't numbers.
+fn Words.fill(w: Words, text: str, parts: [str]) -> str { filled(w.tr(text), parts) }
+
+fn filled(text: str, parts: [str]) -> str {
+    let pieces = text.split("{}")
+    let out = ""
+    for i in 0u64..pieces.len() {
+        out.push(pieces[i])
+        if i + 1u64 < pieces.len() { out.push(if i < parts.len { parts[i] } else { "{}" }) }
+    }
+    out
+}
+
+/// Why something with a file didn't work: a sentence with `{}` for the file's name, and maybe another one.
+@derive(Eq, Show)
+struct Trouble { what: str, name: str = "", why: str = "" }
+
+fn Words.trouble(w: Words, t: Trouble) -> str {
+    let first = w.fill(t.what, [t.name.clone()])
+    if t.why == "" { first } else { "$first ${w.tr(t.why)}" }
+}
+
+/// The same for the control pipe, which speaks English.
+fn Trouble.refusal(t: Trouble) -> pix.Refused { pix.Refused { why: Words {}.trouble(t) } }
+
+fn App.is_finnish(a: App) -> bool { !a.words.texts.is_empty() }
+fn App.tr(a: App, text: str) -> str { a.words.tr(text) }
+fn App.fill(a: App, text: str, parts: [str]) -> str { a.words.fill(text, parts) }
+
+/// Changes the language at once. The choice is written to the disk after this.
+fn App.set_language(mut a: App, l: Language) {
+    let finnish = l == .Finnish || (l == .System && a.system_finnish)
+    a.language = l
+    a.words = if finnish { Words.finnish() } else { Words {} }
+    a.tip = .None
+}
+
+/// A number with a decimal point, as the language writes it.
+fn App.decimal(a: App, text: str) -> str { if a.is_finnish() { text.replace(".", ",") } else { text.clone() } }
+
+// ---- The settings file
+
+priv const MOST_SETTINGS: u64 = 1_000_000u64
+
+/// The key of a line like `key = "value"`.
+priv fn key_of(line: str) -> str {
+    let t = line.trim()
+    if t.starts_with("#") { return "" }
+    let end: u64 = 0
+    while end < t.len() && t.byte(end) != 61u8 { end += 1u64 }
+    if end == t.len() { "" } else { bare(t[0u64..end]) }
+}
+
+/// A name in the settings without the spaces and quotes that can be around it.
+priv fn bare(name: str) -> str {
+    let t = name.trim()
+    if t.len() >= 2u64 && t.starts_with("\"") && t.ends_with("\"") { t[1u64..t.len() - 1u64].clone() } else { t }
+}
+
+/// The name of the part of the settings that this line starts, with its brackets, or else `was`.
+priv fn part_at(line: str, was: str) -> str {
+    let t = line.trim()
+    if !t.starts_with("[") { return was.clone() }
+    let end: u64 = 0
+    while end < t.len() && t.byte(end) != 93u8 { end += 1u64 }
+    "[${bare(t[1u64..end])}]"
+}
+
+/// The language that the settings say. None if they don't say any that there is.
+fn language_in(settings: str) -> Option<Language> {
+    let part = ""
+    for line in settings.lines() {
+        part = part_at(line, part)
+        if part != "[view]" || key_of(line) != "language" { continue }
+        for l in [Language.System, Language.English, Language.Finnish] {
+            let after = line.split("=")
+            if after.len() > 1u64 && after[1].trim().starts_with("\"${l.code()}\"") { return .Some(l) }
+        }
+    }
+    .None
+}
+
+/// The settings with another language. Everything else in them stays.
+fn with_language(settings: str, l: Language) -> str {
+    let own = "language = \"${l.code()}\""
+    let out: Vec<str> = []
+    let part = ""
+    let done = false
+    for line in settings.split("\n") {
+        let end = if line.ends_with("\r") { "\r" } else { "" }
+        part = part_at(line, part)
+        if !done && part == "[view]" && key_of(line) == "language" {
+            // What's said after the value stays too.
+            let note = line.split("#")
+            out.push("$own${if note.len() > 1u64 { "   #${line[note[0].len() + 1u64..line.len() - end.len()]}" } else { "" }}$end")
+            done = true
+        } else { out.push(line.clone()) }
+    }
+    if !done {
+        let at: u64 = 0
+        while at < out.len() && part_at(out[at], "") != "[view]" { at += 1u64 }
+        if at < out.len() {
+            let end = if out[at].ends_with("\r") { "\r" } else { "" }
+            out.insert(at + 1u64, "$own$end") ?? ()
+        } else {
+            if out.len() == 1u64 && out[0] == "" { out.clear() }
+            while !out.is_empty() && out[out.len() - 1u64].trim() == "" { out.truncate(out.len() - 1u64) }
+            if !out.is_empty() { out.push("") }
+            out.push("[view]")
+            out.push("$own   # \"system\" (the language of Windows), \"en\" (English) or \"fi\" (Finnish)")
+            out.push("")
+        }
+    }
+    let text = ""
+    for i in 0u64..out.len() { text.push("${if i == 0u64 { "" } else { "\n" }}${out[i]}") }
+    text
+}
+
+/// The settings on the disk. Empty if there are none yet, and nothing if they can't be read.
+fn read_settings(path: str) -> Option<str> needs { std.sys.Fs } {
+    let bytes = try { std.sys.Fs.read_regular_bounded(path, MOST_SETTINGS)? } catch { e => return if e.kind is .NotFound { .Some("") } else { .None } }
+    try { Option<str>.Some(bytes.to_str()?) } catch { _ => .None }
+}
+
+/// Takes the language from the settings in `path`, which is where the choice is kept from now on.
+fn App.load_settings(mut a: App, path: str) needs { std.sys.Fs } {
+    a.settings_path = path.clone()
+    a.set_language(language_in(read_settings(path) ?? "") ?? .System)
+}
+
+/// Writes the choice of language. Another window can have changed the rest, so the file is read again first.
+fn App.save_settings(mut a: App) needs { std.sys.Fs } {
+    if a.settings_path == "" { return }
+    let done = false
+    if read_settings(a.settings_path) is .Some(was) {
+        let now = with_language(was, a.language)
+        done = now == was || (try {
+            std.sys.Fs.make_dir_all(pix.folder(a.settings_path))?
+            std.sys.Fs.write_durable(a.settings_path, std.bytes.of_str(now), .Stable)?
+            true
+        } catch { _ => false })
+    }
+    if !done { a.say(a.tr("The settings can't be saved."), true) }
+}

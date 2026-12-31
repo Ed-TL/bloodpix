@@ -1,0 +1,310 @@
+namespace bloodpix
+
+fn in_finnish(move a: App) -> App {
+    a.set_language(.Finnish)
+    a
+}
+
+/// The lines of the table: the English text, and the Finnish one.
+fn finnish_pairs() -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for line in FINNISH.lines() {
+        if line.trim() == "" || line.starts_with("#") { continue }
+        let parts = line.split(" | ")
+        assert parts.len() == 2u64
+        out.push((parts[0].clone(), parts[1].clone()))
+    }
+    out
+}
+
+fn has_digit(text: str) -> bool {
+    for i in 0u64..text.len() { if text.byte(i) >= 48u8 && text.byte(i) <= 57u8 { return true } }
+    false
+}
+
+test "each text has one translation with the same numbers and names in it" {
+    let seen: std.Map<str, bool> = std.Map.new<str, bool>()
+    let pairs = finnish_pairs()
+    assert pairs.len() > 250u64
+    for (en, fi) in pairs {
+        assert fi.trim() == fi && en.trim() == en && fi != ""
+        assert en.split("{}").len() == fi.split("{}").len()
+        // Numbers are found as `{}`.
+        assert !has_digit(en) && !has_digit(fi)
+        // Both are sentences, or neither is.
+        assert en.ends_with(".") == fi.ends_with(".") && en.ends_with("…") == fi.ends_with("…") && en.ends_with("?") == fi.ends_with("?")
+        assert !seen.contains(en)
+        seen.insert(en.clone(), true)
+    }
+}
+
+/// Reads a string literal that starts after the quote at `at`, and gives where it ends. What's put into it becomes `{}`, and the
+/// literals in there are read too.
+fn read_literal(code: str, at: u64, mut out: Vec<str>) -> u64 {
+    let text: Vec<u8> = []
+    let i = at + 1u64
+    while i < code.len() && code.byte(i) != 34u8 {
+        let c = code.byte(i)
+        if c == 92u8 {
+            text.push(if code.byte(i + 1u64) == 110u8 { 10u8 } else { code.byte(i + 1u64) })
+            i += 2u64
+        } else if c == 36u8 && code.byte(i + 1u64) == 36u8 {
+            text.push(c)
+            i += 2u64
+        } else if c == 36u8 {
+            text.push(123u8)
+            text.push(125u8)
+            i += 1u64
+            if code.byte(i) == 123u8 {
+                let deep: u64 = 0
+                while true {
+                    let k = code.byte(i)
+                    if k == 34u8 { i = read_literal(code, i, mut out) } else {
+                        if k == 123u8 { deep += 1u64 }
+                        if k == 125u8 { deep -= 1u64 }
+                        i += 1u64
+                    }
+                    if deep == 0u64 { break }
+                }
+            } else { while is_word(code.byte(i)) { i += 1u64 } }
+        } else {
+            text.push(c)
+            i += 1u64
+        }
+    }
+    out.push(std.text.from_utf8_lossy(text))
+    i + 1u64
+}
+
+fn is_word(c: u8) -> bool { (c >= 97u8 && c <= 122u8) || (c >= 65u8 && c <= 90u8) || (c >= 48u8 && c <= 57u8) || c == 95u8 }
+
+/// All string literals in a source file, with its comments left out.
+fn literals_in(code: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in code.lines() {
+        let i: u64 = 0
+        while i < line.len() {
+            if line.byte(i) == 47u8 && i + 1u64 < line.len() && line.byte(i + 1u64) == 47u8 { break }
+            if line.byte(i) == 34u8 { i = read_literal(line, i, mut out) } else { i += 1u64 }
+        }
+    }
+    out
+}
+
+test "literals are found in code, also those inside others" {
+    let code = "say(\"Has $$n of $${if one { \"a \\\"b\\\"\" } else { x.y() }}.\", 'c') // not \"this\"\nf(\"\", \"Two\")"
+    assert literals_in(code) == ["a \"b\"", "Has {} of {}.", "", "Two"]
+}
+
+/// Texts that are put together from parts before they're translated.
+fn joined_texts() -> Vec<str> {
+    let out: Vec<str> = []
+    for p in PIVOT_NAMES { out.push("The picture stays ${if p == "middle" { "in" } else { "at" }} the $p.") }
+    for what in ["the active layer", "one layer", "{} layers"] {
+        out.push("Changes $what.")
+        out.push("Changes the selected pixels of $what.")
+    }
+    for why in ["locked", "hidden"] { for done in ["changed", "painted on", "pasted on"] { out.push("{} is $why, so it can't be $done.") } }
+    for minutes in [0i64, 1i64, 5i64, 60i64, 600i64, 6000i64] { 
+        let (text, _) = without_numbers("from ${(Found { at: "x", made: 0, minutes }).age()}.")
+        out.push(text.clone())
+    }
+    for tiles in ["whole tile", "whole tiles"] { out.push("{} × {} $tiles. A sprite sheet cuts its frames with the same grid.") }
+    for frames in ["{} frame", "{} frames", "{} frames in {} place", "{} frames in {} places"] { out.push("{} × {}, $frames") }
+    out
+}
+
+/// Whether a literal is something that the window could say, by the looks of it.
+fn looks_like_text(s: str) -> bool {
+    if s.len() < 2u64 || s.contains("\n") { return false }
+    let first = s.byte(0u64)
+    let second = s.byte(1u64)
+    first >= 65u8 && first <= 90u8 && ((second >= 97u8 && second <= 122u8) || second == 32u8)
+}
+
+test "every text in the code has a Finnish one, and there are no others" {
+    provide { std.sys.FsSys, std.sys.SystemFs } {
+        let words = Words.finnish()
+        let found: std.Map<str, bool> = std.Map.new<str, bool>()
+        for text in joined_texts() {
+            assert words.texts.contains(text)
+            found.insert(text.clone(), true)
+        }
+        let english: Vec<str> = ["control.blood", "command.blood", "paths.blood"]
+        // Keys, the names of the languages and of layers, and the beginnings of what's joined above.
+        let kept: Vec<str> = ["Alt", "Del", "English", "Suomi", "Layer", "Layer {}", "The picture stays {} the {}.", "Changes {}.", "Changes the selected pixels of {}.", "{} × {} {}. A sprite sheet cuts its frames with the same grid.", "A palette must have from {} to {} colors.", "A palette image must have a single row of {} to {} pixels."]
+        let missing: Vec<str> = []
+        let files: u64 = 0
+        for dir in ["app", "core"] {
+            for e in std.sys.Fs.list(dir)? {
+                if !e.name.ends_with(".blood") || e.name.ends_with("_tests.blood") || e.name == "finnish.blood" { continue }
+                // The control pipe and the command line speak English. What they do can be undone in the window.
+                let checked = !english.contains(e.name)
+                files += 1u64
+                for literal in literals_in(std.sys.Fs.read_text("$dir/${e.name}")?) {
+                    let text = without_numbers(literal).0
+                    found.insert(text.clone(), true)
+                    if checked && looks_like_text(text) && !text.starts_with("Ctrl+") && !text.starts_with("Shift+") && !kept.contains(text) && !words.texts.contains(text) { missing.push("${e.name}: $text") }
+                }
+            }
+        }
+        assert files > 25u64
+        if !missing.is_empty() { std.test.fail_msg("without a Finnish text: $missing") }
+        let unused: Vec<str> = []
+        for (en, _) in finnish_pairs() { if !found.contains(en) { unused.push(en.clone()) } }
+        if !unused.is_empty() { std.test.fail_msg("not in the code: $unused") }
+    }
+}
+
+test "numbers and names go into the Finnish texts" {
+    let w = Words.finnish()
+    assert w.tr("Save") == "Tallenna" && w.tr("Merge 12 layers") == "Yhdistä 12 tasoa"
+    assert w.tr("The sheet would be 9000 × 20, and the most is 8192 × 8192.") == "Arkista tulisi 9000 × 20, ja enimmäiskoko on 8192 × 8192."
+    // What isn't there stays, also if the beginning is.
+    assert w.tr("Layer 1") == "Layer 1" && w.tr("cat 5") == "cat 5" && w.tr("") == ""
+    // A name can have anything in it.
+    assert w.fill("Exported {} and {}", ["{} 1.png", "Save"]) == "Vietiin {} 1.png ja Save"
+    let plain = Words {}
+    assert plain.tr("Merge 12 layers") == "Merge 12 layers" && plain.fill("Exported {}", ["a {}.png"]) == "Exported a {}.png"
+}
+
+test "the user's choice or else Windows decides the language" {
+    for (choice, windows, finnish) in [(Language.System, true, true), (Language.System, false, false), (Language.English, true, false), (Language.Finnish, false, true)] {
+        let a = editor(1.0)
+        a.system_finnish = windows
+        a.set_language(choice)
+        assert a.is_finnish() == finnish && a.language == choice
+        assert a.tr("Save") == (if finnish { "Tallenna" } else { "Save" })
+        assert a.decimal("12.5 %") == (if finnish { "12,5 %" } else { "12.5 %" })
+    }
+}
+
+test "the editor speaks Finnish, and layers and files keep their names" {
+    let a = in_finnish(editor(1.0))
+    assert a.file_name() == "Nimetön"
+    a.doc.rename(a.doc.layers[0].id, "Save")
+    a.doc.set_locked(a.doc.layers[0].id, true)
+    a.refuse("painted on")
+    assert a.notice is .Some(n) && n.text == "Save on lukittu, joten sille ei voi piirtää."
+    assert a.words.trouble(Trouble { what: "{} didn't open.", name: "Kissa 2.png", why: "The image is too large." }) == "Kissa 2.png ei auennut. Kuva on liian suuri."
+    let english = (Trouble { what: "{} didn't open.", name: "Kissa 2.png", why: "The image is too large." }).refusal()
+    assert english.why == "Kissa 2.png didn't open. The image is too large."
+    assert a.edges_text((a.doc.w + 8, a.doc.h), pix.Pivot { x: 0, y: 0 }) == "Pikseleitä: oikea reuna +8"
+    assert a.size_fault("0", "5") is .Some(f) && f.starts_with("Kummankin sivun on oltava kokonaisluku väliltä 1–")
+}
+
+test "the settings file tells the language" {
+    for (text, want) in [
+        ("", Option<Language>.None),
+        ("[view]\nlanguage = \"fi\"\n", .Some(Language.Finnish)),
+        ("[view]\r\n  language=\"en\"  # mine\r\n", .Some(Language.English)),
+        ("[view]\nshow = true\nlanguage = \"system\"", .Some(Language.System)),
+        ("[view]\n# language = \"fi\"\n", .None),
+        ("[view]\nlanguage = \"sv\"\n", .None),
+        ("[view] # how it looks\nlanguage = \"fi\"\n", .Some(Language.Finnish)),
+        ("[ view ]\n\"language\" = \"fi\"\n", .Some(Language.Finnish)),
+        ("[\"view\"]\nlanguage = \"en\"\n", .Some(Language.English)),
+        ("[[view]]\nlanguage = \"en\"\n[", .None),
+        ("[other]\nlanguage = \"fi\"\n[view]\nx = 1\n", .None),
+        ("language = \"fi\"\n", .None),
+    ] { assert language_in(text) == want }
+}
+
+test "a new choice keeps everything else in the settings" {
+    assert with_language("", .Finnish) == "[view]\nlanguage = \"fi\"   # \"system\" (the language of Windows), \"en\" (English) or \"fi\" (Finnish)\n"
+    for (was, now) in [
+        ("# mine\n[view]\nlanguage = \"en\"   # note\nshow = true\n\n[a]\nlanguage = \"en\"\n", "# mine\n[view]\nlanguage = \"fi\"   # note\nshow = true\n\n[a]\nlanguage = \"en\"\n"),
+        ("[view]\r\nlanguage = \"en\"\r\nshow = true\r\n", "[view]\r\nlanguage = \"fi\"\r\nshow = true\r\n"),
+        ("[view]   # how it looks\r\nshow = true\r\n", "[view]   # how it looks\r\nlanguage = \"fi\"\r\nshow = true\r\n"),
+        ("[ view ]\n\"language\" = \"en\"\n", "[ view ]\nlanguage = \"fi\"\n"),
+        ("[a]\nb = 1\n[view]\nshow = true\n", "[a]\nb = 1\n[view]\nlanguage = \"fi\"\nshow = true\n"),
+    ] {
+        assert with_language(was, .Finnish) == now
+        assert with_language(now, .Finnish) == now
+    }
+    let added = with_language("[a]\nb = 1\n\n\n", .English)
+    assert added.starts_with("[a]\nb = 1\n\n[view]\nlanguage = \"en\"") && added.ends_with("\n") && language_in(added) == .Some(.English)
+}
+
+test "the choice is kept on the disk" {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
+        defer dir.close_quiet()
+        let path = "${dir.path()}/new/settings.toml"
+        let a = editor(1.0)
+        a.load_settings(path)
+        assert a.language == .System && !std.sys.Fs.exists(path)?
+        send(mut a, .SetLanguage { language: .Finnish })
+        assert a.unsaved_settings && a.is_finnish()
+        a.save_settings()
+        assert a.notice is .None
+        let b = editor(1.0)
+        b.load_settings(path)
+        assert b.language == .Finnish && b.is_finnish()
+        // Another program has written there meanwhile.
+        std.sys.Fs.write_atomic(path, std.bytes.of_str("${std.sys.Fs.read_text(path)?}\n[mine]\nx = 1\n"))?
+        b.set_language(.English)
+        b.save_settings()
+        let text = std.sys.Fs.read_text(path)?
+        assert language_in(text) == .Some(.English) && text.contains("[mine]\nx = 1")
+        // What can't be read isn't written over.
+        std.sys.Fs.write_atomic(path, [0xffu8, 0xfeu8, 0x00u8])?
+        b.save_settings()
+        assert b.notice is .Some(n) && n.bad && std.sys.Fs.read_regular_bounded(path, 100u64)?.len() == 3u64
+        let c = editor(1.0)
+        c.load_settings(path)
+        assert c.language == .System
+    }
+}
+
+test "the View menu changes the language at once, and the controls stay where they are" {
+    let a = editor(1.0)
+    let scene = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    for (item, language) in [(2u64, Language.Finnish), (1u64, Language.English), (2u64, Language.Finnish)] {
+        click(mut scene, mut a, mut sh, ui.key("window").child("frame").child("top").child("menus").child("View"))
+        let groups = menu_groups(a)
+        let last = groups.len() - 1u64
+        assert groups[last][item].label == (if language == .Finnish { "Suomi" } else { "English" }) && !groups[last][item].ticked
+        click(mut scene, mut a, mut sh, ui.key("window").child("menu").child("frame").child("list").child("item").index(last * 16u64 + item).child("hit"))
+        assert a.language == language && a.menu is .Closed && a.unsaved_settings
+    }
+    // The ids don't depend on the language.
+    for id in [canvas_id(), layers_id().child("head").child("add").child("hit"), ui.key("window").child("frame").child("middle").child("tools").child("items").child("Pencil").child("hit")] { assert scene.rect_of(id) is .Some(_) }
+    send(mut a, .StartRename)
+    assert has_control(a, rename_id(a))
+    send(mut a, .RenameDone { leave: true })
+    a.go(.New)
+    assert has_control(a, new_width_id())
+    scene.close()
+}
+
+test "all menus have their texts in Finnish" {
+    let a = in_finnish(layered(3u64, 1u64))
+    for menu in [Menu.File, Menu.Edit, Menu.Select, Menu.Image, Menu.Layer, Menu.View, Menu.Row { x: 1.0, y: 1.0 }] {
+        a.menu = menu
+        let plain = english_groups(a)
+        let groups = menu_groups(a)
+        for g in 0u64..groups.len() { for i in 0u64..groups[g].len() {
+            let label = plain[g][i].label
+            assert groups[g][i].label != label || label == "English" || label == "Suomi"
+        } }
+    }
+}
+
+test "a few frames that look the same are all told, and only many are counted" {
+    // One row of equal cells: the first is shown, and the others look like it.
+    for (cells, want) in [(2i64, "Ruutu 1 on samanlainen."), (4i64, "Ruudut 1, 2, 3 ovat samanlaisia."), (10i64, "Ruudut 1, 2, 3, 4, 5, 6, 7, 8, 9 ovat samanlaisia."), (11i64, "Ruudut 1, 2, 3, 4, 5, 6, 7, 8 ja 2 muuta ovat samanlaisia.")] {
+        let a = in_finnish(App.new(pix.Document.new(cells * 4, 4)))
+        a.tiles = pix.TileGrid { x: 0, y: 0, w: 4, h: 4 }
+        a.sheeting = pix.Sheeting { source: .Cells, merge: true, ..a.sheeting }
+        a.open_sheet()
+        a.sheet.picked = .Some(0u64)
+        assert a.sheet_note().ends_with(want)
+        assert a.tiles_note().starts_with("$cells × 1 kokonaista ruutua.")
+    }
+    let one = in_finnish(App.new(pix.Document.new(16, 16)))
+    one.tiles = pix.TileGrid { x: 0, y: 0, w: 16, h: 16 }
+    assert one.tiles_note().starts_with("1 × 1 kokonainen ruutu.")
+}

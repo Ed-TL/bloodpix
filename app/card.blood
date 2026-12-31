@@ -59,7 +59,7 @@ fn try_card(mut v: ui.View<Msg>, key: str, title: str, tall: bool, move apply: M
                 v.describe_dialog()
                 v.col("head", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: ring, top: ring, right: ring, bottom: 0.0 } }) { mut v => v.text("title", title, text_style(mut v, 14.0, ui.FACE_SEMIBOLD, ink().text)) }
                 body(mut v)
-                v.row("buttons", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets { left: ring, top: 0.0, right: ring, bottom: ring } }) { mut v =>
+                v.row("buttons", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: ring, top: 0.0, right: ring, bottom: ring } }) { mut v =>
                     buttons(mut v)
                     // Whatever takes presses is a stop for Tab, and so are the dimmed parts.
                     v.on_key(.Tab, ui.Mods {}, Msg.GoRound { back: false })
@@ -74,11 +74,11 @@ fn try_card(mut v: ui.View<Msg>, key: str, title: str, tall: bool, move apply: M
 struct Choice { label: str, on: bool, msg: Msg }
 
 /// Choices side by side, where one is on.
-fn choice_row(mut v: ui.View<Msg>, key: str, label: str, choices: [Choice]) {
+fn choice_row(mut v: ui.View<Msg>, a: App, key: str, label: str, choices: [Choice]) {
     v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-        v.text("label", label, text_style(mut v, 12.0, ui.FACE_REGULAR, ink().muted))
+        v.text("label", a.tr(label), text_style(mut v, 12.0, ui.FACE_REGULAR, ink().muted))
         v.row("choices", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
-            for i in 0u64..choices.len { choice_button(mut v, i, choices[i].label, choices[i].on, choices[i].msg.clone()) }
+            for i in 0u64..choices.len { choice_button(mut v, i, a.tr(choices[i].label), choices[i].on, choices[i].msg.clone()) }
         }
     }
 }

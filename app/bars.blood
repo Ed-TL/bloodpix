@@ -69,14 +69,14 @@ fn tool_button(mut v: ui.View<Msg>, a: App, item: ToolItem, on: bool) {
             focus_for: id
         })
         v.button_box("hit", "", .Fill, .Fill, st, Msg.SetTool { tool: item.tool })
-        v.describe_label(item.name)
+        v.describe_label(a.tr(item.name))
         let inset = v.style(ui.Style { pad: ui.Insets.all((TOOL_PT - ICON_PT) * 0.5) })
         v.col("icon", ui.Box { style: inset, w: .Fill, h: .Fill }) { mut v =>
             v.decorative()
             draw_icon(mut v, item.icon, if on { ui.Color.srgb(255u8, 255u8, 255u8, 1.0) } else { t.muted })
         }
     }
-    hint(mut v, a, Hint { text: item.name.clone(), keys: item.keys.clone(), below: false })
+    hint(mut v, a, Hint { text: a.tr(item.name), keys: item.keys.clone(), below: false })
 }
 
 fn top_bar(mut v: ui.View<Msg>, a: App) {
@@ -95,8 +95,8 @@ fn top_bar(mut v: ui.View<Msg>, a: App) {
             tool_options(mut v, a)
         }
         v.row("history", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
-            let undo = if a.doc.history.undo_label() is .Some(s) { "Undo ${s.lower()}" } else { "Undo" }
-            let redo = if a.doc.history.redo_label() is .Some(s) { "Redo ${s.lower()}" } else { "Redo" }
+            let undo = if a.doc.history.undo_label() is .Some(s) { a.fill("Undo {}", [a.tr(s).lower()]) } else { a.tr("Undo") }
+            let redo = if a.doc.history.redo_label() is .Some(s) { a.fill("Redo {}", [a.tr(s).lower()]) } else { a.tr("Redo") }
             icon_button(mut v, a, "undo", 30.0, .Undo, false, a.doc.history.can_undo(), Hint { text: undo, keys: "Ctrl+Z" }, Msg.Undo)
             icon_button(mut v, a, "redo", 30.0, .Redo, false, a.doc.history.can_redo(), Hint { text: redo, keys: "Ctrl+Y" }, Msg.Redo)
         }
@@ -110,16 +110,16 @@ fn tool_options(mut v: ui.View<Msg>, a: App) {
     match a.tool_now() {
         .Pencil | .Eraser | .Line => brush_options(mut v, a, true)
         .Shape => {
-            ui.kit.segments(mut v, "shape", ["Rectangle", "Ellipse"], if a.tools.shape == .Rectangle { 0u64 } else { 1u64 }, 156.0, DARK) { i =>
+            ui.kit.segments(mut v, "shape", [a.tr("Rectangle"), a.tr("Ellipse")], if a.tools.shape == .Rectangle { 0u64 } else { 1u64 }, a.shapes_width(), DARK) { i =>
                 Msg.SetShape { kind: if i == 0u64 { .Rectangle } else { .Ellipse } }
             }
-            ui.kit.segments(mut v, "filled", ["Outline", "Filled"], if a.tools.filled { 1u64 } else { 0u64 }, 132.0, DARK) { i => Msg.SetFilled { filled: i == 1u64 } }
+            ui.kit.segments(mut v, "filled", [a.tr("Outline"), a.tr("Filled")], if a.tools.filled { 1u64 } else { 0u64 }, 132.0, DARK) { i => Msg.SetFilled { filled: i == 1u64 } }
             if !a.tools.filled { brush_options(mut v, a, false) }
         }
-        .Fill => ui.kit.segments(mut v, "reach", ["Connected", "Whole layer"], if a.tools.fill_all { 1u64 } else { 0u64 }, 188.0, DARK) { i => Msg.SetFillAll { all: i == 1u64 } }
-        .Picker => tool_help(mut v, "Click takes the foreground colour, right click the background colour.")
+        .Fill => ui.kit.segments(mut v, "reach", [a.tr("Connected"), a.tr("Whole layer")], if a.tools.fill_all { 1u64 } else { 0u64 }, 188.0, DARK) { i => Msg.SetFillAll { all: i == 1u64 } }
+        .Picker => tool_help(mut v, a.tr("Click takes the foreground colour, right click the background colour."))
         .Select => {
-            ui.kit.segments(mut v, "select_shape", ["Rectangle", "Ellipse"], if a.tools.select_shape == .Rectangle { 0u64 } else { 1u64 }, 156.0, DARK) { i =>
+            ui.kit.segments(mut v, "select_shape", [a.tr("Rectangle"), a.tr("Ellipse")], if a.tools.select_shape == .Rectangle { 0u64 } else { 1u64 }, a.shapes_width(), DARK) { i =>
                 Msg.SelectWith { shape: if i == 0u64 { .Rectangle } else { .Ellipse } }
             }
             tool_help(mut v, move_help(a, "Shift keeps the sides equal."))
@@ -127,10 +127,10 @@ fn tool_options(mut v: ui.View<Msg>, a: App) {
         .Lasso => tool_help(mut v, move_help(a, "Draw around the pixels to select."))
         .Transform => transform_options(mut v, a)
         .Wand => {
-            ui.kit.segments(mut v, "wand_reach", ["Connected", "Whole layer"], if a.tools.wand_all { 1u64 } else { 0u64 }, 188.0, DARK) { i => Msg.SetWandAll { all: i == 1u64 } }
+            ui.kit.segments(mut v, "wand_reach", [a.tr("Connected"), a.tr("Whole layer")], if a.tools.wand_all { 1u64 } else { 0u64 }, 188.0, DARK) { i => Msg.SetWandAll { all: i == 1u64 } }
             v.row("tolerance", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
-                v.text("label", "Tolerance", text_style(mut v, 12.0, ui.FACE_REGULAR, t.muted))
-                slider(mut v, "track", "Tolerance", a.tools.tolerance.to_f32() / 255.0, 1.0 / 255.0, 128.0) { at, _done =>
+                v.text("label", a.tr("Tolerance"), text_style(mut v, 12.0, ui.FACE_REGULAR, t.muted))
+                slider(mut v, "track", a.tr("Tolerance"), a.tools.tolerance.to_f32() / 255.0, 1.0 / 255.0, 128.0) { at, _done =>
                     Msg.SetTolerance { value: (at * 255.0).round().to_i64() }
                 }
                 v.text_box("value", "${a.tools.tolerance}", .Fixed { pt: 28.0 }, .Hug, number_style(mut v, 12.0, t.text, .Left))
@@ -139,12 +139,15 @@ fn tool_options(mut v: ui.View<Msg>, a: App) {
     }
 }
 
-/// The width of a window whose top bar has room for all options of the transform tool.
-const ROOMY_W: f32 = 960.0
+/// The choice between a rectangle and an ellipse. Those are longer words in Finnish.
+fn App.shapes_width(a: App) -> f32 { if a.is_finnish() { 176.0 } else { 156.0 } }
+
+/// The width of a window whose top bar has room for everything that the tools have.
+const ROOMY_W: f32 = 980.0
 
 /// The numbers of the box around the selection, and how the grips change it.
 fn transform_options(mut v: ui.View<Msg>, a: App) {
-    if a.doc.selection.is_empty() && !a.tools.active() { return tool_help(mut v, "Select pixels first, for example all of them with Ctrl+A.") }
+    if a.doc.selection.is_empty() && !a.tools.active() { return tool_help(mut v, a.tr("Select pixels first, for example all of them with Ctrl+A.")) }
     v.row("box", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
         box_field(mut v, a, "X", "Left edge", .X, 44.0)
         box_field(mut v, a, "Y", "Top edge", .Y, 44.0)
@@ -153,16 +156,16 @@ fn transform_options(mut v: ui.View<Msg>, a: App) {
     }
     v.row("holds", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
         let (shape, middle) = (a.tools.keep_shape, a.tools.keep_middle)
-        icon_button(mut v, a, "shape", 28.0, .Chain, shape, true, Hint { text: "Keep the proportions" }, Msg.SetKeepShape { on: !shape })
-        icon_button(mut v, a, "middle", 28.0, .Middle, middle, true, Hint { text: "Scale around the middle", keys: "Alt" }, Msg.SetKeepMiddle { on: !middle })
+        icon_button(mut v, a, "shape", 28.0, .Chain, shape, true, Hint { text: a.tr("Keep the proportions") }, Msg.SetKeepShape { on: !shape })
+        icon_button(mut v, a, "middle", 28.0, .Middle, middle, true, Hint { text: a.tr("Scale around the middle"), keys: "Alt" }, Msg.SetKeepMiddle { on: !middle })
     }
     box_field(mut v, a, "Angle", "Angle", .Angle, 48.0)
     pivot_picker(mut v, a)
     // A narrow window has no room for these. They're in the Layer menu too.
     if v.vp().w < ROOMY_W { return }
     v.row("flips", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
-        icon_button(mut v, a, "across", 28.0, .Flip { across: true }, false, true, Hint { text: "Flip horizontally", keys: "Shift+H" }, Msg.Flip { across: true })
-        icon_button(mut v, a, "down", 28.0, .Flip { across: false }, false, true, Hint { text: "Flip vertically", keys: "Shift+V" }, Msg.Flip { across: false })
+        icon_button(mut v, a, "across", 28.0, .Flip { across: true }, false, true, Hint { text: a.tr("Flip horizontally"), keys: "Shift+H" }, Msg.Flip { across: true })
+        icon_button(mut v, a, "down", 28.0, .Flip { across: false }, false, true, Hint { text: a.tr("Flip vertically"), keys: "Shift+V" }, Msg.Flip { across: false })
     }
 }
 
@@ -171,8 +174,8 @@ fn box_field(mut v: ui.View<Msg>, a: App, sign: str, name: str, part: BoxPart, w
     let text = a.box_text(part)
     let good = number(text) is .Some(_)
     v.row(name, ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 5.0 }) { mut v =>
-        v.text("sign", sign, text_style(mut v, 12.0, ui.FACE_REGULAR, ink().muted))
-        v.field("value", name, text, ui.FieldSpec { w: .Fixed { pt: width }, h: .Fixed { pt: 26.0 }, style: field_style(mut v, "value", 12.0, good) }) { move text => Msg.TypeBox { part, text } }
+        v.text("sign", a.tr(sign), text_style(mut v, 12.0, ui.FACE_REGULAR, ink().muted))
+        v.field("value", a.tr(name), text, ui.FieldSpec { w: .Fixed { pt: width }, h: .Fixed { pt: 26.0 }, style: field_style(mut v, "value", 12.0, good) }) { move text => Msg.TypeBox { part, text } }
         field_use(mut v, Msg.BoxDone { leave: false })
         v.on_key(.Enter, ui.Mods {}, Msg.BoxDone { leave: true })
         v.on_key(.Escape, ui.Mods {}, Msg.BoxDrop)
@@ -183,12 +186,12 @@ const PIVOT_NAMES: [str; 9] = ["top left", "top", "top right", "left", "middle",
 
 /// The point of the box that it turns around.
 fn pivot_picker(mut v: ui.View<Msg>, a: App) {
-    dot_picker(mut v, "pivot", 8.0, a.tools.pivot, "Turn around the") { pivot => Msg.SetPivot { pivot } }
-    hint(mut v, a, Hint { text: "The point it turns around" })
+    dot_picker(mut v, a, "pivot", 8.0, a.tools.pivot, "The point it turns around") { pivot => Msg.SetPivot { pivot } }
+    hint(mut v, a, Hint { text: a.tr("The point it turns around") })
 }
 
 /// Nine dots, for the corners, the sides and the middle of a box. Each has `cell` points to press on.
-fn dot_picker(mut v: ui.View<Msg>, key: str, cell: f32, at: pix.Pivot, what: str, send: pix.Pivot -> Msg) {
+fn dot_picker(mut v: ui.View<Msg>, a: App, key: str, cell: f32, at: pix.Pivot, what: str, send: pix.Pivot -> Msg) {
     let frame = v.style(ui.Style { radius: 6.0, border_w: 1.0, border: .Some(edge_ink()), bg: .Some(ink().bg), pad: ui.Insets.all(2.0) })
     let whole = cell * 3.0 + 4.0
     v.col(key, ui.Box { style: frame, w: .Fixed { pt: whole }, h: .Fixed { pt: whole } }) { mut v =>
@@ -205,7 +208,7 @@ fn dot_picker(mut v: ui.View<Msg>, key: str, cell: f32, at: pix.Pivot, what: str
                         }
                         let hit = v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: 2.0, focus_for: v.scope_id().child("hit") })
                         v.button_box("hit", "", .Fill, .Fill, hit, send(spot))
-                        v.describe_label("$what ${pivot_name(spot)}")
+                        v.describe_label("${a.tr(what)}: ${a.tr(pivot_name(spot))}")
                     }
                 }
             }
@@ -216,23 +219,25 @@ fn dot_picker(mut v: ui.View<Msg>, key: str, cell: f32, at: pix.Pivot, what: str
 fn pivot_name(p: pix.Pivot) -> str { PIVOT_NAMES[(p.y * 3 + p.x).to_u64()].clone() }
 
 /// What to do with a selection once there is one, or else `first`.
-fn move_help(a: App, first: str) -> str { if a.doc.selection.is_empty() { first.clone() } else { "Drag it or press the arrow keys to move the pixels." } }
+fn move_help(a: App, first: str) -> str { a.tr(if a.doc.selection.is_empty() { first } else { "Drag it or press the arrow keys to move the pixels." }) }
 
 fn tool_help(mut v: ui.View<Msg>, text: str) { v.text("help", text, text_style(mut v, 12.0, ui.FACE_REGULAR, ink().muted)) }
 
 fn brush_options(mut v: ui.View<Msg>, a: App, tips: bool) {
     let t = ink()
     let last = (pix.MAX_BRUSH - 1).to_f32()
+    // The shapes have more beside this.
+    let track: f32 = if tips || v.vp().w >= ROOMY_W { 128.0 } else { 60.0 }
     v.row("size", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
-        v.text("label", "Size", text_style(mut v, 12.0, ui.FACE_REGULAR, t.muted))
-        slider(mut v, "track", "Brush size", (a.tools.brush.size - 1).to_f32() / last, 1.0 / last, 128.0) { at, _done =>
+        v.text("label", a.tr("Size"), text_style(mut v, 12.0, ui.FACE_REGULAR, t.muted))
+        slider(mut v, "track", a.tr("Brush size"), (a.tools.brush.size - 1).to_f32() / last, 1.0 / last, track) { at, _done =>
             Msg.SetBrush { size: (at * last).round().to_i64() + 1 }
         }
         v.text_box("value", "${a.tools.brush.size} px", .Fixed { pt: 36.0 }, .Hug, number_style(mut v, 12.0, t.text, .Left))
     }
     if !tips { return }
     v.row("tips", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
-        icon_button(mut v, a, "round", 28.0, .Round, a.tools.brush.round, true, Hint { text: "Round brush" }, Msg.SetRound { round: true })
-        icon_button(mut v, a, "square", 28.0, .Square, !a.tools.brush.round, true, Hint { text: "Square brush" }, Msg.SetRound { round: false })
+        icon_button(mut v, a, "round", 28.0, .Round, a.tools.brush.round, true, Hint { text: a.tr("Round brush") }, Msg.SetRound { round: true })
+        icon_button(mut v, a, "square", 28.0, .Square, !a.tools.brush.round, true, Hint { text: a.tr("Square brush") }, Msg.SetRound { round: false })
     }
 }

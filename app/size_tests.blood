@@ -36,7 +36,7 @@ test "the canvas gets the typed size, and the picture stays at the chosen side" 
 }
 
 test "the dialog says what each side gets or loses" {
-    let d = pix.Document.new(40, 30)
+    let a = App.new(pix.Document.new(40, 30))
     for (w, h, x, y, want) in [
         (40i64, 30i64, 0i64, 0i64, "The canvas is 40 × 30 now."),
         (48i64, 30i64, 0i64, 0i64, "Pixels: right +8"),
@@ -44,7 +44,7 @@ test "the dialog says what each side gets or loses" {
         (47i64, 21i64, 1i64, 1i64, "Pixels: left +3, right +4, top −4, bottom −5"),
         (10i64, 31i64, 2i64, 2i64, "Pixels: left −30, top +1"),
     ] {
-        assert edges_text(d, (w, h), pix.Pivot { x, y }) == want
+        assert a.edges_text((w, h), pix.Pivot { x, y }) == want
     }
 }
 
@@ -303,23 +303,26 @@ test "the dialog for a new image has its numbers also when it comes after a save
 fn dialog_part(name: str) -> ui.Id { ui.key("window").child("dialog").child("center").child("card").child(name) }
 
 test "each menu opens under its button, and its button is found again there" {
-    let a = editor(1.0)
-    let scene = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
-    let sh = ui.FakeShell {}
-    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
-    for (menu, name) in [(Menu.File, "File"), (Menu.Edit, "Edit"), (Menu.Select, "Select"), (Menu.Image, "Image"), (Menu.Layer, "Layer"), (Menu.View, "View")] {
-        let id = ui.key("window").child("frame").child("top").child("menus").child(name)
-        click(mut scene, mut a, mut sh, id)
-        assert a.menu == menu
-        let list = scene.rect_of(ui.key("window").child("menu").child("frame").child("list")) ?? ui.Rect.zero()
-        let button = scene.rect_of(id) ?? ui.Rect.zero()
-        assert (list.x - button.x).abs() < 1.0
-        assert menu_under(button.x + 1.0, button.y + 4.0) == .Some(menu) && menu_under(button.x + button.w - 1.0, button.y + 4.0) == .Some(menu)
-        scene.input_with(mut a, .Key { key: .Escape }, paint, act)
-        assert a.menu is .Closed
+    for language in [Language.English, Language.Finnish] {
+        let a = editor(1.0)
+        a.set_language(language)
+        let scene = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
+        let sh = ui.FakeShell {}
         let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+        for (menu, name) in [(Menu.File, "File"), (Menu.Edit, "Edit"), (Menu.Select, "Select"), (Menu.Image, "Image"), (Menu.Layer, "Layer"), (Menu.View, "View")] {
+            let id = ui.key("window").child("frame").child("top").child("menus").child(name)
+            click(mut scene, mut a, mut sh, id)
+            assert a.menu == menu
+            let list = scene.rect_of(ui.key("window").child("menu").child("frame").child("list")) ?? ui.Rect.zero()
+            let button = scene.rect_of(id) ?? ui.Rect.zero()
+            assert (list.x - button.x).abs() < 1.0
+            assert menu_under(button.x + 1.0, button.y + 4.0, a.is_finnish()) == .Some(menu) && menu_under(button.x + button.w - 1.0, button.y + 4.0, a.is_finnish()) == .Some(menu)
+            scene.input_with(mut a, .Key { key: .Escape }, paint, act)
+            assert a.menu is .Closed
+            let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+        }
+        scene.close()
     }
-    scene.close()
 }
 
 test "the canvas gets another size with the mouse and the keyboard" {

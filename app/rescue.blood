@@ -116,7 +116,7 @@ fn checksum(bytes: [u8]) -> str { "${std.hash.xxh64(bytes, 0u64)}" }
 
 /// Says so the first time. It's tried again later.
 fn App.copy_failed(mut a: App, why: str) {
-    if !a.rescue.failed { a.say("No copy of the unsaved work could be made. $why", true) }
+    if !a.rescue.failed { a.say("${a.tr("No copy of the unsaved work could be made.")} ${a.tr(why)}", true) }
     a.rescue.failed = true
 }
 
@@ -224,9 +224,9 @@ fn is_newer(path: str, than: i64) -> Option<bool> needs { std.sys.Fs } {
 
 // ---- Bringing work back
 
-/// What the document of the copy is called.
+/// What the document of the copy is called. Empty if it has no name.
 fn Found.title(f: Found) -> str {
-    if f.path is .Some(p) { pix.base_name(p) } else if f.import_path is .Some(p) { pix.stem(pix.base_name(p)) } else { "an untitled image" }
+    if f.path is .Some(p) { pix.base_name(p) } else if f.import_path is .Some(p) { pix.stem(pix.base_name(p)) } else { "" }
 }
 
 fn Found.age(f: Found) -> str {
@@ -245,8 +245,8 @@ pub fn App.offer_copy(mut a: App) {
 
 /// Opens a copy as unsaved work, which becomes this window's.
 fn App.bring_back(mut a: App, f: Found) needs { std.sys.Fs } {
-    let bytes = try { std.sys.Fs.read_regular_bounded("${f.at}.vkpx", pix.MAX_FILE_BYTES)? } catch { _ => return a.say("The copy can't be read. Another window may have it already.", true) }
-    let p = try { pix.Project.from_bytes(bytes)? } catch { e => return a.say("The copy didn't open. ${e.why}", true) }
+    let bytes = try { std.sys.Fs.read_regular_bounded("${f.at}.vkpx", pix.MAX_FILE_BYTES)? } catch { _ => return a.say(a.tr("The copy can't be read. Another window may have it already."), true) }
+    let p = try { pix.Project.from_bytes(bytes)? } catch { e => return a.say("${a.tr("The copy didn't open.")} ${a.tr(e.why)}", true) }
     a.show_project(move p, "")
     // Saving mustn't replace a newer file without asking, and one can have been written since the copy was found. The image
     // still has its name.
@@ -258,10 +258,10 @@ fn App.bring_back(mut a: App, f: Found) needs { std.sys.Fs } {
     a.make_copy()
     if !a.is_copied() {
         a.rescue.failed = true
-        return a.say("Your work is back, but no new copy of it could be made. It's best to save it now.", true)
+        return a.say(a.tr("Your work is back, but no new copy of it could be made. It's best to save it now."), true)
     }
     let _ = remove_left(f.at)
-    a.say(if outdated { "Your work is back. Its file is newer, so saving asks for another." } else { "Your work is back. It isn't saved yet." }, false)
+    a.say(a.tr(if outdated { "Your work is back. Its file is newer, so saving asks for another." } else { "Your work is back. It isn't saved yet." }), false)
 }
 
 /// Removes a copy that was left behind, and its place. False if it's still there.
@@ -271,20 +271,20 @@ fn remove_left(at: str) -> bool needs { std.sys.Fs } {
     true
 }
 
-fn rescue_dialog(mut v: ui.View<Msg>, f: Found) {
+fn rescue_dialog(mut v: ui.View<Msg>, a: App, f: Found) {
     let t = ink()
-    dialog_card(mut v, "Bring back unsaved work?") { mut v =>
+    dialog_card(mut v, a.tr("Bring back unsaved work?")) { mut v =>
         v.key(.Enter, ui.Mods {}, Msg.BringBack)
         v.col("why", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
-            v.text("closed", "bloodpix wasn't closed properly, but it kept a copy of", text_style(mut v, 13.0, ui.FACE_REGULAR, t.muted))
-            v.text("name", f.title(), text_style(mut v, 13.0, ui.FACE_SEMIBOLD, t.text))
-            v.text("age", "from ${f.age()}.", text_style(mut v, 13.0, ui.FACE_REGULAR, t.muted))
-            if f.outdated { v.text("newer", "The file has been saved since then, so it won't be replaced.", text_style(mut v, 13.0, ui.FACE_REGULAR, t.muted)) }
+            v.text("closed", a.tr("bloodpix wasn't closed properly, but it kept a copy of"), text_style(mut v, 13.0, ui.FACE_REGULAR, t.muted))
+            v.text("name", if f.title() == "" { a.tr("an untitled image") } else { f.title() }, text_style(mut v, 13.0, ui.FACE_SEMIBOLD, t.text))
+            v.text("age", a.tr("from ${f.age()}."), text_style(mut v, 13.0, ui.FACE_REGULAR, t.muted))
+            if f.outdated { v.text("newer", a.tr("The file has been saved since then, so it won't be replaced."), text_style(mut v, 13.0, ui.FACE_REGULAR, t.muted)) }
         }
         v.row("buttons", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { mut v =>
-            dialog_button(mut v, "later", "Not now", .Secondary, false, Msg.CloseDialog)
-            dialog_button(mut v, "drop", "Delete the copy", .Secondary, false, Msg.DropCopy)
-            dialog_button(mut v, "back", "Bring back", .Primary, false, Msg.BringBack)
+            dialog_button(mut v, "later", a.tr("Not now"), .Secondary, false, Msg.CloseDialog)
+            dialog_button(mut v, "drop", a.tr("Delete the copy"), .Secondary, false, Msg.DropCopy)
+            dialog_button(mut v, "back", a.tr("Bring back"), .Primary, false, Msg.BringBack)
         }
     }
 }

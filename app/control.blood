@@ -231,18 +231,18 @@ fn App.obey(mut a: App, line: str, win: Seen) -> str needs { native.Windows, nat
         "open" => {
             if path == "" { fail pix.Refused { why: "Usage: open <path>" } }
             if a.doc.dirty() { fail pix.Refused { why: "The document has unsaved changes. Save it before opening another file." } }
-            a.load(path)?
+            try { a.load(path)? } catch { t => fail t.refusal() }
             return done_at(path)
         }
         "save" => {
             let to = if path != "" { if path.lower().ends_with(".$PROJECT_EXT") { path } else { "${pix.without_ext(path)}.$PROJECT_EXT" } } else if a.path is .Some(p) { p.clone() } else { fail pix.Refused { why: "No project path is set. Use: save <path.vkpx>" } }
-            a.save_to(to)?
+            try { a.save_to(to)? } catch { t => fail t.refusal() }
             return done_at(to)
         }
         "export" => {
             if path == "" { fail pix.Refused { why: "Usage: export <path.png>" } }
             let to = pix.with_ext(path, "png")
-            a.export_to(to)?
+            try { a.export_to(to)? } catch { t => fail t.refusal() }
             return done_at(to)
         }
         "quit" => {

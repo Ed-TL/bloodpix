@@ -299,7 +299,7 @@ test "work goes on when no copy can be made, and that's told once" {
 
 test "the question about a copy says what it is, and its buttons work" {
     let found = Found { at: "x", path: .Some("C:/art/cat.vkpx"), made: 0, minutes: 5 }
-    assert found.title() == "cat.vkpx" && (Found { at: "x", import_path: .Some("C:\\dog.png"), made: 0 }).title() == "dog" && (Found { at: "x", made: 0 }).title() == "an untitled image"
+    assert found.title() == "cat.vkpx" && (Found { at: "x", import_path: .Some("C:\\dog.png"), made: 0 }).title() == "dog" && (Found { at: "x", made: 0 }).title() == ""
     for (minutes, want) in [(0i64, "less than a minute ago"), (1, "a minute ago"), (59, "59 minutes ago"), (60, "an hour ago"), (150, "2 hours ago"), (2880, "2 days ago")] {
         assert (Found { at: "x", made: 0, minutes }).age() == want
     }

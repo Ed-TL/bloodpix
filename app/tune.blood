@@ -2,18 +2,18 @@
 namespace bloodpix
 
 fn tune_card(mut v: ui.View<Msg>, a: App, tune: pix.Tune) {
-    try_card(mut v, "tune", tune.label(), false, Msg.ApplyTune, { mut v =>
+    try_card(mut v, "tune", a.tr(tune.label()), false, Msg.ApplyTune, { mut v =>
         let (one, two) = tune.numbers()
         let (most, more) = tune.limits()
         let tint = tune is .Tint { .. }
-        tune_number_row(mut v, "first", if tint { "Hue" } else { "Brightness" }, one, most, a.numbers.first, .First)
-        tune_number_row(mut v, "second", if tint { "Saturation" } else { "Contrast" }, two, more, a.numbers.second, .Second)
+        tune_number_row(mut v, "first", a.tr(if tint { "Hue" } else { "Brightness" }), one, most, a.numbers.first, .First)
+        tune_number_row(mut v, "second", a.tr(if tint { "Saturation" } else { "Contrast" }), two, more, a.numbers.second, .Second)
         card_note(mut v, a.tune_note())
     }) { mut v =>
-        dialog_button(mut v, "reset", "Reset", .Secondary, tune.is_idle(), Msg.ResetTune)
+        dialog_button(mut v, "reset", a.tr("Reset"), .Secondary, tune.is_idle(), Msg.ResetTune)
         v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
-        dialog_button(mut v, "cancel", "Cancel", .Secondary, false, Msg.CloseDialog)
-        dialog_button(mut v, "apply", "Apply", .Primary, false, Msg.ApplyTune)
+        dialog_button(mut v, "cancel", a.tr("Cancel"), .Secondary, false, Msg.CloseDialog)
+        dialog_button(mut v, "apply", a.tr("Apply"), .Primary, false, Msg.ApplyTune)
     }
 }
 
@@ -28,9 +28,9 @@ fn App.tune_note(a: App) -> str {
     for l in a.doc.layers { if ids.contains(l.id) && l.read_only() { left += 1u64 } }
     let n = ids.len() - left
     let what = if ids.len() == 1u64 { "the active layer" } else if n == 1u64 { "one layer" } else { "$n layers" }
-    let out = if a.doc.selection.is_empty() { "Changes $what." } else { "Changes the selected pixels of $what." }
+    let out = a.tr(if a.doc.selection.is_empty() { "Changes $what." } else { "Changes the selected pixels of $what." })
     if left == 0u64 { return out }
-    if left == 1u64 { "$out One more is hidden or locked, so it's left out." } else { "$out $left more are hidden or locked, so they're left out." }
+    "$out ${a.tr(if left == 1u64 { "One more is hidden or locked, so it's left out." } else { "$left more are hidden or locked, so they're left out." })}"
 }
 
 // ---- What it does
@@ -43,7 +43,7 @@ fn App.open_tune(mut a: App, tune: pix.Tune) {
     let ids = a.chosen_layers()
     if !a.doc.begin_tune(ids, tune) {
         if ids.len() == 1u64 { return a.refuse("changed") }
-        return a.say("Those layers are all hidden or locked, so they can't be changed.", true)
+        return a.say(a.tr("Those layers are all hidden or locked, so they can't be changed."), true)
     }
     a.set_tune(tune)
 }

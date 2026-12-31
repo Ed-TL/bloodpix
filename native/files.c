@@ -11,22 +11,22 @@
 
 enum { ASK_OPEN = 0, ASK_PROJECT = 1, ASK_PNG = 2 };
 
+// `kinds` has the name and the pattern of each kind of file, as `lpstrFilter` does.
 // `path` holds the suggested name, and gets the chosen path. Returns 1 if a file was chosen, 0 if not, -1 if the dialog failed.
-int32_t native_ask_file(int32_t what, const uint16_t *title, const uint16_t *folder, uint16_t *path, size_t path_len) {
+int32_t native_ask_file(int32_t what, const uint16_t *title, const uint16_t *kinds, const uint16_t *folder, uint16_t *path, size_t path_len) {
     if (path_len == 0 || path_len > 32768) return -1;
     OPENFILENAMEW ask = {0};
     ask.lStructSize = sizeof ask;
     ask.hwndOwner = GetActiveWindow();
     ask.lpstrTitle = (const wchar_t *)title;
+    ask.lpstrFilter = (const wchar_t *)kinds;
     ask.lpstrInitialDir = folder[0] ? (const wchar_t *)folder : NULL;
     ask.lpstrFile = (wchar_t *)path;
     ask.nMaxFile = (DWORD)path_len;
     ask.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_HIDEREADONLY | OFN_PATHMUSTEXIST;
     if (what == ASK_OPEN) {
-        ask.lpstrFilter = L"Projects and images\0*.vkpx;*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp\0All files\0*.*\0";
         ask.Flags |= OFN_FILEMUSTEXIST;
     } else {
-        ask.lpstrFilter = what == ASK_PROJECT ? L"Project\0*.vkpx\0" : L"PNG image\0*.png\0";
         ask.lpstrDefExt = what == ASK_PROJECT ? L"vkpx" : L"png";
         ask.Flags |= OFN_OVERWRITEPROMPT;
     }
@@ -48,8 +48,8 @@ int32_t native_full_path(const uint16_t *path, uint16_t *full, size_t full_len) 
     (void)path, (void)full, (void)full_len;
     return 0;
 }
-int32_t native_ask_file(int32_t what, const uint16_t *title, const uint16_t *folder, uint16_t *path, size_t path_len) {
-    (void)what, (void)title, (void)folder, (void)path, (void)path_len;
+int32_t native_ask_file(int32_t what, const uint16_t *title, const uint16_t *kinds, const uint16_t *folder, uint16_t *path, size_t path_len) {
+    (void)what, (void)title, (void)kinds, (void)folder, (void)path, (void)path_len;
     return -1;
 }
 #endif

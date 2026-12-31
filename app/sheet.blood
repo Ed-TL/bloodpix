@@ -40,31 +40,31 @@ fn sheet_card(mut v: ui.View<Msg>, a: App) {
     let how = a.sheeting
     let cells = how.source == .Cells
     let layers = a.doc.layers.len() > 1u64
-    try_card(mut v, "sheet", "Export sprite sheet", true, Msg.ExportSheet { replace: false }, { mut v =>
+    try_card(mut v, "sheet", a.tr("Export sprite sheet"), true, Msg.ExportSheet { replace: false }, { mut v =>
         view_keys(mut v)
         v.stack("options", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.scroll("list", ui.Box { style: v.style(ui.Style { scroll_fade_top: 16u8 }), w: .Fill, h: .Fill, gap: 14.0, pad: ui.Insets { left: RING_ROOM, top: RING_ROOM, right: RING_ROOM, bottom: FADE_PT } }) { mut v =>
-                choice_row(mut v, "source", "A frame is", [
+                choice_row(mut v, a, "source", "A frame is", [
                     Choice { label: "a grid cell", on: cells, msg: .SetSheeting { how: pix.Sheeting { source: .Cells, ..how } } }
                     Choice { label: "a layer", on: !cells, msg: .SetSheeting { how: pix.Sheeting { source: .Layers, ..how } } }
                 ])
                 if cells { tile_counts(mut v, a) }
                 if layers {
-                    choice_row(mut v, "layers", "Layers", [
+                    choice_row(mut v, a, "layers", "Layers", [
                         Choice { label: "Visible", on: how.layers == .Visible, msg: .SetSheeting { how: pix.Sheeting { layers: .Visible, ..how } } }
                         Choice { label: "All", on: how.layers == .All, msg: .SetSheeting { how: pix.Sheeting { layers: .All, ..how } } }
                         Choice { label: "Selected", on: how.layers == .Chosen, msg: .SetSheeting { how: pix.Sheeting { layers: .Chosen, ..how } } }
                     ])
                 }
-                if layers && cells { option_box(mut v, "separate", "A sheet for each layer", how.separate, pix.Sheeting { separate: !how.separate, ..how }) }
-                choice_row(mut v, "arrangement", "Layout", [
+                if layers && cells { option_box(mut v, a, "separate", "A sheet for each layer", how.separate, pix.Sheeting { separate: !how.separate, ..how }) }
+                choice_row(mut v, a, "arrangement", "Layout", [
                     Choice { label: "Packed", on: how.arrangement == .Packed, msg: .SetSheeting { how: pix.Sheeting { arrangement: .Packed, ..how } } }
                     Choice { label: "Grid", on: how.arrangement == .Grid, msg: .SetSheeting { how: pix.Sheeting { arrangement: .Grid, ..how } } }
                     Choice { label: "Row", on: how.arrangement == .Row, msg: .SetSheeting { how: pix.Sheeting { arrangement: .Row, ..how } } }
                     Choice { label: "Column", on: how.arrangement == .Column, msg: .SetSheeting { how: pix.Sheeting { arrangement: .Column, ..how } } }
                 ])
                 if how.arrangement == .Grid { count_pair(mut v, a, "grid", ("Columns", .Columns), ("Rows", .Rows)) }
-                choice_row(mut v, "trim", "Cut clear edges", [
+                choice_row(mut v, a, "trim", "Cut clear edges", [
                     Choice { label: "No", on: how.trim == .None, msg: .SetSheeting { how: pix.Sheeting { trim: .None, ..how } } }
                     Choice { label: "Each", on: how.trim == .Each, msg: .SetSheeting { how: pix.Sheeting { trim: .Each, ..how } } }
                     Choice { label: "All alike", on: how.trim == .Together, msg: .SetSheeting { how: pix.Sheeting { trim: .Together, ..how } } }
@@ -72,12 +72,12 @@ fn sheet_card(mut v: ui.View<Msg>, a: App) {
                 count_pair(mut v, a, "room", ("Between frames", .Padding), ("Around the sheet", .Margin))
                 count_pair(mut v, a, "edges", ("Around frames", .Inner), ("Repeat edges", .Extrusion))
                 v.col("boxes", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-                    option_box(mut v, "merge", "Merge equal frames", how.merge, pix.Sheeting { merge: !how.merge, ..how })
-                    option_box(mut v, "empty", "Leave out empty frames", how.skip_empty, pix.Sheeting { skip_empty: !how.skip_empty, ..how })
-                    if how.arrangement == .Packed { option_box(mut v, "tight", "Fill the tightest rows", how.best_fit, pix.Sheeting { best_fit: !how.best_fit, ..how }) }
-                    option_box(mut v, "power", "Sides are powers of two", how.power_of_two, pix.Sheeting { power_of_two: !how.power_of_two, ..how })
-                    option_box(mut v, "square", "Square sheet", how.square, pix.Sheeting { square: !how.square, ..how })
-                    ui.kit.checkbox(mut v, "json", "Write a JSON file too", if a.sheet_json { .Checked } else { .Unchecked }, Msg.SetSheetJson { on: !a.sheet_json }, DARK)
+                    option_box(mut v, a, "merge", "Merge equal frames", how.merge, pix.Sheeting { merge: !how.merge, ..how })
+                    option_box(mut v, a, "empty", "Leave out empty frames", how.skip_empty, pix.Sheeting { skip_empty: !how.skip_empty, ..how })
+                    if how.arrangement == .Packed { option_box(mut v, a, "tight", "Fill the tightest rows", how.best_fit, pix.Sheeting { best_fit: !how.best_fit, ..how }) }
+                    option_box(mut v, a, "power", "Sides are powers of two", how.power_of_two, pix.Sheeting { power_of_two: !how.power_of_two, ..how })
+                    option_box(mut v, a, "square", "Square sheet", how.square, pix.Sheeting { square: !how.square, ..how })
+                    ui.kit.checkbox(mut v, "json", a.tr("Write a JSON file too"), if a.sheet_json { .Checked } else { .Unchecked }, Msg.SetSheetJson { on: !a.sheet_json }, DARK)
                 }
                 count_pair(mut v, a, "most", ("Width at most", .MostW), ("Height at most", .MostH))
             }
@@ -91,13 +91,13 @@ fn sheet_card(mut v: ui.View<Msg>, a: App) {
         sheet_facts(mut v, a)
     }) { mut v =>
         v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
-        dialog_button(mut v, "cancel", "Cancel", .Secondary, false, Msg.CloseDialog)
-        dialog_button(mut v, "apply", "Export…", .Primary, a.sheet.docs.is_empty(), Msg.ExportSheet { replace: false })
+        dialog_button(mut v, "cancel", a.tr("Cancel"), .Secondary, false, Msg.CloseDialog)
+        dialog_button(mut v, "apply", a.tr("Export…"), .Primary, a.sheet.docs.is_empty(), Msg.ExportSheet { replace: false })
     }
 }
 
-fn option_box(mut v: ui.View<Msg>, key: str, label: str, on: bool, how: pix.Sheeting) {
-    ui.kit.checkbox(mut v, key, label, if on { .Checked } else { .Unchecked }, Msg.SetSheeting { how }, DARK)
+fn option_box(mut v: ui.View<Msg>, a: App, key: str, label: str, on: bool, how: pix.Sheeting) {
+    ui.kit.checkbox(mut v, key, a.tr(label), if on { .Checked } else { .Unchecked }, Msg.SetSheeting { how }, DARK)
 }
 
 /// What the sheet has come to: its size, which one it is, and what there is to say about it or about the clicked frame.
@@ -106,25 +106,25 @@ fn sheet_facts(mut v: ui.View<Msg>, a: App) {
         let n = a.sheet.made.sheets.len()
         if n > 1u64 {
             v.row("which", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 4.0 }) { mut v =>
-                v.text_box("name", "${a.sheet.shown + 1u64} of $n: ${a.sheet.made.sheets[a.sheet.shown].name}", .Fill, .Hug, text_style(mut v, 12.5, ui.FACE_REGULAR, ink().text))
-                icon_button(mut v, a, "back", 24.0, .Next { back: true }, false, a.sheet.shown > 0u64, Hint { text: "The sheet before" }, Msg.TurnSheet { by: -1 })
-                icon_button(mut v, a, "next", 24.0, .Next { back: false }, false, a.sheet.shown + 1u64 < n, Hint { text: "The next sheet" }, Msg.TurnSheet { by: 1 })
+                v.text_box("name", "${a.tr("${a.sheet.shown + 1u64} of $n")}: ${a.sheet.made.sheets[a.sheet.shown].name}", .Fill, .Hug, text_style(mut v, 12.5, ui.FACE_REGULAR, ink().text))
+                icon_button(mut v, a, "back", 24.0, .Next { back: true }, false, a.sheet.shown > 0u64, Hint { text: a.tr("The sheet before") }, Msg.TurnSheet { by: -1 })
+                icon_button(mut v, a, "next", 24.0, .Next { back: false }, false, a.sheet.shown + 1u64 < n, Hint { text: a.tr("The next sheet") }, Msg.TurnSheet { by: 1 })
             }
         }
         if n > 0u64 { v.text("size", a.sheet_size_text(), text_style(mut v, 12.5, ui.FACE_REGULAR, ink().text)) }
-        size_note(mut v, if a.sheet.why == "" { .None } else { .Some(a.sheet.why.clone()) }, a.sheet_note())
+        size_note(mut v, if a.sheet.why == "" { .None } else { .Some(a.tr(a.sheet.why)) }, a.sheet_note())
     }
 }
 
 fn tiles_card(mut v: ui.View<Msg>, a: App) {
-    try_card(mut v, "tiles", "Tile grid", false, Msg.TilesDone { show: true }, { mut v =>
+    try_card(mut v, "tiles", a.tr("Tile grid"), false, Msg.TilesDone { show: true }, { mut v =>
         view_keys(mut v)
         tile_counts(mut v, a)
         card_note(mut v, a.tiles_note())
     }) { mut v =>
         v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
-        dialog_button(mut v, "hide", "Hide", .Secondary, false, Msg.TilesDone { show: false })
-        dialog_button(mut v, "apply", "Done", .Primary, false, Msg.TilesDone { show: true })
+        dialog_button(mut v, "hide", a.tr("Hide"), .Secondary, false, Msg.TilesDone { show: false })
+        dialog_button(mut v, "apply", a.tr("Done"), .Primary, false, Msg.TilesDone { show: true })
     }
 }
 
@@ -143,15 +143,16 @@ fn count_pair(mut v: ui.View<Msg>, a: App, key: str, one: (str, CountPart), two:
 }
 
 fn count_box(mut v: ui.View<Msg>, a: App, key: str, label: str, part: CountPart) {
+    let name = a.tr(label)
     v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
-        v.text("label", label, text_style(mut v, 12.0, ui.FACE_REGULAR, ink().muted))
+        v.text("label", name, text_style(mut v, 12.0, ui.FACE_REGULAR, ink().muted))
         let spec = ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: field_style(mut v, "value", 12.5, true) }
         if a.count_at == .Some(part) {
-            v.text_field("value", label, a.count_field, spec) { move change => Msg.EditCount { part, change } }
+            v.text_field("value", name, a.count_field, spec) { move change => Msg.EditCount { part, change } }
         } else {
             let f = ui.TextField {}
             f.set("${a.count(part)}")
-            v.text_field("value", label, f, spec) { move change => Msg.EditCount { part, change } }
+            v.text_field("value", name, f, spec) { move change => Msg.EditCount { part, change } }
         }
         step_keys(mut v, .Up, .Down, { by => Msg.StepCount { part, by } })
         if part == .TileW && a.dialog is .Tiles { v.on_key(.Tab, ui.Mods { shift: true }, Msg.GoRound { back: true }) }
@@ -159,15 +160,17 @@ fn count_box(mut v: ui.View<Msg>, a: App, key: str, label: str, part: CountPart)
     }
 }
 
-fn replace_dialog(mut v: ui.View<Msg>, files: [str]) {
+fn replace_dialog(mut v: ui.View<Msg>, a: App, files: [str]) {
     let t = ink()
     let names = pix.base_name(files[0])
-    for i in 1u64..std.num.min(files.len, 6u64) { names = "$names\n${pix.base_name(files[i])}" }
-    if files.len > 6u64 { names = "$names\nand ${files.len - 6u64} more" }
-    dialog_card(mut v, if files.len == 1u64 { "Replace this file?" } else { "Replace these ${files.len} files?" }) { mut v =>
-        v.text("why", "The sheet would be written over what's there now.", text_style(mut v, 13.0, ui.FACE_REGULAR, t.muted))
+    // One more would take the same line as saying so.
+    let most = if files.len > 7u64 { 6u64 } else { files.len }
+    for i in 1u64..most { names = "$names\n${pix.base_name(files[i])}" }
+    if files.len > most { names = "$names\n${a.tr("and ${files.len - most} more")}" }
+    dialog_card(mut v, a.tr(if files.len == 1u64 { "Replace this file?" } else { "Replace these ${files.len} files?" })) { mut v =>
+        v.text("why", a.tr("The sheet would be written over what's there now."), text_style(mut v, 13.0, ui.FACE_REGULAR, t.muted))
         v.text("names", names, text_style(mut v, 13.0, ui.FACE_REGULAR, t.text))
-        dialog_end(mut v, "replace", "Replace", true, Msg.ExportSheet { replace: true })
+        dialog_end(mut v, a, "replace", a.tr("Replace"), true, Msg.ExportSheet { replace: true })
     }
 }
 
@@ -179,37 +182,38 @@ fn App.sheet_size_text(a: App) -> str {
     for f in s.frames { if f.same_as is .None { places += 1u64 } }
     let n = s.frames.len()
     let frames = if n == 1u64 { "1 frame" } else { "$n frames" }
-    "${s.image.w} × ${s.image.h}, $frames${if places == n { "" } else if places == 1u64 { " in 1 place" } else { " in $places places" }}"
+    a.tr("${s.image.w} × ${s.image.h}, $frames${if places == n { "" } else if places == 1u64 { " in 1 place" } else { " in $places places" }}")
 }
 
 /// About the clicked frame, or else about all of them.
 fn App.sheet_note(a: App) -> str {
     if a.sheet.picked is .Some(i) { return a.frame_note(i) }
     let out = ""
-    for n in a.sheet.made.notes { out = "$out$n " }
-    if a.sheet.docs.is_empty() { out } else { "${out}Click a frame to see its numbers." }
+    for n in a.sheet.made.notes { out = "$out${a.tr(n)} " }
+    if a.sheet.docs.is_empty() { out } else { "$out${a.tr("Click a frame to see its numbers.")}" }
 }
 
 fn App.frame_note(a: App, i: u64) -> str {
     let s = a.sheet.made.sheets[a.sheet.shown]
     let f = s.frames[i]
-    let from = if a.sheeting.source == .Layers { "layer ${s.names[i]}" } else { "column ${f.column}, row ${f.row}" }
-    let out = "Frame $i: $from. It's at ${f.place.x0}, ${f.place.y0} and ${f.place.w()} × ${f.place.h()}."
-    if f.part.w() != f.w || f.part.h() != f.h { out = "$out Cut from ${f.w} × ${f.h}, starting at ${f.part.x0}, ${f.part.y0}." }
+    let out = if a.sheeting.source == .Layers { a.fill("Frame {}: layer {}.", ["$i", s.names[i].clone()]) } else { a.tr("Frame $i: column ${f.column}, row ${f.row}.") }
+    out = "$out ${a.tr("It's at ${f.place.x0}, ${f.place.y0} and ${f.place.w()} × ${f.place.h()}.")}"
+    if f.part.w() != f.w || f.part.h() != f.h { out = "$out ${a.tr("Cut from ${f.w} × ${f.h}, starting at ${f.part.x0}, ${f.part.y0}.")}" }
     let twins: Vec<u64> = []
     for k in 0u64..s.frames.len() { if s.frames[k].same_as == .Some(i) { twins.push(k) } }
     if twins.is_empty() { return out }
-    if twins.len() == 1u64 { return "$out Frame ${twins[0]} looks the same." }
+    if twins.len() == 1u64 { return "$out ${a.tr("Frame ${twins[0]} looks the same.")}" }
     let names = "${twins[0]}"
-    for k in 1u64..std.num.min(twins.len(), 8u64) { names = "$names, ${twins[k]}" }
-    "$out Frames $names${if twins.len() > 8u64 { " and ${twins.len() - 8u64} more" } else { "" }} look the same."
+    let most = if twins.len() > 9u64 { 8u64 } else { twins.len() }
+    for k in 1u64..most { names = "$names, ${twins[k]}" }
+    "$out ${if twins.len() > most { a.fill("Frames {} and {} more look the same.", [names, "${twins.len() - most}"]) } else { a.fill("Frames {} look the same.", [names]) }}"
 }
 
 fn App.tiles_note(a: App) -> str {
     let columns = (a.doc.w - a.tiles.x) / a.tiles.w
     let rows = (a.doc.h - a.tiles.y) / a.tiles.h
-    if columns < 1 || rows < 1 { return "No whole tile fits in the image." }
-    "$columns × $rows whole tiles. A sprite sheet cuts its frames with the same grid."
+    if columns < 1 || rows < 1 { return a.tr("No whole tile fits in the image.") }
+    a.tr("$columns × $rows ${if columns * rows == 1 { "whole tile" } else { "whole tiles" }}. A sprite sheet cuts its frames with the same grid.")
 }
 
 // ---- Numbers
@@ -398,7 +402,7 @@ fn App.sheet_targets(a: App, path: str) -> Vec<(str, Option<str>)> {
 fn App.ask_sheet(mut a: App) -> Option<str> needs { native.Dialogs, std.sys.Fs } {
     let near: Option<str> = if a.sheet_path is .Some(p) { .Some(p.clone()) } else { a.png_path() }
     let name = if a.sheet_path is .Some(p) { pix.base_name(p) } else if near is .Some(p) { "${pix.stem(pix.base_name(p))}_sheet.png" } else { "sheet.png" }
-    a.ask_path(.SavePng, "Export the sprite sheet", if near is .Some(p) { pix.folder(p) } else { "" }, name, "png")
+    a.ask_path(.SavePng, a.tr("Export the sprite sheet"), if near is .Some(p) { pix.folder(p) } else { "" }, name, "png")
 }
 
 /// A file that was written: its path in small letters, and its size and a checksum of what's in it.
@@ -457,7 +461,7 @@ fn App.write_sheets(mut a: App, path: str) needs { std.sys.Fs } {
     let files: Vec<(str, Vec<u8>)> = []
     for i in 0u64..targets.len() {
         let s = a.sheet.made.sheets[i]
-        let bytes = try { s.image.to_png()? } catch { e => return a.say("The sprite sheet wasn't exported. ${e.why}", true) }
+        let bytes = try { s.image.to_png()? } catch { e => return a.say("${a.tr("The sprite sheet wasn't exported.")} ${a.tr(e.why)}", true) }
         files.push((targets[i].0.clone(), move bytes))
         if targets[i].1 is .Some(json) {
             let text: Vec<u8> = []
@@ -466,14 +470,14 @@ fn App.write_sheets(mut a: App, path: str) needs { std.sys.Fs } {
         }
     }
     for (file, bytes) in files {
-        let _ = try { std.sys.Fs.write_atomic(file, bytes)? } catch { _ => return a.say("${pix.base_name(file)} can't be written.", true) }
+        let _ = try { std.sys.Fs.write_atomic(file, bytes)? } catch { _ => return a.say(a.fill("{} can't be written.", [pix.base_name(file)]), true) }
         let name = file.lower()
         a.sheet_files.retain { w => w.path != name }
         a.sheet_files.push(Written { path: name, size: bytes.len(), sum: std.hash.xxh64(bytes, 0u64) })
     }
     a.sheet_path = .Some(path.clone())
     let first = pix.base_name(targets[0].0)
-    a.say(if targets.len() > 1u64 { "Exported ${targets.len()} sprite sheets" } else if targets[0].1 is .Some(j) { "Exported $first and ${pix.base_name(j)}" } else { "Exported $first" }, false)
+    a.say(if targets.len() > 1u64 { a.tr("Exported ${targets.len()} sprite sheets") } else if targets[0].1 is .Some(j) { a.fill("Exported {} and {}", [first, pix.base_name(j)]) } else { a.fill("Exported {}", [first]) }, false)
     a.dialog = .Closed
     a.leave_sheet()
 }
