@@ -59,6 +59,21 @@ fn App.run(mut a: App, job: Job) needs { native.Dialogs, native.Clipboard, std.s
         .Export { ask } => a.export(ask)
         .Paste { outside } => a.paste(outside)
         .SizeNew => { if a.dialog is .New { w: _, h: _ } && copied_size() is .Some((w, h)) { a.dialog = .New { w: "$w", h: "$h" } } }
+        .BringBack => {
+            if a.dialog is .Rescue { found } {
+                let f = found.clone()
+                a.dialog = .Closed
+                a.bring_back(f)
+            }
+        }
+        .DropCopy => {
+            if a.dialog is .Rescue { found } {
+                let gone = remove_left(found.at)
+                a.dialog = .Closed
+                if !gone { a.say("The copy can't be deleted now.", true) }
+                a.offer_copy()
+            }
+        }
         .Quit => a.quit = true
     }
 }

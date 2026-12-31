@@ -15,6 +15,7 @@ fn shell(a: App, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     if a.focused && a.has_outline() { sh.at("march", (a.now_ns / MARCH_NS + 1u64) * MARCH_NS, Msg.March) }
     if a.dialog.has_numbers() && !a.numbers_ready { sh.at("size", a.now_ns, Msg.NumbersOpen) }
     if a.tip is .Some(t) && !t.open { sh.at("tip", t.since_ns + TIP_DELAY_NS, Msg.TipDue) }
+    if a.copy_due() is .Some(t) { sh.at("copy", t, Msg.CopyDue) }
     // Before the first tick a message has no time yet.
     if a.now_ns != 0u64 && a.notice is .Some(n) { sh.at("notice", n.until_ns, Msg.NoticeOver) }
 }
@@ -67,21 +68,34 @@ fn send_picture(mut r: ui.app.Runner<ui.app.Main, Msg>, slot: ui.ExternalSlot, p
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let a = App.new(pix.Document.new(320, 240))
-    provide { ui.WindowHost, native.Dialogs, native.ClipboardCalls, native.Clipboard.System } {
+    provide { ui.WindowHost, native.Dialogs, native.Paths, native.ClipboardCalls, native.Clipboard.System } {
         if std.sys.Env.arg(0u64) is .Some(path) {
-            a.open(path)
+            a.open(native.full_path(path))
         } else if copied_size() is .Some((w, h)) {
             a.show(pix.Document.new(w, h), .None)
             a.say("The canvas has the size of the copied image.", false)
         }
+        if std.sys.Env.var("LOCALAPPDATA") is .Some(local) {
+            let dir = "$local/bloodpix/unsaved"
+            let now = std.sys.Clock.wall().ns
+            a.left_copies = find_copies(dir, now)
+            a.claim(dir, "$now")
+            a.offer_copy()
+        } else { a.rescue.refused = true }
+        let closed = false
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
-        defer r.close()
         while r.next(mut a, shell, draw, update) {
             a.tick(r.now_ns())
             if a.do_pending() { r.invalidate(WIN) }
-            if std.mem.replace(mut a.quit, false) { r.request_quit() }
+            if a.keep_copy() { r.invalidate(WIN) }
+            if std.mem.replace(mut a.quit, false) {
+                closed = true
+                r.request_quit()
+            }
             show_canvas(mut a, mut r)
         }
+        r.close()
+        a.give_back(closed)
     }
     0u8
 }

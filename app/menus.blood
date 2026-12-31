@@ -233,6 +233,7 @@ fn dialog_layer(mut v: ui.View<Msg>, a: App) {
         .Tune { tune, .. } => tune_card(mut v, a, tune)
         .Reduce { how, .. } => reduce_card(mut v, a, how)
         .Unsaved { next } => unsaved_dialog(mut v, a, next)
+        .Rescue { found } => rescue_dialog(mut v, found)
     }
 }
 

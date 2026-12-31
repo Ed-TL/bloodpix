@@ -36,7 +36,18 @@ int32_t native_ask_file(int32_t what, const uint16_t *title, const uint16_t *fol
     if (SUCCEEDED(com)) CoUninitialize();
     return chosen ? 1 : error ? -1 : 0;
 }
+
+// Returns the length of the path in `full`, or 0 if there's none.
+int32_t native_full_path(const uint16_t *path, uint16_t *full, size_t full_len) {
+    if (full_len == 0 || full_len > 32768) return 0;
+    DWORD n = GetFullPathNameW((const wchar_t *)path, (DWORD)full_len, (wchar_t *)full, NULL);
+    return n < full_len ? (int32_t)n : 0;
+}
 #else
+int32_t native_full_path(const uint16_t *path, uint16_t *full, size_t full_len) {
+    (void)path, (void)full, (void)full_len;
+    return 0;
+}
 int32_t native_ask_file(int32_t what, const uint16_t *title, const uint16_t *folder, uint16_t *path, size_t path_len) {
     (void)what, (void)title, (void)folder, (void)path, (void)path_len;
     return -1;

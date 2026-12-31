@@ -24,11 +24,13 @@ pub enum Dialog {
     /// A new palette, which the canvas shows on the active layer all the while. `colors` is how many it may have, as it's typed.
     Reduce { how: pix.Reduce, colors: str }
     Unsaved { next: Next }
+    /// A copy of unsaved work that was left behind.
+    Rescue { found: Found }
 }
 
 /// Work for the main loop, which has the window and the disk.
 @derive(Copy, Eq, Show)
-pub enum Job { Open, Save { ask: bool }, Export { ask: bool }, Paste { outside: bool }, SizeNew, Quit }
+pub enum Job { Open, Save { ask: bool }, Export { ask: bool }, Paste { outside: bool }, SizeNew, BringBack, DropCopy, Quit }
 
 /// A short message over the canvas.
 @derive(Eq, Show)
@@ -131,6 +133,9 @@ pub struct App {
     import_path: Option<str> = .None
     /// What to do once the save under way is done.
     after_save: Option<Next> = .None
+    /// The copy of the unsaved work, and those that were left behind and haven't been asked about.
+    rescue: Rescue = Rescue {}
+    left_copies: Vec<Found> = []
 }
 
 pub enum Msg {
@@ -273,6 +278,9 @@ pub enum Msg {
     GoRound { back: bool }
     SaveFirst
     DropChanges
+    /// Opens the copy that the dialog is about, or deletes it.
+    BringBack
+    DropCopy
     CloseDialog
 
     OpenMenu { menu: Menu }
@@ -283,6 +291,8 @@ pub enum Msg {
     NoticeOver
     /// Some time has passed since the canvas changed size.
     Sized
+    /// It's time to copy the unsaved work.
+    CopyDue
 }
 
 pub const TIP_DELAY_NS: u64 = 450_000_000u64
@@ -316,6 +326,9 @@ pub fn App.show(mut a: App, move doc: pix.Document, path: Option<str>) {
     a.export_path = .None
     a.import_path = .None
     a.edit_ms = 0u64
+    // Another document can have the same revision.
+    a.rescue.revision = .None
+    a.rescue.since_ns = .None
     a.tools.forget_stroke()
     a.typed = .None
     a.rename = .None
@@ -536,7 +549,7 @@ fn whole_number(text: str) -> Option<i64> {
 }
 
 pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
-    let wakes = !(msg is .TipDue | .NoticeOver | .Sized | .March)
+    let wakes = !(msg is .TipDue | .NoticeOver | .Sized | .March | .CopyDue)
     if wakes { a.input_ns = a.now_ns }
     match move msg {
         .Down { button, x, y, mods } => a.press(button, x.to_f64() * a.scale, y.to_f64() * a.scale, mods)
@@ -857,6 +870,8 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 a.go(next)
             }
         }
+        .BringBack => a.job = .Some(.BringBack)
+        .DropCopy => a.job = .Some(.DropCopy)
         .CloseDialog => {
             a.dialog = .Closed
             cmds.focus(canvas_id())
@@ -881,6 +896,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .TipDue => { if a.tip is .Some(t) { a.tip = .Some(Tip { open: true, ..t.clone() }) } }
         .NoticeOver => a.notice = .None
         .Sized => a.sized_ns = 0u64
+        .CopyDue => ()
     }
     // However the card went, what it was trying goes with it.
     if a.doc.is_trying() && !a.is_trying() {

@@ -1,8 +1,12 @@
-/// The file dialogs of Windows.
+/// The file dialogs of Windows, and its paths.
 namespace native
 
 pub extern service Dialogs {
     fn ask_file(what: i32, @ptr title: [u16], @ptr folder: [u16], mut path: [u16]) -> i32 = "native_ask_file"
+}
+
+pub extern service Paths {
+    fn full_path(@ptr path: [u16], mut full: [u16]) -> i32 = "native_full_path"
 }
 
 /// Which files a dialog is for.
@@ -28,4 +32,12 @@ pub fn ask_file(what: Ask, title: str, folder: str, name: str) -> Option<str> ne
     let n: u64 = 0u64
     while n < PATH_MAX && path[n] != 0u16 { n += 1u64 }
     .Some(try { std.sys.utf16_slice_to_utf8(path[0u64..n])? } catch { _ => fail NoDialog {} })
+}
+
+/// `path` from its drive on, so that it means the same file wherever the program is started. Itself if Windows can't tell.
+pub fn full_path(path: str) -> str needs { Paths } {
+    let full = Vec.filled<u16>(PATH_MAX, 0u16)
+    let n = Paths.full_path(std.sys.utf8_to_utf16_nul(path), mut full)
+    if n <= 0 { return path.clone() }
+    try { std.sys.utf16_slice_to_utf8(full[0u64..n.to_u64()])? } catch { _ => path.clone() }
 }

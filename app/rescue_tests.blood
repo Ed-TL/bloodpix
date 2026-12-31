@@ -1,0 +1,319 @@
+/// Copies of unsaved work: when they're made, when they go, and how they come back.
+namespace bloodpix
+
+const SEC: u64 = 1_000_000_000u64
+/// A time of day for finding copies: long after the files of a test were made.
+const LATER: i64 = 4_000_000_000_000_000_000
+
+fn on_disk(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.exists(path)? } catch { _ => false } }
+
+/// Lets the clock go on to `at`, and does what the main loop does then.
+fn turn(mut a: App, at: u64) needs { std.sys.Fs, native.Dialogs, native.Clipboard } {
+    a.tick(at)
+    let _ = a.do_pending()
+    let _ = a.keep_copy()
+}
+
+/// Paints a pixel at a time of day.
+fn dab(mut a: App, x: i64, at: u64) needs { std.sys.Fs, native.Dialogs, native.Clipboard } {
+    a.tick(at)
+    drag(mut a, .Left, (x, 4), (x, 4), NONE)
+    turn(mut a, at)
+}
+
+fn copied_pixel(a: App, x: i64) -> pix.Color needs { std.sys.Fs } fails { std.sys.IoError, pix.BadFile } {
+    pix.Project.from_bytes(std.sys.Fs.read("${a.rescue.at}.vkpx")?)?.doc.pixel(x, 4)
+}
+
+test "unsaved work is copied in a pause, and the copy goes once everything is saved" {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, native.Dialogs, FakeClipboard } {
+        let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
+        defer dir.close_quiet()
+        let a = editor(1.0)
+        a.claim(dir.join("kept")?, "one")
+        let file = "${a.rescue.at}.vkpx"
+        turn(mut a, 100u64 * SEC)
+        turn(mut a, 200u64 * SEC)
+        assert !on_disk(file) && a.copy_due() is .None
+        dab(mut a, 3, 300u64 * SEC)
+        assert a.copy_due() == .Some(302u64 * SEC) && !on_disk(file)
+        turn(mut a, 301u64 * SEC)
+        assert !on_disk(file)
+        turn(mut a, 302u64 * SEC)
+        assert on_disk(file) && a.copy_due() is .None && copied_pixel(a, 3)? == a.tools.fg && a.doc.dirty()
+        // The next one waits for its turn.
+        dab(mut a, 5, 303u64 * SEC)
+        turn(mut a, 306u64 * SEC)
+        assert copied_pixel(a, 5)? == pix.CLEAR
+        turn(mut a, 313u64 * SEC)
+        assert copied_pixel(a, 5)? == a.tools.fg
+        // Back to what's saved, there's nothing to keep.
+        send(mut a, .Undo)
+        send(mut a, .Undo)
+        turn(mut a, 314u64 * SEC)
+        assert !on_disk(file) && !on_disk("${a.rescue.at}.txt")
+        send(mut a, .Redo)
+        turn(mut a, 400u64 * SEC)
+        turn(mut a, 402u64 * SEC)
+        assert on_disk(file)
+        a.path = .Some(dir.join("cat.vkpx")?)
+        send(mut a, .Save)
+        turn(mut a, 403u64 * SEC)
+        assert !on_disk(file) && !a.doc.dirty()
+        a.give_back(true)
+        assert std.sys.Fs.list(dir.join("kept")?)?.is_empty()
+    }
+}
+
+test "without a pause the copy waits for half a minute, and always for the end of what's going on" {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, native.Dialogs, FakeClipboard } {
+        let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
+        defer dir.close_quiet()
+        let a = editor(1.0)
+        a.claim(dir.join("kept")?, "one")
+        let file = "${a.rescue.at}.vkpx"
+        for i in 0u64..30u64 {
+            dab(mut a, i.to_i64(), (100u64 + i) * SEC)
+            assert !on_disk(file)
+        }
+        // In the middle of a stroke, however long that takes.
+        let (x, y) = middle_of(a, 31, 4)
+        send(mut a, .Down { button: .Left, x, y, mods: NONE })
+        turn(mut a, 131u64 * SEC)
+        turn(mut a, 500u64 * SEC)
+        assert !on_disk(file) && a.copy_due() is .None
+        send(mut a, .Up { button: .Left, x, y, mods: NONE })
+        turn(mut a, 501u64 * SEC)
+        assert on_disk(file) && copied_pixel(a, 31)? == a.tools.fg
+        // What's only tried out is never in it.
+        send(mut a, .AddLayer)
+        send(mut a, .SelectLayer { index: 0u64 })
+        send(mut a, .OpenReduce)
+        assert a.is_trying()
+        turn(mut a, 900u64 * SEC)
+        assert a.copy_due() is .None && pix.Project.from_bytes(std.sys.Fs.read(file)?)?.doc.layers.len() == 1u64
+        send(mut a, .CloseDialog)
+        turn(mut a, 902u64 * SEC)
+        assert pix.Project.from_bytes(std.sys.Fs.read(file)?)?.doc.layers.len() == 2u64
+        a.give_back(true)
+        assert !on_disk(file)
+    }
+}
+
+test "large projects are copied less often" {
+    let a = editor(1.0)
+    a.rescue = Rescue { at: "x", since_ns: .Some(100u64 * SEC), made_ns: 100u64 * SEC, bytes: 50_000_000u64 }
+    a.input_ns = 100u64 * SEC
+    assert a.copy_due() == .Some(160u64 * SEC)
+    a.rescue.bytes = 1000u64
+    assert a.copy_due() is .Some(t) && t < 111u64 * SEC
+}
+
+test "only copies that no open window has are found, and they come back as unsaved work" {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, native.Dialogs, FakeClipboard } {
+        let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
+        defer dir.close_quiet()
+        let kept = dir.join("kept")?
+        let (project, png) = (dir.join("cat.vkpx")?, dir.join("cat.png")?)
+        assert find_copies(kept, LATER).is_empty()
+        let a = editor(1.0)
+        a.path = .Some(project.clone())
+        a.run(.Save { ask: false })
+        a.export_path = .Some(png.clone())
+        a.claim(kept, "one")
+        // Another window with the same name gets a place of its own.
+        let other = editor(1.0)
+        other.claim(kept, "one")
+        assert a.rescue.at == "$kept/one" && other.rescue.at == "$kept/one-1"
+        other.give_back(true)
+        dab(mut a, 3, 100u64 * SEC)
+        turn(mut a, 102u64 * SEC)
+        assert a.rescue.has && find_copies(kept, LATER).is_empty()
+        // The program ends without being closed. The lock goes, and everything else stays.
+        a.give_back(false)
+        assert on_disk("$kept/one.vkpx")
+
+        let b = App.new(pix.Document.new(8, 8))
+        b.resize(600.0, 400.0, 1.0)
+        b.left_copies = find_copies(kept, LATER)
+        assert b.left_copies.len() == 1u64 && !b.left_copies[0].outdated && b.left_copies[0].title() == "cat.vkpx"
+        b.claim(kept, "two")
+        b.offer_copy()
+        assert b.dialog is .Rescue { .. } && b.left_copies.is_empty()
+        turn(mut b, 50u64 * SEC)
+        send(mut b, .BringBack)
+        turn(mut b, 51u64 * SEC)
+        assert b.dialog is .Closed && b.doc.w == 40 && b.doc.pixel(3, 4) == b.tools.fg && b.doc.dirty()
+        assert b.path == .Some(project.clone()) && b.export_path == .Some(png) && b.file_name() == "cat.vkpx"
+        // It's this window's copy now.
+        assert !on_disk("$kept/one.vkpx") && !on_disk("$kept/one.txt") && on_disk("$kept/two.vkpx") && copied_pixel(b, 3)? == b.tools.fg
+        send(mut b, .Save)
+        turn(mut b, 52u64 * SEC)
+        assert !b.doc.dirty() && !on_disk("$kept/two.vkpx") && pix.Project.from_bytes(std.sys.Fs.read(project)?)?.doc.pixel(3, 4) == b.tools.fg
+        b.give_back(true)
+        assert std.sys.Fs.list(kept)?.is_empty()
+    }
+}
+
+/// Leaves a copy behind, as a window with a painted pixel at `x` that ends.
+fn leave(kept: str, name: str, x: i64, path: Option<str>) needs { std.sys.Fs, native.Dialogs, native.Clipboard } {
+    let a = editor(1.0)
+    a.path = path.clone()
+    a.claim(kept, name)
+    dab(mut a, x, 100u64 * SEC)
+    a.make_copy()
+    a.give_back(false)
+}
+
+test "a copy that's older than the project doesn't replace it" {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, native.Dialogs, FakeClipboard } {
+        let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
+        defer dir.close_quiet()
+        let (kept, project) = (dir.join("kept")?, dir.join("cat.vkpx")?)
+        leave(kept, "one", 3, .Some(project.clone()))
+        std.sys.Fs.write_atomic(project, editor(1.0).project_bytes()?)?
+        let made = std.sys.Fs.stat("$kept/one.vkpx")?.modified
+        // Saved in another window while the question is on the screen.
+        std.sys.Fs.set_times(project, .Omit, .At { value: std.time.Timestamp { ns: made.ns - 5_000_000_000 } })?
+        let b = App.new(pix.Document.new(8, 8))
+        b.left_copies = find_copies(kept, LATER)
+        assert !b.left_copies[0].outdated
+        b.offer_copy()
+        std.sys.Fs.set_times(project, .Omit, .At { value: std.time.Timestamp { ns: made.ns + 5_000_000_000 } })?
+        assert find_copies(kept, LATER)[0].outdated
+        b.run(.BringBack)
+        assert b.path is .None && b.file_name() == "cat" && b.doc.pixel(3, 4) == b.tools.fg
+        // This window has no place of its own, so the copy stays, and that's told.
+        assert on_disk("$kept/one.vkpx") && b.notice is .Some(n) && n.bad
+    }
+}
+
+test "a copy never gets the files of another document" {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, native.Dialogs, FakeClipboard } {
+        let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
+        defer dir.close_quiet()
+        let kept = dir.join("kept")?
+        let a = editor(1.0)
+        a.path = .Some("C:/art/cat.vkpx")
+        a.claim(kept, "one")
+        let (copy, names) = ("$kept/one.vkpx", "$kept/one.txt")
+        dab(mut a, 3, 100u64 * SEC)
+        turn(mut a, 102u64 * SEC)
+        let cat = std.sys.Fs.read(copy)?
+        // The next copy fails after its names: the old one is still the cat.
+        dab(mut a, 4, 120u64 * SEC)
+        turn(mut a, 122u64 * SEC)
+        assert std.sys.Fs.read(copy)? != cat
+        std.sys.Fs.write_atomic(copy, cat)?
+        assert file_on(names_of(a.rescue.at), 1u64) == .Some("C:/art/cat.vkpx")
+        // The copy can't be removed when another document is opened: here it's a folder with something in it.
+        let _ = remove_file(copy)
+        std.sys.Fs.make_dir_all("$copy/x")?
+        a.show(pix.Document.new(8, 8), .Some("C:/art/dog.vkpx"))
+        turn(mut a, 130u64 * SEC)
+        assert a.rescue.has && !a.doc.dirty()
+        dab(mut a, 5, 140u64 * SEC)
+        turn(mut a, 170u64 * SEC)
+        assert a.rescue.failed && !a.is_copied()
+        assert std.sys.Fs.read_text(names)?.contains("dog.vkpx")
+        std.sys.Fs.rename(copy, dir.join("aside")?)?
+        std.sys.Fs.write_atomic(copy, cat)?
+        assert file_on(names_of(a.rescue.at), 1u64) is .None
+        // Once it can be written again, everything is in order.
+        turn(mut a, 200u64 * SEC)
+        assert a.is_copied() && !a.rescue.failed && file_on(names_of(a.rescue.at), 1u64) == .Some("C:/art/dog.vkpx")
+        a.give_back(true)
+        assert std.sys.Fs.list(kept)?.is_empty()
+    }
+}
+
+test "a file that the program is started with has its whole path" {
+    provide { native.Paths } {
+        let whole = native.full_path("cat.vkpx")
+        assert whole.ends_with("\\cat.vkpx") && whole.byte(1u64) == 58u8 && native.full_path(whole) == whole
+        assert native.full_path("C:/art/../pets/cat.vkpx") == "C:\\pets\\cat.vkpx"
+    }
+}
+
+test "copies are offered one after another, and one that's damaged changes nothing" {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, native.Dialogs, FakeClipboard } {
+        let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
+        defer dir.close_quiet()
+        let kept = dir.join("kept")?
+        for (name, x) in [("one", 1i64), ("two", 2i64), ("three", 3i64)] { leave(kept, name, x, .None) }
+        std.sys.Fs.write_atomic("$kept/three.vkpx", std.bytes.of_str("not a project"))?
+        // Places without a copy go in time, and so does what was only half written. The lock of a copy keeps its names.
+        for name in ["four.lock", "four.txt", "one.lock", ".one.vkpx.blood-tmp-1-1"] { std.sys.Fs.write_atomic("$kept/$name", [])? }
+        let now = std.sys.Fs.stat("$kept/four.lock")?.modified.ns
+        assert find_copies(kept, now + 5_000_000_000).len() == 3u64 && on_disk("$kept/four.lock")
+        let a = App.new(pix.Document.new(8, 8))
+        a.left_copies = find_copies(kept, now + 180_000_000_000)
+        assert !on_disk("$kept/four.txt") && !on_disk("$kept/.one.vkpx.blood-tmp-1-1") && on_disk("$kept/one.txt")
+        assert a.left_copies.len() == 3u64 && !on_disk("$kept/four.lock") && a.left_copies[0].minutes == 3
+        for i in 1u64..3u64 { assert a.left_copies[i - 1u64].made >= a.left_copies[i].made }
+        a.offer_copy()
+        let gone = ""
+        if a.dialog is .Rescue { found } { gone = found.at.clone() }
+        a.run(.DropCopy)
+        assert gone != "" && !on_disk("$gone.vkpx") && !on_disk("$gone.txt") && a.dialog is .Rescue { .. } && a.left_copies.len() == 1u64
+        // Not now: it's still there the next time.
+        send(mut a, .CloseDialog)
+        assert a.dialog is .Closed && find_copies(kept, now).len() == 2u64
+        a.bring_back(Found { at: "$kept/three", made: 0 })
+        assert a.notice is .Some(n) && n.bad && a.doc.w == 8 && !a.doc.dirty()
+        a.bring_back(Found { at: "$kept/nothing", made: 0 })
+        assert a.notice is .Some(n) && n.bad && n.text == "The copy can't be read. Another window may have it already."
+    }
+}
+
+test "work goes on when no copy can be made, and that's told once" {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, native.Dialogs, FakeClipboard } {
+        let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
+        defer dir.close_quiet()
+        let a = editor(1.0)
+        // A file is where the folder should be.
+        std.sys.Fs.write_atomic(dir.join("kept")?, [])?
+        a.claim(dir.join("kept")?, "one")
+        assert a.rescue.at == "" && a.rescue.refused
+        turn(mut a, 50u64 * SEC)
+        assert a.notice is .None
+        a.rescue.at = "${dir.join("kept")?}/one"
+        dab(mut a, 3, 100u64 * SEC)
+        turn(mut a, 102u64 * SEC)
+        assert a.notice is .Some(n) && n.bad && !a.rescue.has && a.rescue.failed
+        a.notice = .None
+        turn(mut a, 103u64 * SEC)
+        assert a.copy_due() is .Some(t) && t > 110u64 * SEC
+        turn(mut a, 140u64 * SEC)
+        assert a.notice is .None && a.doc.dirty()
+        // Without a place it's told too, once there's something to lose.
+        let b = editor(1.0)
+        b.claim(dir.join("kept")?, "one")
+        dab(mut b, 3, 100u64 * SEC)
+        assert b.notice is .Some(n) && n.bad
+        b.notice = .None
+        dab(mut b, 4, 200u64 * SEC)
+        assert b.notice is .None
+    }
+}
+
+test "the question about a copy says what it is, and its buttons work" {
+    let found = Found { at: "x", path: .Some("C:/art/cat.vkpx"), made: 0, minutes: 5 }
+    assert found.title() == "cat.vkpx" && (Found { at: "x", import_path: .Some("C:\\dog.png"), made: 0 }).title() == "dog" && (Found { at: "x", made: 0 }).title() == "an untitled image"
+    for (minutes, want) in [(0i64, "less than a minute ago"), (1, "a minute ago"), (59, "59 minutes ago"), (60, "an hour ago"), (150, "2 hours ago"), (2880, "2 days ago")] {
+        assert (Found { at: "x", made: 0, minutes }).age() == want
+    }
+    let buttons = ui.key("window").child("dialog").child("center").child("card").child("buttons")
+    for (button, job) in [("later", Option<Job>.None), ("drop", .Some(.DropCopy)), ("back", .Some(.BringBack))] {
+        let a = editor(1.0)
+        a.left_copies = [found.clone()]
+        a.offer_copy()
+        let scene = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+        wait(mut scene, mut a, mut sh, 1u64)
+        click(mut scene, mut a, mut sh, buttons.child(button))
+        assert a.job == job && (a.dialog is .Closed) == (job is .None)
+        scene.close()
+    }
+}

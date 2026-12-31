@@ -1,0 +1,290 @@
+/// Copies of unsaved work, so that it can be brought back if the program ends without being closed.
+///
+/// Each window keeps one in a folder they share: `NAME.vkpx` is the project as it is now, `NAME.txt` has the files that it
+/// belongs to, and `NAME.lock` stays locked for as long as the window is open. The lock goes with the program, however that
+/// ends, so a copy whose lock is free was left behind.
+namespace bloodpix
+
+/// The copy of this window.
+pub struct Rescue {
+    /// Its folder and name, without an extension. Empty if there's nowhere to keep one.
+    at: str = ""
+    /// The open lock file.
+    lock: Option<i32> = .None
+    /// There was no place to be had, so there won't be copies.
+    refused: bool = false
+    /// There's a copy on the disk. It has the document as it was at `revision`, or another document.
+    has: bool = false
+    revision: Option<u64> = .None
+    /// The files it belongs to, and its checksum.
+    names: str = ""
+    sum: str = ""
+    /// When it was last made or tried, or 0, and how large it was.
+    made_ns: u64 = 0u64
+    bytes: u64 = 0u64
+    /// Since when there has been something to copy.
+    since_ns: Option<u64> = .None
+    /// The last try didn't work, and that has been told.
+    failed: bool = false
+}
+
+/// A copy that was left behind, and what's known about it.
+@derive(Eq, Show)
+pub struct Found {
+    at: str
+    /// The files that the document had: its project, the image it came from and the PNG it went to.
+    path: Option<str> = .None
+    import_path: Option<str> = .None
+    export_path: Option<str> = .None
+    /// The project file was newer than the copy when the copy was found.
+    outdated: bool = false
+    made: i64
+    minutes: i64 = 0
+}
+
+/// A copy is made once there has been no input for this long.
+priv const COPY_PAUSE_NS: u64 = 2_000_000_000u64
+/// Without a pause it's made after this long.
+priv const COPY_WAIT_NS: u64 = 30_000_000_000u64
+/// The least time between two copies, and how much longer it is for each byte: a second for a megabyte.
+priv const COPY_GAP_NS: u64 = 10_000_000_000u64
+priv const COPY_BYTE_NS: u64 = 1_000u64
+/// What was left without a copy is cleared away once it's this old. A window that is just opening has a new lock.
+priv const OLD_NS: i64 = 60_000_000_000
+
+/// When the next copy is to be made, if there's something to copy. A gesture, or something being tried out, has to end first.
+pub fn App.copy_due(a: App) -> Option<u64> {
+    let .Some(since) = a.rescue.since_ns else { return .None }
+    if a.tools.active() || a.doc.is_trying() { return .None }
+    let due = std.num.min(a.input_ns + COPY_PAUSE_NS, since + COPY_WAIT_NS)
+    let free = if a.rescue.made_ns == 0u64 { 0u64 } else { a.rescue.made_ns + COPY_GAP_NS + a.rescue.bytes * COPY_BYTE_NS }
+    .Some(std.num.max(due, free))
+}
+
+/// Makes a copy if it's time to, or removes it once everything is saved. True if `copy_due` has to be looked at again.
+fn App.keep_copy(mut a: App) -> bool needs { std.sys.Fs } {
+    if a.now_ns == 0u64 { return false }
+    if a.rescue.at == "" {
+        if !a.rescue.refused || a.rescue.failed || !a.doc.dirty() { return false }
+        a.copy_failed("It's best to save often.")
+        return true
+    }
+    if !a.doc.dirty() {
+        a.rescue.since_ns = .None
+        a.drop_copy()
+        return false
+    }
+    if a.is_copied() {
+        a.rescue.since_ns = .None
+        return false
+    }
+    let new = a.rescue.since_ns is .None
+    if new { a.rescue.since_ns = .Some(a.now_ns) }
+    if a.copy_due() is .Some(t) && a.now_ns >= t {
+        a.make_copy()
+        return true
+    }
+    new
+}
+
+/// Whether the copy has the document as it is now.
+fn App.is_copied(a: App) -> bool { a.rescue.has && a.rescue.revision == .Some(a.doc.revision) }
+
+/// The names are written first, with the checksum of the copy that they belong to. If the rest then fails, the old copy is
+/// still there. It keeps its names only if they're the same, so it never gets those of another document.
+fn App.make_copy(mut a: App) needs { std.sys.Fs } {
+    if a.rescue.at == "" { return }
+    a.rescue.made_ns = std.num.max(a.now_ns, 1u64)
+    let bytes = try { a.project_bytes()? } catch { e => return a.copy_failed(e.why) }
+    a.rescue.bytes = bytes.len()
+    let names = "${a.path ?? ""}\n${a.import_path ?? ""}\n${a.export_path ?? ""}\n"
+    let sum = checksum(bytes)
+    let sums = if a.rescue.has && a.rescue.names == names { "$sum ${a.rescue.sum}" } else { sum.clone() }
+    let _ = try {
+        std.sys.Fs.write_durable("${a.rescue.at}.txt", std.bytes.of_str("$sums\n$names"), .Stable)?
+        std.sys.Fs.write_durable("${a.rescue.at}.vkpx", bytes, .Stable)?
+    } catch { _ => return a.copy_failed("The disk may be full.") }
+    a.rescue.has = true
+    a.rescue.revision = .Some(a.doc.revision)
+    a.rescue.names = names
+    a.rescue.sum = sum
+    a.rescue.since_ns = .None
+    a.rescue.failed = false
+}
+
+fn checksum(bytes: [u8]) -> str { "${std.hash.xxh64(bytes, 0u64)}" }
+
+/// Says so the first time. It's tried again later.
+fn App.copy_failed(mut a: App, why: str) {
+    if !a.rescue.failed { a.say("No copy of the unsaved work could be made. $why", true) }
+    a.rescue.failed = true
+}
+
+/// Removes this window's copy. If another program is reading it, that's tried again.
+fn App.drop_copy(mut a: App) needs { std.sys.Fs } { if a.rescue.has && remove_copy(a.rescue.at) { a.rescue.has = false } }
+
+/// Removes a copy, and then its names. False if it's still there.
+fn remove_copy(at: str) -> bool needs { std.sys.Fs } {
+    if !remove_file("$at.vkpx") { return false }
+    let _ = remove_file("$at.txt")
+    true
+}
+
+/// False if the file is still there.
+fn remove_file(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.remove(path)?; true } catch { e => e.kind is .NotFound } }
+
+// ---- The start and the end of the program
+
+/// Takes a place for this window's copies in `dir`, and locks it. It's called `name`, or has a number after that if another
+/// window was faster. Without a place there are no copies.
+fn App.claim(mut a: App, dir: str, name: str) needs { std.sys.Fs } {
+    a.rescue.refused = true
+    try { std.sys.Fs.make_dir_all(dir)? } catch { _ => return }
+    for i in 0u64..100u64 {
+        let at = if i == 0u64 { "$dir/$name" } else { "$dir/$name-$i" }
+        let lock = try { std.sys.Fs.open("$at.lock", .ReadWriteCreateNew)? } catch { e => { if e.kind is .Exists { continue }; return } }
+        let held = try { std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?; true } catch { _ => false }
+        if !held {
+            close_lock(move lock)
+            let _ = remove_file("$at.lock")
+            return
+        }
+        a.rescue.at = at
+        a.rescue.lock = .Some(std.os.into_raw(move lock))
+        a.rescue.refused = false
+        return
+    }
+}
+
+fn close_lock(move lock: std.os.Fd) needs { std.sys.Fs } { try { std.sys.Fs.close(move lock)? } catch { _ => () } }
+
+/// Gives the place back. The copy stays unless `closed`, which is when the user has seen to the unsaved work.
+fn App.give_back(mut a: App, closed: bool) needs { std.sys.Fs } {
+    if closed { a.drop_copy() }
+    let .Some(raw) = std.mem.take(mut a.rescue.lock) else { return }
+    close_lock(std.os.from_raw(raw))
+    let _ = remove_file("${a.rescue.at}.lock")
+    a.rescue.at = ""
+}
+
+/// Whether no open window has that place. If that can't be told, one may have it.
+fn is_left(at: str) -> bool needs { std.sys.Fs } {
+    let lock = try { std.sys.Fs.open("$at.lock", .ReadWrite)? } catch { e => return e.kind is .NotFound }
+    let free = try { std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?; true } catch { _ => false }
+    close_lock(move lock)
+    free
+}
+
+/// Clears away a place that was left without a copy. Holding its lock, nobody can be making one there.
+fn clear_place(at: str) needs { std.sys.Fs } {
+    let lock = try { std.sys.Fs.open("$at.lock", .ReadWrite)? } catch { _ => return }
+    let bare = try { std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?; !std.sys.Fs.exists("$at.vkpx")? } catch { _ => false }
+    if bare { let _ = remove_file("$at.txt") }
+    close_lock(move lock)
+    if bare { let _ = remove_file("$at.lock") }
+}
+
+/// The copies in `dir` that were left behind, newest first. `now` is the time in nanoseconds since 1970. Clears away the places
+/// that were left without a copy some time ago.
+fn find_copies(dir: str, now: i64) -> Vec<Found> needs { std.sys.Fs } {
+    let out: Vec<Found> = []
+    let entries = try { std.sys.Fs.list(dir)? } catch { _ => return out }
+    for e in entries {
+        let at = "$dir/${stem(e.name)}"
+        if is_newer("$dir/${e.name}", now - OLD_NS) == .Some(false) {
+            if e.name.ends_with(".lock") { clear_place(at) }
+            // The program ended while it was writing.
+            if e.name.contains(".blood-tmp-") { let _ = remove_file("$dir/${e.name}") }
+        }
+        if !e.name.ends_with(".vkpx") || !is_left(at) { continue }
+        let made = try { std.sys.Fs.stat("$at.vkpx")?.modified.ns } catch { _ => continue }
+        let lines = names_of(at)
+        let path = file_on(lines, 1u64)
+        let outdated = if path is .Some(p) { is_newer(p, made) != .Some(false) } else { false }
+        out.push(Found { at, path, import_path: file_on(lines, 2u64), export_path: file_on(lines, 3u64), outdated, made, minutes: std.num.max(now - made, 0i64) / 60_000_000_000 })
+    }
+    out.sort_by { x, y => y.made.cmp(x.made) }
+    out
+}
+
+fn file_on(lines: [str], i: u64) -> Option<str> { if i < lines.len && lines[i] != "" { .Some(lines[i].clone()) } else { .None } }
+
+/// The lines of the text beside a copy: checksums, and then the files. None if they aren't this copy's.
+fn names_of(at: str) -> Vec<str> needs { std.sys.Fs } {
+    let lines = try { std.sys.Fs.read_text("$at.txt")? } catch { _ => "" }.split("\n")
+    let sum = try { checksum(std.sys.Fs.read_regular_bounded("$at.vkpx", pix.MAX_FILE_BYTES)?) } catch { _ => return [] }
+    if lines.len() > 0u64 { for s in lines[0].split(" ") { if s == sum { return lines } } }
+    []
+}
+
+/// Whether a file was written after `than`. One that isn't there wasn't. Nothing if it can't be told.
+fn is_newer(path: str, than: i64) -> Option<bool> needs { std.sys.Fs } {
+    try { Option<bool>.Some(std.sys.Fs.stat(path)?.modified.ns > than) } catch { e => if e.kind is .NotFound { .Some(false) } else { .None } }
+}
+
+// ---- Bringing work back
+
+/// What the document of the copy is called.
+fn Found.title(f: Found) -> str {
+    if f.path is .Some(p) { base_name(p) } else if f.import_path is .Some(p) { stem(base_name(p)) } else { "an untitled image" }
+}
+
+fn Found.age(f: Found) -> str {
+    let m = f.minutes
+    if m < 1 { return "less than a minute ago" }
+    if m < 60 { return if m == 1 { "a minute ago" } else { "$m minutes ago" } }
+    if m < 48 * 60 { return if m < 120 { "an hour ago" } else { "${m / 60} hours ago" } }
+    "${m / 1440} days ago"
+}
+
+/// Asks about the next copy that was left behind, if there is one.
+pub fn App.offer_copy(mut a: App) {
+    let found = try { a.left_copies.remove(0u64)? } catch { _ => return }
+    a.dialog = .Rescue { found: move found }
+}
+
+/// Opens a copy as unsaved work, which becomes this window's.
+fn App.bring_back(mut a: App, f: Found) needs { std.sys.Fs } {
+    let bytes = try { std.sys.Fs.read_regular_bounded("${f.at}.vkpx", pix.MAX_FILE_BYTES)? } catch { _ => return a.say("The copy can't be read. Another window may have it already.", true) }
+    let p = try { pix.Project.from_bytes(bytes)? } catch { e => return a.say("The copy didn't open. ${e.why}", true) }
+    a.show_project(move p, "")
+    // Saving mustn't replace a newer file without asking, and one can have been written since the copy was found. The image
+    // still has its name.
+    let outdated = if f.path is .Some(p) { is_newer(p, f.made) != .Some(false) } else { false }
+    a.path = if outdated { .None } else { f.path.clone() }
+    a.import_path = if outdated { f.path.clone() } else { f.import_path.clone() }
+    a.export_path = if f.export_path is .Some(p) && is_newer(p, f.made) == .Some(false) { .Some(p.clone()) } else { .None }
+    a.doc.mark_unsaved()
+    a.make_copy()
+    if !a.is_copied() {
+        a.rescue.failed = true
+        return a.say("Your work is back, but no new copy of it could be made. It's best to save it now.", true)
+    }
+    let _ = remove_left(f.at)
+    a.say(if outdated { "Your work is back. Its file is newer, so saving asks for another." } else { "Your work is back. It isn't saved yet." }, false)
+}
+
+/// Removes a copy that was left behind, and its place. False if it's still there.
+fn remove_left(at: str) -> bool needs { std.sys.Fs } {
+    if !remove_copy(at) { return false }
+    let _ = remove_file("$at.lock")
+    true
+}
+
+fn rescue_dialog(mut v: ui.View<Msg>, f: Found) {
+    let t = ink()
+    dialog_card(mut v, "Bring back unsaved work?") { mut v =>
+        v.key(.Enter, ui.Mods {}, Msg.BringBack)
+        v.col("why", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            v.text("closed", "bloodpix wasn't closed properly, but it kept a copy of", text_style(mut v, 13.0, ui.FACE_REGULAR, t.muted))
+            v.text("name", f.title(), text_style(mut v, 13.0, ui.FACE_SEMIBOLD, t.text))
+            v.text("age", "from ${f.age()}.", text_style(mut v, 13.0, ui.FACE_REGULAR, t.muted))
+            if f.outdated { v.text("newer", "The file has been saved since then, so it won't be replaced.", text_style(mut v, 13.0, ui.FACE_REGULAR, t.muted)) }
+        }
+        v.row("buttons", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { mut v =>
+            dialog_button(mut v, "later", "Not now", .Secondary, false, Msg.CloseDialog)
+            dialog_button(mut v, "drop", "Delete the copy", .Secondary, false, Msg.DropCopy)
+            dialog_button(mut v, "back", "Bring back", .Primary, false, Msg.BringBack)
+        }
+    }
+}
