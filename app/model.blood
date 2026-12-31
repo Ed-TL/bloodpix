@@ -21,6 +21,8 @@ pub enum Dialog {
     Sprite { w: str, h: str, percent: str }
     /// An adjustment of the colours, which the canvas shows all the while. `one` and `two` are its numbers as they're typed.
     Tune { tune: pix.Tune, one: str, two: str }
+    /// A new palette, which the canvas shows on the active layer all the while. `colors` is how many it may have, as it's typed.
+    Reduce { how: pix.Reduce, colors: str }
     Unsaved { next: Next }
 }
 
@@ -47,7 +49,7 @@ pub struct Rename { id: u64, text: str }
 @derive(Copy, Eq, Show)
 pub enum BoxPart { X, Y, Width, Height, Angle }
 
-/// A field of the open dialog, in order: width, height and percentage, or the two numbers of an adjustment.
+/// A field of the open dialog, in order: width, height and percentage, or the numbers of what's tried out.
 @derive(Copy, Eq, Show)
 pub enum NumberPart { First, Second, Third }
 
@@ -102,6 +104,8 @@ pub struct App {
     dialog: Dialog = .Closed
     /// The dialog for scaling keeps the proportions.
     keep_sides: bool = true
+    /// How the last palette was generated, which is where the next one starts from.
+    reduce: pix.Reduce = pix.Reduce {}
     /// The number fields of the open dialog: what's selected in them, and their own undo. The dialog has the text.
     numbers: NumberFields = NumberFields {}
     /// The one that gets the keyboard, and whether it has got it. After a press on one of the dialog's buttons it gets it
@@ -252,6 +256,13 @@ pub enum Msg {
     StepTune { part: NumberPart, by: i64 }
     ResetTune
     ApplyTune
+    /// Opens the card for generating a palette.
+    OpenReduce
+    /// How many colours it may have. `done` once the slider is let go.
+    SetColors { value: i64, done: bool }
+    StepColors { by: i64 }
+    SetDither { dither: pix.Dither }
+    ApplyReduce
     /// A number field of the card has got the keyboard.
     AtNumber { part: NumberPart }
     /// It has lost it to a press on nothing.
@@ -336,7 +347,7 @@ pub fn App.grabs(a: App) -> bool {
     if a.panning || a.space || a.tools.is_moving() { return true }
     let .Some((x, y)) = a.pointer else { return false }
     // The pointer only moves the view then.
-    if a.is_tuning() { return true }
+    if a.is_trying() { return true }
     if a.tools.active() || a.grip() is .Some(_) { return false }
     let p = a.point(x, y)
     let s = a.doc.selection.area
@@ -354,7 +365,7 @@ fn App.stage(a: App) -> pix.Stage { pix.Stage { pose: a.view.at, w: a.view.w, h:
 pub fn App.grip(a: App) -> Option<pix.Grip> {
     if a.tools.grip() is .Some(g) { return .Some(g) }
     let .Some((x, y)) = a.pointer else { return .None }
-    if a.panning || a.space || a.tools.active() || a.is_tuning() { return .None }
+    if a.panning || a.space || a.tools.active() || a.is_trying() { return .None }
     let .Some(f) = a.tools.frame(a.doc, a.stage()) else { return .None }
     f.grip_at(x, y, a.scale)
 }
@@ -386,8 +397,8 @@ pub fn App.look(a: App) -> pix.Look {
         }
     }
     let frame: Option<pix.Frame> = .None
-    // While adjusting, its handles would only cover colours that are being looked at.
-    if !a.is_tuning() && a.tools.frame(a.doc, a.stage()) is .Some(f) { frame = .Some(pix.Frame { hot: a.grip(), ..f }) }
+    // While something is tried out, its handles would only cover colours that are being looked at.
+    if !a.is_trying() && a.tools.frame(a.doc, a.stage()) is .Some(f) { frame = .Some(pix.Frame { hot: a.grip(), ..f }) }
     pix.Look { pose: a.view.at, scale: a.scale, grid: a.grid, cursor, march: a.march, frame }
 }
 
@@ -460,7 +471,7 @@ pub fn App.say(mut a: App, move text: str, bad: bool) {
 
 /// Does `next` at once, or asks about unsaved changes first.
 fn App.leave_for(mut a: App, next: Next) {
-    if a.is_tuning() { a.dialog = .Closed }
+    if a.is_trying() { a.dialog = .Closed }
     if a.doc.dirty() { a.dialog = .Unsaved { next } } else { a.go(next) }
 }
 
@@ -531,7 +542,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Up { button, x, y, mods } => {
             a.release(button, x.to_f64() * a.scale, y.to_f64() * a.scale, mods)
-            if a.is_tuning() { a.numbers_ready = false }
+            if a.is_trying() { a.numbers_ready = false }
         }
         .Stop => a.stop_gesture()
         .Leave => {
@@ -771,13 +782,21 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .AtNumber { part } => a.numbers_at = part
         .BackToNumber => a.numbers_ready = false
         .GoRound { back } => {
-            if back { cmds.focus(tune_apply_id()) } else {
+            if back { cmds.focus(a.card_end_id()) } else {
                 a.numbers_at = .First
                 a.numbers_ready = false
             }
         }
         .ApplyTune => {
             a.apply_tune()
+            cmds.focus(canvas_id())
+        }
+        .OpenReduce => a.open_reduce()
+        .SetColors { value, done } => a.set_colors(value, done)
+        .StepColors { by } => a.step_colors(by)
+        .SetDither { dither } => a.set_dither(dither)
+        .ApplyReduce => {
+            a.apply_reduce()
             cmds.focus(canvas_id())
         }
         .NumbersOpen => ()
@@ -854,10 +873,15 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .NoticeOver => a.notice = .None
         .Sized => a.sized_ns = 0u64
     }
-    // However the card for adjusting went, what it was trying goes with it.
-    if a.doc.is_tuning() && !a.is_tuning() {
+    // However the card went, what it was trying goes with it.
+    if a.doc.is_trying() && !a.is_trying() {
         a.doc.cancel_stroke()
         a.stop_gesture()
+    }
+    // And if that was taken back by something else, the card goes with it.
+    if a.is_trying() && !a.doc.is_trying() {
+        a.dialog = .Closed
+        cmds.focus(canvas_id())
     }
     a.fill_numbers()
     if a.dialog.has_numbers() && !a.numbers_ready {
@@ -877,7 +901,10 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
 
 // ---- Another size
 
-pub fn Dialog.has_numbers(d: Dialog) -> bool { d is .New { .. } | .Canvas { .. } | .Sprite { .. } | .Tune { .. } }
+pub fn Dialog.has_numbers(d: Dialog) -> bool { d is .New { .. } | .Canvas { .. } | .Sprite { .. } | .Tune { .. } | .Reduce { .. } }
+
+/// The field that has or gets the keyboard in the open dialog.
+fn App.number_id(a: App) -> ui.Id { if a.is_trying() { card_field_id(a.card_key(), a.numbers_at) } else { new_width_id() } }
 
 /// Shows the dialog's numbers in its fields. A new one is all selected, so that typing replaces it.
 pub fn App.fill_numbers(mut a: App) {
@@ -886,6 +913,7 @@ pub fn App.fill_numbers(mut a: App) {
         .Canvas { w, h, .. } => (w.clone(), h.clone(), "")
         .Sprite { w, h, percent } => (w.clone(), h.clone(), percent.clone())
         .Tune { one, two, .. } => (one.clone(), two.clone(), "")
+        .Reduce { colors, .. } => (colors.clone(), "", "")
         _ => {
             a.numbers = NumberFields {}
             a.numbers_at = .First
@@ -904,14 +932,14 @@ fn fill_field(mut f: ui.TextField, text: str) {
 }
 
 fn App.edit_number(mut a: App, part: NumberPart, change: ui.FieldChange) {
-    let tuning = a.is_tuning()
+    let kind: NumberKind = match a.dialog { .Tune { .. } => .Signed, .Reduce { .. } => .Count, _ => .Any }
     let text = match part {
-        .First => edited(mut a.numbers.first, change, tuning)
-        .Second => edited(mut a.numbers.second, change, tuning)
-        .Third => edited(mut a.numbers.third, change, tuning)
+        .First => edited(mut a.numbers.first, change, kind)
+        .Second => edited(mut a.numbers.second, change, kind)
+        .Third => edited(mut a.numbers.third, change, kind)
     }
     let .Some(now) = text else { return }
-    if tuning { a.type_tune(part, move now) } else {
+    if kind == .Signed { a.type_tune(part, move now) } else if kind == .Count { a.type_colors(move now) } else {
         match part {
             .First => a.type_side(move now, true)
             .Second => a.type_side(move now, false)
@@ -921,12 +949,16 @@ fn App.edit_number(mut a: App, part: NumberPart, change: ui.FieldChange) {
     a.fill_numbers()
 }
 
-/// Does the change, and gives the text if that's another one now. While adjusting, one that makes no number isn't done.
-fn edited(mut f: ui.TextField, change: ui.FieldChange, tuning: bool) -> Option<str> {
+/// What can be typed into a number field: anything, or only a whole number, which can be below 0 if it's `Signed`.
+@derive(Copy, Eq, Show)
+enum NumberKind { Any, Signed, Count }
+
+/// Does the change, and gives the text if that's another one now. One that makes no number of its kind isn't done.
+fn edited(mut f: ui.TextField, change: ui.FieldChange, kind: NumberKind) -> Option<str> {
     let was = f.clone()
     let _ = f.apply_change(change)
     if f.value == was.value { return .None }
-    if tuning && tune_number(f.value) is .None {
+    if (kind != .Any && tune_number(f.value) is .None) || (kind == .Count && f.value.starts_with("-")) {
         f = move was
         return .None
     }

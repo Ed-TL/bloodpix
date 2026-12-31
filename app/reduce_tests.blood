@@ -1,0 +1,325 @@
+/// The card for generating a palette, by the messages the window sends and with the mouse and the keyboard.
+namespace bloodpix
+
+/// What the card's field shows, and what the document tries.
+fn reducing_now(a: App) -> str {
+    let .Reduce { how, colors } = a.dialog else { return "" }
+    "$colors = ${how.colors} ${how.dither.label()}, ${a.doc.tried_palette().len()}"
+}
+
+/// An editor whose only layer has another colour in each of its 1200 pixels, and nothing to undo.
+fn with_shades() -> App {
+    let a = editor(1.0)
+    a.doc.begin_stroke("Edit")
+    for y in 0i64..30 { for x in 0i64..40 { a.doc.paint(pix.Run { y, x0: x, x1: x + 1 }, pix.Color.rgba((x * 6).to_u8(), (y * 8).to_u8(), ((x + y) * 3).to_u8(), 255u8)) } }
+    a.doc.end_stroke()
+    a.doc.history = pix.History {}
+    a.doc.mark_saved()
+    a
+}
+
+/// How many colours the picture has, as it's drawn.
+fn colors_seen(mut a: App) -> u64 {
+    let _ = a.doc.take_damage()
+    let seen = Set.new<u32>()
+    for p in a.doc.layers[a.doc.active].image.px { let _ = seen.insert(p) }
+    seen.len()
+}
+
+test "a generated palette is one step, and the next one starts from the same settings" {
+    let a = with_shades()
+    let old = a.doc.palette.clone()
+    send(mut a, .OpenReduce)
+    assert reducing_now(a) == "16 = 16 None, 16" && a.is_trying() && colors_seen(mut a) == 16u64 && !a.doc.dirty()
+    send(mut a, .SetColors { value: 5, done: false })
+    send(mut a, .StepColors { by: 1 })
+    send(mut a, .SetDither { dither: .Bayer4 })
+    assert reducing_now(a) == "6 = 6 Bayer 4 × 4, 6" && colors_seen(mut a) == 6u64
+    // Until it's generated, the palette stays.
+    assert a.doc.palette == old
+    let made = a.doc.tried_palette()
+    send(mut a, .ApplyReduce)
+    assert a.dialog is .Closed && a.doc.palette == made && a.doc.history.undo.len() == 1u64 && a.doc.history.undo_label() == .Some("Generate palette")
+    assert a.notice is .Some(n) && !n.bad && n.text == "Generated a palette of 6 colours."
+    send(mut a, .Undo)
+    assert a.doc.palette == old && colors_seen(mut a) == 1200u64 && !a.doc.dirty() && a.notice is .None
+
+    // What's cancelled leaves nothing, not even its settings.
+    send(mut a, .OpenReduce)
+    assert reducing_now(a) == "6 = 6 Bayer 4 × 4, 6"
+    send(mut a, .SetColors { value: 1, done: true })
+    send(mut a, .SetDither { dither: .Noise })
+    assert colors_seen(mut a) == 1u64
+    send(mut a, .CloseDialog)
+    assert a.dialog is .Closed && !a.doc.is_drawing() && a.doc.palette == old && colors_seen(mut a) == 1200u64 && !a.doc.dirty() && a.doc.history.can_redo()
+    send(mut a, .OpenReduce)
+    assert reducing_now(a) == "6 = 6 Bayer 4 × 4, 6"
+}
+
+test "a typed number of colours stays inside the limits, and nothing typed leaves the last one" {
+    let a = with_shades()
+    send(mut a, .OpenReduce)
+    for (text, want) in [
+        ("8", "8 = 8 None, 8"), ("", " = 8 None, 8"), ("0", "0 = 8 None, 8"), ("012", "012 = 12 None, 12"), ("256", "256 = 256 None, 256")
+        ("257", "256 = 256 None, 256"), ("99999999999999999999999", "256 = 256 None, 256"), ("1", "1 = 1 None, 1"),
+    ] {
+        a.type_colors(text.clone())
+        assert reducing_now(a) == want
+    }
+    send(mut a, .StepColors { by: -10 })
+    assert reducing_now(a) == "1 = 1 None, 1"
+    send(mut a, .StepColors { by: 1000 })
+    assert reducing_now(a) == "256 = 256 None, 256"
+}
+
+test "the card says what gets the colours, and why it doesn't open" {
+    let a = with_shades()
+    send(mut a, .OpenReduce)
+    assert a.reduce_note() == "The palette and the active layer get these 16 colours."
+    send(mut a, .SetColors { value: 1, done: true })
+    assert a.reduce_note() == "The palette and the active layer get this one colour."
+    send(mut a, .CloseDialog)
+    a.doc.select(pix.Selection.whole(40, 30))
+    send(mut a, .OpenReduce)
+    assert a.reduce_note() == "The palette and the selected pixels get these 16 colours, taken from the whole layer."
+    send(mut a, .CloseDialog)
+
+    let b = editor(1.0)
+    drag(mut b, .Left, (3, 4), (9, 4), NONE)
+    send(mut b, .OpenReduce)
+    assert b.reduce_note() == "The palette and the active layer get this one colour. The layer has no others."
+    send(mut b, .SetColors { value: 1, done: true })
+    assert b.reduce_note() == "The palette and the active layer get this one colour."
+    send(mut b, .ApplyReduce)
+    assert b.notice is .Some(n) && n.text == "Generated a palette of one colour." && b.doc.palette == [b.tools.fg]
+
+    send(mut b, .AddLayer)
+    send(mut b, .OpenReduce)
+    assert b.dialog is .Closed && b.notice is .Some(n) && n.text == "The layer is empty, so there are no colours for a palette."
+    send(mut b, .SelectLayer { index: 0u64 })
+    send(mut b, .LockLayer { id: b.doc.layers[0].id, locked: true })
+    send(mut b, .OpenReduce)
+    assert b.dialog is .Closed && b.notice is .Some(n) && n.bad && n.text == "Layer 1 is locked, so it can't be changed."
+    send(mut b, .LockLayer { id: b.doc.layers[0].id, locked: false })
+    // Not in the middle of something else.
+    send(mut b, .SetHex { text: "12" })
+    send(mut b, .OpenReduce)
+    assert b.dialog is .Closed
+    send(mut b, .HexDone { leave: true })
+    let (x, y) = middle_of(b, 3, 4)
+    send(mut b, .Down { button: .Left, x, y, mods: NONE })
+    send(mut b, .OpenReduce)
+    assert b.dialog is .Closed && b.doc.is_drawing()
+}
+
+test "closing the window while a palette is tried out drops only the palette" {
+    for changed in [false, true] {
+        let a = with_shades()
+        if changed { send(mut a, .AddLayer); send(mut a, .SelectLayer { index: 0u64 }) }
+        send(mut a, .OpenReduce)
+        assert colors_seen(mut a) == 16u64
+        send(mut a, .Ask { next: .Quit })
+        if changed { assert a.dialog == .Unsaved { next: .Quit } } else { assert a.job == .Some(.Quit) && a.dialog is .Closed }
+        assert !a.doc.is_drawing() && colors_seen(mut a) == 1200u64 && a.doc.palette == pix.default_palette()
+    }
+}
+
+/// The cards where something is tried out.
+fn cards() -> Vec<Msg> { [.OpenReduce, .OpenTune { tune: .Light { brightness: 60, contrast: 0 } }] }
+
+test "a card goes away when what it tries is undone" {
+    for card in cards() {
+        let a = with_shades()
+        send(mut a, card.clone())
+        assert a.is_trying() && colors_seen(mut a) != 1200u64
+        send(mut a, .Undo)
+        assert a.dialog is .Closed && !a.doc.is_drawing() && colors_seen(mut a) == 1200u64 && !a.doc.dirty()
+    }
+}
+
+test "a file gets nothing that's only tried out" {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, native.Dialogs, FakeClipboard } {
+        let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
+        defer dir.close_quiet()
+        for card in cards() { for exports in [false, true] {
+            let a = with_shades()
+            let (project, png) = (dir.join("cat.vkpx")?, dir.join("cat.png")?)
+            a.path = .Some(project.clone())
+            a.export_path = .Some(png.clone())
+            send(mut a, card.clone())
+            assert colors_seen(mut a) != 1200u64
+            send(mut a, if exports { .Export } else { .Save })
+            // It waits until the card is gone.
+            assert !a.do_pending() && a.is_trying()
+            send(mut a, .CloseDialog)
+            assert a.do_pending() && a.job is .None && !(a.notice is .Some(n) && n.bad)
+            let b = App.new(pix.Document.new(8, 8))
+            b.open(if exports { png } else { project })
+            assert b.doc.w == 40 && colors_seen(mut b) == 1200u64
+        } }
+    }
+}
+
+test "the editor's keys do nothing while a card is open" {
+    for card in cards() {
+        let a = with_shades()
+        let scene = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+        wait(mut scene, mut a, mut sh, 1u64)
+        ui.dispatch_with(mut scene, mut a, card.clone(), paint, act)
+        wait(mut scene, mut a, mut sh, 2u64)
+        // Save, export, undo, redo, open and quit, and the same with Shift.
+        for shift in [false, true] { for key in [115u32, 101u32, 122u32, 121u32, 111u32, 113u32] {
+            scene.input_with(mut a, .Key { key: letter(key), mods: ui.Mods { cmd: true, shift } }, paint, act)
+            let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+            assert a.job is .None && a.is_trying() && a.doc.is_trying()
+        } }
+        scene.close()
+    }
+}
+
+test "a slider has every number in its place" {
+    let doubling = Scale { value: 1, low: 1, high: 256, doubles: true }
+    let around = Scale { value: 0, low: -100, high: 100 }
+    for s in [doubling, around] {
+        assert s.place(s.low) == 0.0 && s.place(s.high) == 1.0 && s.at(0.0) == s.low && s.at(1.0) == s.high
+        for n in s.low..s.high + 1 { assert s.at(s.place(n)) == n && (n == s.low || s.place(n) > s.place(n - 1)) }
+    }
+    assert doubling.place(16) == 0.5 && doubling.start() == 0.0 && around.start() == 0.5
+}
+
+fn reduce_part(row: str, name: str) -> ui.Id { card_id("reduce").child(row).child(name) }
+
+/// The button of the `i`th way of mixing.
+fn dither_id(i: u64) -> ui.Id { card_id("reduce").child("dither").index(i / 2u64).index(i).child("hit") }
+
+test "a palette is generated with the mouse and the keyboard" {
+    let a = with_shades()
+    let scene = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
+    let sh = ui.FakeShell {}
+    let field = card_field_id("reduce", .First)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    wait(mut scene, mut a, mut sh, 1u64)
+    // From the palette's own button, and from the menu.
+    click(mut scene, mut a, mut sh, panel_id().child("palette").child("head").child("generate").child("hit"))
+    assert reducing_now(a) == "16 = 16 None, 16"
+    wait(mut scene, mut a, mut sh, 2u64)
+    scene.input_with(mut a, .Key { key: .Escape }, paint, act)
+    assert a.dialog is .Closed && !a.doc.is_drawing()
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    click(mut scene, mut a, mut sh, ui.key("window").child("frame").child("top").child("menus").child("Image"))
+    click(mut scene, mut a, mut sh, ui.key("window").child("menu").child("frame").child("list").child("item").index(34u64).child("hit"))
+    assert reducing_now(a) == "16 = 16 None, 16"
+    wait(mut scene, mut a, mut sh, 3u64)
+
+    // Typing replaces the number. A sign or a letter does nothing.
+    assert scene.focused() == field
+    type_in(mut scene, mut a, mut sh, "-")
+    type_in(mut scene, mut a, mut sh, "x")
+    assert reducing_now(a) == "16 = 16 None, 16"
+    scene.input_with(mut a, .Key { key: .Backspace }, paint, act)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    assert reducing_now(a) == " = 16 None, 16"
+    type_in(mut scene, mut a, mut sh, "24")
+    assert reducing_now(a) == "24 = 24 None, 24"
+    for (key, shift, want) in [(ui.KeyIn.Up, false, 25i64), (ui.KeyIn.Up, true, 35i64), (ui.KeyIn.Down, false, 34i64), (ui.KeyIn.Down, true, 24i64)] {
+        scene.input_with(mut a, .Key { key, mods: ui.Mods { shift } }, paint, act)
+        assert reducing_now(a) == "$want = $want None, $want"
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    }
+
+    // Tab goes through everything and around.
+    for want in [reduce_part("first", "slider").child("hit"), dither_id(0u64), dither_id(1u64), dither_id(2u64), dither_id(3u64), dither_id(4u64), dither_id(5u64), reduce_part("buttons", "cancel"), reduce_part("buttons", "apply"), field] {
+        tab(mut scene, mut a, mut sh)
+        assert scene.focused() == want
+    }
+    scene.input_with(mut a, .Key { key: .Tab, mods: ui.Mods { shift: true } }, paint, act)
+    assert scene.focused() == reduce_part("buttons", "apply")
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+
+    // Each way of mixing by a click, after which the number has the keyboard again.
+    for i in [5u64, 1u64, 2u64, 3u64, 4u64, 0u64] {
+        click(mut scene, mut a, mut sh, dither_id(i))
+        assert reducing_now(a) == "24 = 24 ${pix.DITHERS[i].label()}, 24" && scene.focused() == field
+    }
+
+    // The slider from 24 to its middle, which is 16, and past both ends.
+    let r = scene.rect_of(reduce_part("first", "slider").child("hit")) ?? ui.Rect.zero()
+    assert r.w == CARD_ROOM
+    let y = r.y + r.h * 0.5
+    let x = r.x + THUMB_PT * 0.5 + (r.w - THUMB_PT) * (Scale { value: 24, low: 1, high: 256, doubles: true }).place(24)
+    scene.input_with(mut a, .Move { x, y }, paint, act)
+    scene.input_with(mut a, .Down { x, y }, paint, act)
+    assert reducing_now(a) == "24 = 24 None, 24"
+    for (to, want) in [(r.x + r.w * 0.5, 16i64), (r.x - 30.0, 1i64), (r.x + r.w + 40.0, 256i64)] {
+        scene.input_with(mut a, .Move { x: to, y }, paint, act)
+        assert reducing_now(a) == "$want = $want None, $want"
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    }
+    scene.input_with(mut a, .Up { x: r.x + r.w + 40.0, y }, paint, act)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    assert scene.focused() == field
+    type_in(mut scene, mut a, mut sh, "7")
+    assert reducing_now(a) == "7 = 7 None, 7"
+    scene.input_with(mut a, .Key { key: .Enter }, paint, act)
+    assert a.dialog is .Closed && a.doc.palette.len() == 7u64 && a.doc.history.undo.len() == 1u64
+    wait(mut scene, mut a, mut sh, 5u64)
+    assert scene.focused() == canvas_id()
+
+    // And with the button.
+    ui.dispatch_with(mut scene, mut a, .OpenReduce, paint, act)
+    wait(mut scene, mut a, mut sh, 6u64)
+    type_in(mut scene, mut a, mut sh, "3")
+    click(mut scene, mut a, mut sh, reduce_part("buttons", "apply"))
+    assert a.dialog is .Closed && a.doc.palette.len() == 3u64 && a.doc.history.undo.len() == 2u64
+    scene.close()
+}
+
+test "the palette's button works straight from a field that's being typed in" {
+    let a = with_shades()
+    let scene = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    wait(mut scene, mut a, mut sh, 1u64)
+    let hex = panel_id().child("color").child("pair").child("hex")
+    click(mut scene, mut a, mut sh, hex)
+    type_in(mut scene, mut a, mut sh, "1")
+    assert scene.focused() == hex && a.is_typing()
+    click(mut scene, mut a, mut sh, panel_id().child("palette").child("head").child("generate").child("hit"))
+    assert reducing_now(a) == "16 = 16 None, 16" && !a.is_typing()
+    wait(mut scene, mut a, mut sh, 2u64)
+    assert scene.focused() == card_field_id("reduce", .First)
+    scene.close()
+}
+
+test "the largest palette fits in the smallest window, on the card and in the panel" {
+    let a = with_shades()
+    a.doc.select(pix.Selection.whole(40, 30))
+    let scene = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
+    let sh = ui.FakeShell {}
+    wait(mut scene, mut a, mut sh, 1u64)
+    ui.dispatch_with(mut scene, mut a, .OpenReduce, paint, act)
+    ui.dispatch_with(mut scene, mut a, .SetColors { value: 256, done: true }, paint, act)
+    wait(mut scene, mut a, mut sh, 2u64)
+    let card = scene.rect_of(card_id("reduce")) ?? ui.Rect.zero()
+    let last = scene.rect_of(reduce_part("buttons", "apply")) ?? ui.Rect.zero()
+    assert card.h > 300.0 && card.y + card.h <= 640.0 && last.y + last.h <= card.y + card.h
+    click(mut scene, mut a, mut sh, reduce_part("buttons", "apply"))
+    assert a.doc.palette.len() == 256u64
+    wait(mut scene, mut a, mut sh, 3u64)
+    // Everything is still there, and the last colour can be taken once it's scrolled to.
+    for id in [canvas_id(), layers_id().child("head").child("add").child("hit"), ui.key("window").child("frame").child("status")] { assert scene.rect_of(id) is .Some(_) }
+    let grid = panel_id().child("palette").child("colours")
+    let area = scene.rect_of(grid) ?? ui.Rect.zero()
+    assert area.h == 6.0 * SWATCH_STEP - (SWATCH_STEP - SWATCH_PT)
+    let swatch = grid.child("rows").index(31u64).index(255u64).child("hit")
+    scene.input_with(mut a, .Move { x: area.x + 20.0, y: area.y + 20.0 }, paint, act)
+    for _ in 0u64..30u64 {
+        scene.input_with(mut a, .Wheel { x: area.x + 20.0, y: area.y + 20.0, dy: 60.0 }, paint, act)
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    }
+    click(mut scene, mut a, mut sh, swatch)
+    assert a.tools.fg == a.doc.palette[255]
+    scene.close()
+}

@@ -67,6 +67,7 @@ pub struct Document {
     priv lifted: Option<Lifted> = .None
     priv shift: Option<Shift> = .None
     priv tuning: Option<Tuning> = .None
+    priv reducing: Option<Reducing> = .None
 }
 
 pub fn Document.new(w: i64, h: i64) -> Document requires size_ok(w, h) {
@@ -116,10 +117,14 @@ pub fn Layer.read_only(l: Layer) -> bool { l.locked || !l.visible }
 
 pub fn Document.active_read_only(d: Document) -> bool { d.layers[d.active].read_only() }
 
-/// Says what changed since the last call, and starts over. An adjustment of the colours does its work here, so once for each
-/// time the picture is drawn.
+/// Whether something is being tried out on the pixels: an adjustment of the colours or a new palette.
+pub fn Document.is_trying(d: Document) -> bool { d.is_tuning() || d.is_reducing() }
+
+/// Says what changed since the last call, and starts over. What's being tried out does its work here, so once for each time
+/// the picture is drawn.
 pub fn Document.take_damage(mut d: Document) -> Damage {
     d.show_tune()
+    d.show_reduce()
     let was = d.damage
     d.damage = .None
     was
@@ -176,7 +181,7 @@ pub fn Document.paint(mut d: Document, run: Run, color: Color) {
     let limited = !d.selection.is_empty()
     let r = Rect { x0: run.x0, y0: run.y, x1: run.x1, y1: run.y + 1 }.clip(d.w, d.h)
     if limited { r = r.common(d.selection.area) }
-    if !d.drawing || r.is_empty() || d.tuning is .Some(_) { return }
+    if !d.drawing || r.is_empty() || d.is_trying() { return }
     let changed = false
     let from = (r.y0 * d.w + r.x0).to_u64()
     if limited {
@@ -192,7 +197,7 @@ pub fn Document.paint(mut d: Document, run: Run, color: Color) {
 
 /// Takes back what the stroke has painted and lets it go on. Lines and shapes redraw themselves this way.
 pub fn Document.restart_stroke(mut d: Document) {
-    if !d.drawing || d.tuning is .Some(_) { return }
+    if !d.drawing || d.is_trying() { return }
     let layer = d.layers[d.stroke_layer].id
     let changes = std.mem.take(mut d.changes)
     for c in changes { d.touched[c.index.to_u64()] = 0u8 }
@@ -211,7 +216,8 @@ fn Document.finish_stroke(mut d: Document) {
 /// Ends the stroke as one undo step, or none if nothing ended up different. Puts lifted pixels down first.
 pub fn Document.end_stroke(mut d: Document) {
     if !d.drawing { return }
-    if d.tuning is .Some(_) { return d.end_tune() }
+    if d.is_tuning() { return d.end_tune() }
+    if d.is_reducing() { return d.end_reduce() }
     let moved = d.put_down()
     // Lifting a big selection touches far more pixels than end up different, and the step stays in memory.
     let n: u64 = 0
@@ -231,7 +237,8 @@ pub fn Document.end_stroke(mut d: Document) {
 /// Puts back every pixel the stroke touched, and the selection if it was moved.
 pub fn Document.cancel_stroke(mut d: Document) {
     if !d.drawing { return }
-    if d.tuning is .Some(_) { return d.cancel_tune() }
+    if d.is_tuning() { return d.cancel_tune() }
+    if d.is_reducing() { return d.cancel_reduce() }
     if std.mem.replace(mut d.lifted, .None) is .Some(l) {
         d.changed(.Region { rect: d.selection.area.clip(d.w, d.h) })
         d.put_selection(l.from.clone())

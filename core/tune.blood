@@ -234,16 +234,20 @@ fn Document.end_tune(mut d: Document) {
     d.drawing = false
     let parts: Vec<Action> = []
     for n in 0u64..k.before.len() {
-        let at = k.places[n]
-        let a = k.before[n].area
         let old = std.mem.replace(mut k.before[n].image, Image { w: 0, h: 0, px: [] })
-        let r = d.layers[at].image.differing(a, old)
-        if r.is_empty() { continue }
-        let area = Rect { x0: a.x0 + r.x0, y0: a.y0 + r.y0, x1: a.x0 + r.x1, y1: a.y0 + r.y1 }
-        if area != a { old = old.part(r) }
-        parts.push(.Trade { layer: d.layers[at].id, area, held: move old })
+        if d.trade_step(k.places[n], k.before[n].area, move old) is .Some(step) { parts.push(move step) }
     }
     if !parts.is_empty() { d.push_all(k.wanted.label(), k.wanted.label(), move parts) }
+}
+
+/// What brings back the pixels that layer `at` had in part `a`, now that others are there. It holds no more of `old` than the
+/// box around those that differ. None if none do.
+fn Document.trade_step(d: Document, at: u64, a: Rect, move old: Image) -> Option<Action> {
+    let r = d.layers[at].image.differing(a, old)
+    if r.is_empty() { return .None }
+    let area = Rect { x0: a.x0 + r.x0, y0: a.y0 + r.y0, x1: a.x0 + r.x1, y1: a.y0 + r.y1 }
+    if area != a { old = old.part(r) }
+    .Some(.Trade { layer: d.layers[at].id, area, held: move old })
 }
 
 fn Document.cancel_tune(mut d: Document) {

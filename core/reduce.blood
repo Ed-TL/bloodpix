@@ -1,0 +1,426 @@
+/// Generating a palette: finding the colours that stand best for a layer, and giving its pixels only those. The steps are
+/// vkpix's, so that both editors make the same of a picture.
+namespace pix
+
+/// How pixels between two colours of the palette are mixed from both.
+@derive(Copy, Eq, Show)
+pub enum Dither { None, FloydSteinberg, Bayer2, Bayer4, Bayer8, Noise }
+
+/// All of them, in the order that they're offered in.
+pub const DITHERS: [Dither; 6] = [Dither.None, Dither.FloydSteinberg, Dither.Bayer2, Dither.Bayer4, Dither.Bayer8, Dither.Noise]
+
+pub fn Dither.label(d: Dither) -> str {
+    match d {
+        .None => "None"
+        .FloydSteinberg => "Floyd–Steinberg"
+        .Bayer2 => "Bayer 2 × 2"
+        .Bayer4 => "Bayer 4 × 4"
+        .Bayer8 => "Bayer 8 × 8"
+        .Noise => "Noise"
+    }
+}
+
+/// How to generate a palette: with how many colours at most, from 1 to `MAX_PALETTE`.
+@derive(Copy, Eq, Show)
+pub struct Reduce { colors: i64 = 16, dither: Dither = .None }
+
+/// The same with another number of colours, or the nearest that's allowed.
+pub fn Reduce.with(r: Reduce, colors: i64) -> Reduce { Reduce { colors: std.num.clamp(colors, 1i64, MAX_PALETTE.to_i64()), ..r } }
+
+// ---- Finding the colours
+
+/// A colour of a layer as 0xrrggbb, and how many pixels have it.
+@derive(Copy)
+struct Tally { rgb: u32, count: u64 }
+
+/// The colours of a layer's pixels in order. Clear pixels have none.
+fn Image.tally(m: Image) -> Vec<Tally> {
+    let counts = Map.new<u32, u64>()
+    let i: u64 = 0
+    while i < m.px.len() {
+        // Neighbours are often alike, and then only the first is looked up.
+        let p = m.px[i]
+        let from = i
+        while i < m.px.len() && m.px[i] == p { i += 1u64 }
+        if p >> 24u32 == 0u32 { continue }
+        let at = counts.ensure(((p & 255u32) << 16u32) | (p & 0xff00u32) | ((p >> 16u32) & 255u32), 0u64)
+        counts.with_value_mut(at) { mut n => n += i - from }
+    }
+    let out = Vec.with_capacity<Tally>(counts.len())
+    counts.for_each { rgb, count => out.push(Tally { rgb, count }) }
+    std.sort.sort_by_key(mut out) { t => t.rgb }
+    out
+}
+
+/// A run of tallied colours that one colour can stand for. `span` is how far apart they are in the channel where that's the
+/// most, and `shift` is where that channel is in them.
+@derive(Copy)
+struct Group { from: u64, to: u64, span: u32, shift: u32, middle: Color }
+
+fn Group.of(all: [Tally], from: u64, to: u64) -> Group {
+    let (span, widest): (u32, u32) = (0u32, 0u32)
+    let middle: [u64; 3] = [0u64, 0u64, 0u64]
+    for k in 0u64..3u64 {
+        let shift = 16u32 - k.to_u32() * 8u32
+        let (low, high, sum, count): (u32, u32, u64, u64) = (255u32, 0u32, 0u64, 0u64)
+        for i in from..to {
+            let level = (all[i].rgb >> shift) & 255u32
+            low = std.num.min(low, level)
+            high = std.num.max(high, level)
+            sum += level.to_u64() * all[i].count
+            count += all[i].count
+        }
+        middle[k] = (sum + count / 2u64) / count
+        if high - low > span {
+            span = high - low
+            widest = shift
+        }
+    }
+    Group { from, to, span, shift: widest, middle: Color.rgba(middle[0].to_u8(), middle[1].to_u8(), middle[2].to_u8(), 255u8) }
+}
+
+/// Every palette that can be generated from a layer. They start with one colour for everything, and each split makes one group
+/// of alike colours two. The splits for a small palette are the first ones for any larger, so they're made only once.
+struct Splits {
+    /// The colour of all, and then those of both halves for each split.
+    middles: Vec<Color>
+    /// Which group each split takes from the list of groups. Its halves go to the end.
+    taken: Vec<u64>
+}
+
+/// None if every pixel is clear.
+fn Splits.of(m: Image) -> Option<Splits> {
+    let all = m.tally()
+    if all.is_empty() { return .None }
+    let groups: Vec<Group> = [Group.of(all, 0u64, all.len())]
+    let out = Splits { middles: [groups[0].middle], taken: [] }
+    while groups.len() < MAX_PALETTE {
+        let at: u64 = 0
+        for i in 1u64..groups.len() { if groups[i].span > groups[at].span { at = i } }
+        let g = groups[at]
+        if g.span == 0u32 { break }
+        // Colours that are alike in this channel keep their order. vkpix leaves that to its sort, so with many colours a few
+        // of them can end up in the other half there.
+        std.sort.sort_by_key(mut all.slice_mut(g.from, g.to)) { t => (t.rgb >> g.shift) & 255u32 }
+        let cut = half_of(all, g.from, g.to)
+        let _ = groups.try_remove(at)
+        out.taken.push(at)
+        for half in [Group.of(all, g.from, cut), Group.of(all, cut, g.to)] {
+            out.middles.push(half.middle)
+            groups.push(half)
+        }
+    }
+    .Some(move out)
+}
+
+/// Where the first half of the pixels ends. Neither side is empty.
+fn half_of(all: [Tally], from: u64, to: u64) -> u64 {
+    let (total, before): (u64, u64) = (0u64, 0u64)
+    for i in from..to { total += all[i].count }
+    for i in from..to - 1u64 {
+        before += all[i].count
+        if before * 2u64 >= total { return i + 1u64 }
+    }
+    to - 1u64
+}
+
+/// The palette of at most `n` colours, from dark to light.
+fn Splits.palette(s: Splits, n: i64) -> Vec<Color> {
+    let groups: Vec<u64> = [0u64]
+    for k in 0u64..std.num.min((n - 1).to_u64(), s.taken.len()) {
+        let _ = groups.try_remove(s.taken[k])
+        groups.push(k * 2u64 + 1u64)
+        groups.push(k * 2u64 + 2u64)
+    }
+    let out: Vec<Color> = []
+    for g in groups { if !out.contains(s.middles[g]) { out.push(s.middles[g]) } }
+    std.sort.sort_by_key(mut out) { c => c.r().to_u32() * 299u32 + c.g().to_u32() * 587u32 + c.b().to_u32() * 114u32 }
+    out
+}
+
+// ---- Giving the pixels only those
+
+/// Finds the nearest colour of a palette. It remembers what it found, as a picture has the same colours over and over.
+/// `r`, `g` and `b` have the channels of the palette's colours, and after them others that are far from any, so that eight can
+/// be compared at a time.
+struct Nearest { r: Vec<f32>, g: Vec<f32>, b: Vec<f32>, colors: Vec<u32>, asked: Vec<u32>, found: Vec<u32> }
+
+const NEAREST_SLOTS: u64 = 16_384u64
+const NO_LEVEL: f32 = 1_000_000.0
+
+fn Nearest.of(palette: [Color]) -> Nearest {
+    let n = Nearest { r: [], g: [], b: [], colors: [], asked: Vec.filled<u32>(NEAREST_SLOTS, 0u32), found: Vec.filled<u32>(NEAREST_SLOTS, 0u32) }
+    for c in palette {
+        n.r.push(c.r().to_f32())
+        n.g.push(c.g().to_f32())
+        n.b.push(c.b().to_f32())
+        n.colors.push(c.bits & 0xffffffu32)
+    }
+    while n.r.len() % 8u64 != 0u64 {
+        n.r.push(NO_LEVEL)
+        n.g.push(NO_LEVEL)
+        n.b.push(NO_LEVEL)
+    }
+    n
+}
+
+/// The nearest to `rgb`, which is packed as in `Color` but without the alpha. Of equally near ones it's the first.
+fn Nearest.to(mut n: Nearest, rgb: u32) -> u32 {
+    let slot = (rgb.wrapping_mul(0x9e3779b1u32) >> 18u32).to_u64()
+    // The highest byte tells black from a slot that hasn't been used.
+    let key = rgb | 0xff000000u32
+    if n.asked[slot] != key {
+        n.found[slot] = n.colors[n.search(Color { bits: rgb })]
+        n.asked[slot] = key
+    }
+    n.found[slot]
+}
+
+/// Where in the palette the nearest one is.
+fn Nearest.search(n: Nearest, c: Color) -> u64 {
+    let (r, g, b) = (all(c.r().to_f32()), all(c.g().to_f32()), all(c.b().to_f32()))
+    let least = all(f32.MAX)
+    let best = bits(0u32)
+    let places = std.simd.u32x8.from_array([0u32, 1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 7u32])
+    let at: u64 = 0
+    while at < n.r.len() {
+        let x = r - std.simd.f32x8.load_slice(n.r, at)
+        let y = g - std.simd.f32x8.load_slice(n.g, at)
+        let z = b - std.simd.f32x8.load_slice(n.b, at)
+        let far = x * x + y * y + z * z
+        let nearer = far < least
+        least = pick(nearer, far, least)
+        best = std.simd.u32x8.select(nearer, places, best)
+        places = std.simd.u32x8.wrapping_add(places, bits(8u32))
+        at += 8u64
+    }
+    let (fars, spots) = (std.simd.f32x8.to_array(least), std.simd.u32x8.to_array(best))
+    let first: u64 = 0
+    for i in 1u64..8u64 { if fars[i] < fars[first] || (fars[i] == fars[first] && spots[i] < spots[first]) { first = i } }
+    spots[first].to_u64()
+}
+
+/// The noise of `Dither.Noise`. It's the Mersenne Twister of vkpix with the same seed, so the same each time.
+struct Noise { words: Vec<u32>, at: u64 }
+
+const NOISE_WORDS: u64 = 624u64
+
+fn Noise.new() -> Noise {
+    let words: Vec<u32> = [0x9e3779b9u32]
+    for i in 1u64..NOISE_WORDS {
+        let x = words[i - 1u64]
+        words.push((x ^ (x >> 30u32)).wrapping_mul(1_812_433_253u32).wrapping_add(i.to_u32()))
+    }
+    Noise { words: move words, at: NOISE_WORDS }
+}
+
+/// How much a channel changes, from -32 up to 32.
+fn Noise.next(mut n: Noise) -> f32 {
+    if n.at == NOISE_WORDS {
+        for i in 0u64..NOISE_WORDS {
+            let y = (n.words[i] & 0x80000000u32) | (n.words[(i + 1u64) % NOISE_WORDS] & 0x7fffffffu32)
+            n.words[i] = n.words[(i + 397u64) % NOISE_WORDS] ^ (y >> 1u32) ^ (if y & 1u32 == 1u32 { 0x9908b0dfu32 } else { 0u32 })
+        }
+        n.at = 0u64
+    }
+    let y = n.words[n.at]
+    n.at += 1u64
+    y = y ^ (y >> 11u32)
+    y = y ^ ((y << 7u32) & 0x9d2c5680u32)
+    y = y ^ ((y << 15u32) & 0xefc60000u32)
+    y = y ^ (y >> 18u32)
+    (y >> 8u32).to_f32() / 16_777_216.0 * 64.0 - 32.0
+}
+
+/// How much the channels of the pixel at `x`, `y` change in a Bayer pattern of 2 to the power of `size` pixels a side.
+fn bayer(x: i64, y: i64, size: u32) -> f32 {
+    let place: u32 = 0
+    for k in 0u32..size {
+        let (across, down) = ((x.to_u32() >> k) & 1u32, (y.to_u32() >> k) & 1u32)
+        place = place * 4u32 + (((across ^ down) << 1u32) | down)
+    }
+    ((place.to_f32() + 0.5) / (1u32 << (size * 2u32)).to_f32() - 0.5) * 64.0
+}
+
+/// The nearest level that a channel can have.
+@inline
+fn whole_level(x: f32) -> u32 { (std.num.clamp(x, 0.0f32, 255.0f32) + 0.5).to_u32() }
+
+@inline
+fn whole_rgb(r: f32, g: f32, b: f32) -> u32 { whole_level(r) | (whole_level(g) << 8u32) | (whole_level(b) << 16u32) }
+
+/// `m` with only colours of `palette`. Every pixel keeps its alpha, and clear ones are left alone. The corner of `m` is at
+/// `x0`, `y0` in its layer, which is where the patterns start.
+fn Image.reduced(m: Image, x0: i64, y0: i64, palette: [Color], dither: Dither) -> Image {
+    if dither == .FloydSteinberg { return m.diffused(palette) }
+    let near = Nearest.of(palette)
+    let noise = Noise.new()
+    let size = match dither { .Bayer2 => 1u32, .Bayer4 => 2u32, .Bayer8 => 3u32, _ => 0u32 }
+    let out = Vec.with_capacity<u32>(m.px.len())
+    let offsets: [f32; 8] = [0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32]
+    for y in 0i64..m.h {
+        if size > 0u32 { for k in 0u64..8u64 { offsets[k] = bayer(x0 + k.to_i64(), y0 + y, size) } }
+        let row = m.index(0, y)
+        for x in 0u64..m.w.to_u64() {
+            let p = m.px[row + x]
+            let alpha = p & 0xff000000u32
+            if alpha == 0u32 {
+                out.push(p)
+                continue
+            }
+            let rgb = p & 0xffffffu32
+            if dither != .None {
+                let c = Color { bits: p }
+                let (r, g, b) = (c.r().to_f32(), c.g().to_f32(), c.b().to_f32())
+                if size > 0u32 {
+                    let by = offsets[x % 8u64]
+                    rgb = whole_rgb(r + by, g + by, b + by)
+                } else {
+                    let (by_r, by_g, by_b) = (noise.next(), noise.next(), noise.next())
+                    rgb = whole_rgb(r + by_r, g + by_g, b + by_b)
+                }
+            }
+            out.push(near.to(rgb) | alpha)
+        }
+    }
+    Image { w: m.w, h: m.h, px: move out }
+}
+
+/// `reduced` with what each pixel is off by spread to the next ones, as Floyd and Steinberg do.
+fn Image.diffused(m: Image, palette: [Color]) -> Image {
+    let near = Nearest.of(palette)
+    let w = m.w.to_u64()
+    let out = Vec.with_capacity<u32>(m.px.len())
+    // The channels of this row and the next one, with what has been spread to them so far.
+    let now: Vec<f32> = []
+    let next: Vec<f32> = []
+    m.levels(0, mut next)
+    for y in 0i64..m.h {
+        std.mem.swap(mut now, mut next)
+        m.levels(y + 1, mut next)
+        let row = m.index(0, y)
+        for x in 0u64..w {
+            let p = m.px[row + x]
+            if p >> 24u32 == 0u32 {
+                out.push(p)
+                continue
+            }
+            let at = x * 3u64
+            let r = std.num.clamp(now[at], 0.0f32, 255.0f32)
+            let g = std.num.clamp(now[at + 1u64], 0.0f32, 255.0f32)
+            let b = std.num.clamp(now[at + 2u64], 0.0f32, 255.0f32)
+            let got = Color { bits: near.to(whole_rgb(r, g, b)) }
+            out.push(got.bits | (p & 0xff000000u32))
+            let off: [f32; 3] = [r - got.r().to_f32(), g - got.g().to_f32(), b - got.b().to_f32()]
+            // Whatever a clear pixel gets is never looked at.
+            for k in 0u64..3u64 {
+                if x + 1u64 < w { now[at + 3u64 + k] += off[k] * (7.0f32 / 16.0f32) }
+                if x > 0u64 { next[at - 3u64 + k] += off[k] * (3.0f32 / 16.0f32) }
+                next[at + k] += off[k] * (5.0f32 / 16.0f32)
+                if x + 1u64 < w { next[at + 3u64 + k] += off[k] * (1.0f32 / 16.0f32) }
+            }
+        }
+    }
+    Image { w: m.w, h: m.h, px: move out }
+}
+
+/// Fills `out` with the red, green and blue of each pixel in row `y`, or with 0 past the last row.
+fn Image.levels(m: Image, y: i64, mut out: Vec<f32>) {
+    out.clear()
+    for x in 0i64..m.w {
+        let c = m.at(x, y)
+        out.push(c.r().to_f32())
+        out.push(c.g().to_f32())
+        out.push(c.b().to_f32())
+    }
+}
+
+// ---- In the document
+
+/// A palette that's being tried out on the layer at `place`. The layer shows it, and `before` has the pixels that it had in
+/// `area`, the box around all that aren't clear. `shown` lags behind `wanted` until the next time the picture is drawn.
+struct Reducing { place: u64, area: Rect, before: Image, splits: Splits, palette: Vec<Color>, shown: Option<Reduce>, wanted: Reduce }
+
+/// Starts generating a palette from the active layer, whose pixels show at once how they look with it, or only the selected
+/// ones. `reduce` changes how, as many times as it takes. Then `end_stroke` makes one undo step of the palette and the pixels,
+/// or `cancel_stroke` brings the old ones back. Nothing else can change the document until then. False if the layer has no
+/// colours or can't be painted on.
+pub fn Document.begin_reduce(mut d: Document, how: Reduce) -> bool {
+    if d.drawing || d.active_read_only() { return false }
+    let area = d.layers[d.active].image.used_in(Rect { x0: 0, y0: 0, x1: d.w, y1: d.h })
+    if area.is_empty() { return false }
+    let before = d.layers[d.active].image.part(area)
+    let .Some(splits) = Splits.of(before) else { return false }
+    d.end_edit()
+    d.drawing = true
+    let wanted = how.with(how.colors)
+    let palette = splits.palette(wanted.colors)
+    d.reducing = .Some(Reducing { place: d.active, area, before: move before, splits: move splits, palette: move palette, shown: .None, wanted })
+    d.changed(.Region { rect: d.open_part(area) })
+    true
+}
+
+pub fn Document.is_reducing(d: Document) -> bool { d.reducing is .Some(_) }
+
+/// The palette that's being tried out, or none.
+pub fn Document.tried_palette(d: Document) -> Vec<Color> { if d.reducing is .Some(k) { k.palette.clone() } else { [] } }
+
+/// Whether more colours are wanted for it than the layer has.
+pub fn Document.lacks_colors(d: Document) -> bool { d.reducing is .Some(k) && k.wanted.colors.to_u64() > k.splits.taken.len() + 1u64 }
+
+/// The part of `area` where edits can change something.
+fn Document.open_part(d: Document, area: Rect) -> Rect { if d.selection.is_empty() { area } else { area.common(d.selection.area) } }
+
+/// Generates the palette in another way. The pixels follow when the picture is drawn.
+pub fn Document.reduce(mut d: Document, how: Reduce) {
+    let .Some(k) = std.mem.replace(mut d.reducing, .None) else { return }
+    let next = how.with(how.colors)
+    let area = k.area
+    let same = k.wanted == next
+    if k.wanted.colors != next.colors { k.palette = k.splits.palette(next.colors) }
+    k.wanted = next
+    d.reducing = .Some(move k)
+    if !same { d.changed(.Region { rect: d.open_part(area) }) }
+}
+
+/// Gives the pixels the colours that are wanted now.
+fn Document.show_reduce(mut d: Document) {
+    if !(d.reducing is .Some(now) && now.shown != .Some(now.wanted)) { return }
+    let .Some(k) = std.mem.replace(mut d.reducing, .None) else { return }
+    let image = k.before.reduced(k.area.x0, k.area.y0, k.palette, k.wanted.dither)
+    let limited = !d.selection.is_empty()
+    let r = d.open_part(k.area)
+    for y in r.y0..r.y1 {
+        let from = image.index(r.x0 - k.area.x0, y - k.area.y0)
+        let to = d.layers[k.place].image.index(r.x0, y)
+        for i in 0u64..r.w().to_u64() {
+            if limited && d.selection.mask[d.selection.index(r.x0, y) + i] == 0u8 { continue }
+            d.layers[k.place].image.px[to + i] = image.px[from + i]
+        }
+    }
+    k.shown = .Some(k.wanted)
+    d.reducing = .Some(move k)
+}
+
+/// Makes the palette and its pixels one undo step, or none if both are as they were. The step takes over the old pixels.
+fn Document.end_reduce(mut d: Document) {
+    d.show_reduce()
+    let .Some(k) = std.mem.replace(mut d.reducing, .None) else { return }
+    d.drawing = false
+    let Reducing { place, area, before, palette, .. } = move k
+    let parts: Vec<Action> = []
+    if d.trade_step(place, area, move before) is .Some(step) { parts.push(move step) }
+    if palette != d.palette {
+        let old = std.mem.replace(mut d.palette, palette.clone())
+        d.revision += 1u64
+        parts.push(.Palette { before: move old, after: move palette })
+    }
+    if !parts.is_empty() { d.push_all("Generate palette", "Generate palette", move parts) }
+}
+
+fn Document.cancel_reduce(mut d: Document) {
+    let .Some(k) = std.mem.replace(mut d.reducing, .None) else { return }
+    d.drawing = false
+    d.layers[k.place].image.trade(k.area, mut k.before)
+    d.changed(.Region { rect: d.open_part(k.area) })
+}

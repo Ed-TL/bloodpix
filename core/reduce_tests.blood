@@ -1,0 +1,278 @@
+/// Generating palettes: the same results as vkpix, on the right pixels, as one undo step.
+namespace pix
+
+/// The colours of `many_colors` as a picture. Every 11th pixel is clear, but still has a colour in it.
+fn mixed() -> Image {
+    let px = many_colors()
+    px.truncate(152u64 * 169u64)
+    for i in 0u64..px.len() { if i % 11u64 == 3u64 { px[i] = px[i] & 0xffffffu32 } }
+    Image { w: 152, h: 169, px: move px }
+}
+
+fn sum_of(m: Image) -> u32 { std.hash.crc32(bytes_of(m)) }
+
+fn sum_of_colors(palette: Vec<Color>) -> u32 {
+    let m = Image { w: palette.len().to_i64(), h: 1, px: [] }
+    for c in palette { m.px.push(c.bits) }
+    sum_of(m)
+}
+
+fn palette_of(m: Image, n: i64) -> Vec<Color> { if Splits.of(m) is .Some(s) { s.palette(n) } else { [] } }
+
+// The sums are of what vkpix's own `medianCutPalette` and `quantizeImage` make of the same picture, built with a stable sort.
+test "palettes are those of vkpix" {
+    let m = mixed()
+    assert sum_of(m) == 0x27052f5au32
+    let .Some(s) = Splits.of(m) else { assert false; return }
+    for (n, want) in [
+        (1i64, 0x7688fee2u32), (2i64, 0x294c9282u32), (3i64, 0xb6a9d324u32), (5i64, 0x8a50f0fau32)
+        (16i64, 0x4ff298bbu32), (40i64, 0x2d873abcu32), (100i64, 0xd04e0136u32), (256i64, 0xc2e1437au32)
+    ] {
+        let palette = s.palette(n)
+        assert palette.len() == n.to_u64() && sum_of_colors(palette) == want
+    }
+}
+
+test "pixels get the colours that vkpix gives them, with every way of mixing" {
+    let m = mixed()
+    for (n, sums) in [
+        (2i64, [0x951f6f32u32, 0x9064fb36u32, 0xf4bfe95cu32, 0xb00f07c2u32, 0x02704aaeu32, 0xf51d3eb3u32])
+        (16i64, [0x73aa659bu32, 0x2ec64201u32, 0x2d1d0a0bu32, 0xba857627u32, 0x566e8c52u32, 0x1b6d8279u32])
+        (100i64, [0x0e4d60dau32, 0x612283a8u32, 0xc99ec56cu32, 0xee87753fu32, 0x4c2ff511u32, 0x81997214u32])
+    ] {
+        let palette = palette_of(m, n)
+        for i in 0u64..6u64 { assert sum_of(m.reduced(0, 0, palette, DITHERS[i])) == sums[i] }
+    }
+}
+
+test "a picture with few colours keeps them all, and gets no more than it has" {
+    let m = Image { w: 16, h: 9, px: [] }
+    for i in 0u32..144u32 { m.px.push(Color.rgba((i % 5u32 * 50u32).to_u8(), (i % 3u32 * 90u32).to_u8(), (i % 2u32 * 200u32).to_u8(), if i % 13u32 == 0u32 { 0u8 } else { 255u8 }).bits) }
+    for (n, count, want) in [(4i64, 4u64, 0x1ccfde47u32), (9i64, 9u64, 0xe02cf416u32), (30i64, 30u64, 0xf17808edu32), (256i64, 30u64, 0xf17808edu32)] {
+        let palette = palette_of(m, n)
+        assert palette.len() == count && sum_of_colors(palette) == want
+    }
+    // Then nothing is off by anything, so there's nothing to mix.
+    let palette = palette_of(m, 30)
+    for how in [Dither.None, Dither.FloydSteinberg] { assert m.reduced(0, 0, palette, how).px == m.px }
+}
+
+test "the smallest pictures have a palette, and clear ones have none" {
+    for (px, n, want) in [
+        ([0xff102030u32, 0xff102030u32], 5i64, [0xff102030u32]),
+        ([0x01102030u32, 0x00ffffffu32], 5i64, [0xff102030u32]),
+        ([0xff000000u32, 0xff000003u32], 1i64, [0xff000002u32]),
+    ] {
+        let m = Image { w: 2, h: 1, px: px.to_vec() }
+        let palette = palette_of(m, n)
+        assert palette.len() == 1u64 && palette[0].bits == want[0]
+    }
+    assert Splits.of(Image.new(3, 2)) is .None && Splits.of(Image { w: 1, h: 1, px: [0x00123456u32] }) is .None
+    // Black is a colour like any other, also as the first that's looked for.
+    let m = Image { w: 3, h: 1, px: [0xff000000u32, 0x80000000u32, 0xffffffffu32] }
+    for how in [Dither.None, Dither.FloydSteinberg] { assert m.reduced(0, 0, [WHITE, BLACK], how).px == m.px }
+}
+
+fn Dice.color(mut k: Dice) -> Color { Color.rgba(k.roll(256u64).to_u8(), k.roll(256u64).to_u8(), k.roll(256u64).to_u8(), 255u8) }
+
+test "the nearest colour is the nearest of all, and the first of equals" {
+    let k = Dice { n: 7u64 }
+    for size in [1u64, 2u64, 17u64, 256u64] {
+        let palette: Vec<Color> = []
+        for _ in 0u64..size { palette.push(k.color()) }
+        // Two the same.
+        palette.push(palette[0])
+        let near = Nearest.of(palette)
+        for _ in 0i64..4000 {
+            let c = Color { bits: k.color().bits & 0xffffffu32 }
+            let least = i64.MAX
+            let want = CLEAR
+            for p in palette {
+                let (r, g, b) = (c.r().to_i64() - p.r().to_i64(), c.g().to_i64() - p.g().to_i64(), c.b().to_i64() - p.b().to_i64())
+                if r * r + g * g + b * b < least {
+                    least = r * r + g * g + b * b
+                    want = p
+                }
+            }
+            // The second time it's remembered.
+            for _ in 0i64..2 { assert near.to(c.bits) == want.bits & 0xffffffu32 }
+        }
+    }
+    let near = Nearest.of([Color.rgba(10u8, 0u8, 0u8, 255u8), Color.rgba(20u8, 0u8, 0u8, 255u8)])
+    assert near.to(15u32) == 10u32 && near.to(16u32) == 20u32
+}
+
+/// A document of two layers with a soft picture on the lower one, which is active, and nothing to undo.
+fn soft() -> Document {
+    let d = Document.new(40, 30)
+    d.begin_stroke("Edit")
+    for y in 4i64..26 { for x in 3i64..37 { d.paint(Run { y, x0: x, x1: x + 1 }, Color.rgba((x * 6).to_u8(), (y * 9).to_u8(), ((x + y) * 3).to_u8(), if x % 9 == 0 { 90u8 } else { 255u8 })) } }
+    d.end_stroke()
+    let _ = d.add_layer()
+    dot(mut d, 0, 0, RED)
+    d.set_active(0u64)
+    d.history = History {}
+    d.mark_saved()
+    d
+}
+
+test "a palette and its pixels are one undo step, whatever was tried on the way" {
+    let d = soft()
+    let was = all_of(d)
+    let old = d.palette.clone()
+    let whole = Image { w: d.w, h: d.h, px: d.layers[0].image.px.clone() }
+    assert d.begin_reduce(Reduce {}) && d.is_reducing() && d.is_trying() && d.is_drawing() && d.tried_palette().len() == 16u64
+    for how in [Reduce { colors: 3, dither: .Noise }, Reduce { colors: 200 }, Reduce { colors: 0 }, Reduce { colors: 999, dither: .Bayer4 }, Reduce { colors: 7, dither: .Bayer4 }] {
+        d.reduce(how)
+        let _ = d.take_damage()
+        let n = std.num.clamp(how.colors, 1i64, 256i64)
+        assert d.tried_palette() == palette_of(whole, n) && d.layers[0].image.px == whole.reduced(0, 0, palette_of(whole, n), how.dither).px
+    }
+    assert !d.dirty() && d.history.undo.is_empty() && d.palette == old
+    d.end_stroke()
+    assert !d.is_trying() && !d.is_drawing() && d.dirty() && d.history.undo.len() == 1u64 && d.history.undo_label() == .Some("Generate palette")
+    let made = d.palette.clone()
+    let now = all_of(d)
+    assert made == palette_of(whole, 7) && now != was
+    for _ in 0i64..2 {
+        assert d.undo() && all_of(d) == was && d.palette == old && !d.dirty()
+        assert d.redo() && all_of(d) == now && d.palette == made && d.dirty()
+    }
+}
+
+test "what isn't drawn before the end counts too" {
+    let d = soft()
+    let want = d.layers[0].image.reduced(0, 0, palette_of(d.layers[0].image, 2), .Bayer8)
+    assert d.begin_reduce(Reduce {})
+    d.reduce(Reduce { colors: 2, dither: .Bayer8 })
+    d.end_stroke()
+    assert d.layers[0].image.px == want.px && d.palette.len() == 2u64
+}
+
+test "only the selected pixels change, and the palette is of the whole layer" {
+    for how in DITHERS {
+        let d = soft()
+        let before = d.layers[0].image.px.clone()
+        let want = d.layers[0].image.reduced(0, 0, palette_of(d.layers[0].image, 5), how)
+        // It reaches past the picture at the left.
+        d.select(boxed(40, 30, pt(0, 6), pt(12, 15)))
+        let hole = d.selection.clone()
+        hole.mask[hole.index(8, 8)] = 0u8
+        hole.count -= 1u64
+        d.select(move hole)
+        assert d.take_damage() == .All && d.begin_reduce(Reduce { colors: 5, dither: how })
+        assert d.take_damage() == .Region { rect: box(3, 6, 13, 16) }
+        d.end_stroke()
+        assert d.palette == palette_of(Image { w: 40, h: 30, px: before.clone() }, 5)
+        for y in 0i64..30 { for x in 0i64..40 {
+            let i = (y * 40 + x).to_u64()
+            assert d.layers[0].image.px[i] == (if d.selection.has(x, y) { want.px[i] } else { before[i] })
+        } }
+        assert d.undo() && d.layers[0].image.px == before && !d.dirty()
+    }
+}
+
+test "a palette that's taken back leaves no trace, and one that changes nothing is no step" {
+    let d = soft()
+    let was = all_of(d)
+    let old = d.palette.clone()
+    for draws in [false, true] { for undoes in [false, true] {
+        assert d.begin_reduce(Reduce { colors: 2 })
+        if draws {
+            let _ = d.take_damage()
+            assert all_of(d) != was
+        }
+        if undoes { assert d.undo() } else { d.cancel_stroke() }
+        assert all_of(d) == was && d.palette == old && !d.is_trying() && !d.is_drawing() && !d.dirty() && d.history.undo.is_empty()
+    } }
+    assert d.begin_reduce(Reduce { colors: 6 })
+    d.end_stroke()
+    // The same again: the layer has just these colours.
+    assert d.begin_reduce(Reduce { colors: 6 })
+    d.end_stroke()
+    assert steps(d) == 1u64
+    // With another palette since, only that changes.
+    let made = d.palette.clone()
+    d.set_palette([RED], "Edit")
+    let px = d.layers[0].image.px.clone()
+    assert d.begin_reduce(Reduce { colors: 6 })
+    d.end_stroke()
+    assert steps(d) == 3u64 && d.palette == made && d.layers[0].image.px == px
+    assert d.undo() && d.palette == [RED] && d.layers[0].image.px == px
+}
+
+test "a layer that's hidden, locked or empty gives no palette" {
+    let d = soft()
+    let id = d.layers[0].id
+    d.set_locked(id, true)
+    assert !d.begin_reduce(Reduce {})
+    d.set_locked(id, false)
+    d.set_visible(id, false)
+    assert !d.begin_reduce(Reduce {})
+    d.set_visible(id, true)
+    assert d.begin_reduce(Reduce {}) && !d.begin_reduce(Reduce {}) && !d.begin_tune([id], light(20, 0))
+    d.cancel_stroke()
+    assert d.begin_tune([id], light(20, 0)) && !d.begin_reduce(Reduce {})
+    d.cancel_stroke()
+    assert d.add_layer() && !d.begin_reduce(Reduce {}) && !d.is_drawing()
+}
+
+test "nothing else changes the document while a palette is tried out" {
+    let d = soft()
+    let ids = ids_of(d, [0u64, 1u64])
+    assert d.begin_reduce(Reduce { colors: 3 })
+    let _ = d.take_damage()
+    let now = all_of(d)
+    let old = d.palette.clone()
+    d.begin_stroke("Pencil")
+    d.paint(Run { y: 0, x0: 0, x1: 4 }, RED)
+    d.set_active(1u64)
+    d.select(Selection.whole(40, 30))
+    d.set_opacity(ids[1], 9u8)
+    d.restart_stroke()
+    d.set_palette([RED], "Palette")
+    d.tune(light(50, 0))
+    assert !d.add_layer() && !d.merge_layers(ids) && !d.redo() && !d.resize_canvas(9, 9, Pivot { x: 0, y: 0 })
+    assert all_of(d) == now && d.selection.is_empty() && d.palette == old && d.active == 0u64
+    d.cancel_stroke()
+    assert all_of(d) == all_of(soft())
+}
+
+test "no tool starts while something is tried out, or ends it" {
+    let tools: [Tool; 10] = [Tool.Pencil, Tool.Eraser, Tool.Line, Tool.Shape, Tool.Fill, Tool.Picker, Tool.Select, Tool.Lasso, Tool.Wand, Tool.Transform]
+    for tunes in [false, true] {
+        let d = soft()
+        d.select(boxed(40, 30, pt(2, 2), pt(20, 20)))
+        let was = all_of(d)
+        assert if tunes { d.begin_tune([d.layers[0].id], light(50, 0)) } else { d.begin_reduce(Reduce { colors: 1 }) }
+        let _ = d.take_damage()
+        let now = all_of(d)
+        for tool in tools {
+            let t = Tools { tool }
+            assert t.press(mut d, pt(5, 5), false, false) == .Ignored && !t.active() && t.fg == (Tools {}).fg
+            assert t.grab(d, .Turn, Spot { x: 5.0, y: 5.0 }) == .Ignored && !t.active()
+            assert d.is_trying() && all_of(d) == now
+        }
+        d.cancel_stroke()
+        assert all_of(d) == was
+    }
+}
+
+test "the canvas shows a tried palette as if it was drawn from scratch" {
+    let d = soft()
+    let v = fitted(8.0)
+    let look = Look { pose: v.at }
+    let (w, h) = (v.w.to_i64(), v.h.to_i64())
+    let c = Canvas.new()
+    let _ = c.draw(mut d, w, h, look)
+    let before = c.bytes.clone()
+    assert d.begin_reduce(Reduce { colors: 4 })
+    for how in [Reduce { colors: 4 }, Reduce { colors: 4, dither: .FloydSteinberg }, Reduce { colors: 2 }] {
+        d.reduce(how)
+        d.reduce(how)
+        assert c.draw(mut d, w, h, look) && !c.draw(mut d, w, h, look)
+        assert c.bytes == fresh(mut d, w, h, look) && c.bytes != before
+    }
+    d.cancel_stroke()
+    assert c.draw(mut d, w, h, look) && c.bytes == before
+}

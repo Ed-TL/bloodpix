@@ -147,18 +147,18 @@ test "the view moves and zooms during an adjustment, and nothing is painted" {
     // Nor do presses there, or between the card's controls, take the keyboard from the field that had it.
     tab(mut scene, mut a, mut sh)
     tab(mut scene, mut a, mut sh)
-    let card = scene.rect_of(ui.key("window").child("tune").child("side").child("card")) ?? ui.Rect.zero()
+    let card = scene.rect_of(card_id("tune")) ?? ui.Rect.zero()
     for (px, py) in [(20.0f32, 170.0f32), (card.x + 6.0, card.y + card.h - 6.0)] {
         scene.input_with(mut a, .Move { x: px, y: py }, paint, act)
         scene.input_with(mut a, .Down { x: px, y: py }, paint, act)
         scene.input_with(mut a, .Up { x: px, y: py }, paint, act)
         let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
-        assert scene.focused() == tune_field_id(.Second)
+        assert scene.focused() == card_field_id("tune", .Second)
     }
     type_in(mut scene, mut a, mut sh, "7")
     assert tuning_now(a) == "15 7 = 15 7"
-    click(mut scene, mut a, mut sh, tune_field_id(.First))
-    assert scene.focused() == tune_field_id(.First)
+    click(mut scene, mut a, mut sh, card_field_id("tune", .First))
+    assert scene.focused() == card_field_id("tune", .First)
     scene.close()
 }
 
@@ -175,7 +175,7 @@ test "Tab goes around the card and nowhere else" {
     ui.dispatch_with(mut scene, mut a, .OpenTune { tune: LIGHT }, paint, act)
     wait(mut scene, mut a, mut sh, 2u64)
     type_in(mut scene, mut a, mut sh, "5")
-    for want in [tune_part("first", "slider").child("hit"), tune_field_id(.Second), tune_part("second", "slider").child("hit"), tune_part("buttons", "reset"), tune_part("buttons", "cancel"), tune_part("buttons", "apply"), tune_field_id(.First)] {
+    for want in [tune_part("first", "slider").child("hit"), card_field_id("tune", .Second), tune_part("second", "slider").child("hit"), tune_part("buttons", "reset"), tune_part("buttons", "cancel"), tune_part("buttons", "apply"), card_field_id("tune", .First)] {
         tab(mut scene, mut a, mut sh)
         assert scene.focused() == want
     }
@@ -190,7 +190,7 @@ test "Tab goes around the card and nowhere else" {
     scene.close()
 }
 
-fn tune_part(row: str, name: str) -> ui.Id { ui.key("window").child("tune").child("side").child("card").child(row).child(name) }
+fn tune_part(row: str, name: str) -> ui.Id { card_id("tune").child(row).child(name) }
 
 test "colours are adjusted with the mouse and the keyboard" {
     let a = with_grey()
@@ -202,7 +202,7 @@ test "colours are adjusted with the mouse and the keyboard" {
     click(mut scene, mut a, mut sh, ui.key("window").child("menu").child("frame").child("list").child("item").index(32u64).child("hit"))
     assert tuning_now(a) == "0 0 = 0 0"
     wait(mut scene, mut a, mut sh, 2u64)
-    assert scene.focused() == tune_field_id(.First)
+    assert scene.focused() == card_field_id("tune", .First)
     type_in(mut scene, mut a, mut sh, "-25")
     assert tuning_now(a) == "-25 0 = -25 0" && level(mut a) == 36
     // A letter does nothing, and the next digit goes on from there.
@@ -225,7 +225,7 @@ test "colours are adjusted with the mouse and the keyboard" {
         assert scene.focused() == tune_part("first", "slider").child("hit")
     }
     tab(mut scene, mut a, mut sh)
-    assert scene.focused() == tune_field_id(.Second)
+    assert scene.focused() == card_field_id("tune", .Second)
     type_in(mut scene, mut a, mut sh, "50")
     scene.input_with(mut a, .Key { key: .Up }, paint, act)
     assert tuning_now(a) == "-20 51 = -20 51"
@@ -234,7 +234,7 @@ test "colours are adjusted with the mouse and the keyboard" {
     // The first slider from where it is to its right end, and past it.
     let r = scene.rect_of(tune_part("first", "slider").child("hit")) ?? ui.Rect.zero()
     let y = r.y + r.h * 0.5
-    assert r.w == TUNE_W - 2.0 * TUNE_PAD
+    assert r.w == CARD_ROOM
     let x = r.x + THUMB_PT * 0.5 + (r.w - THUMB_PT) * 0.4
     scene.input_with(mut a, .Move { x, y }, paint, act)
     scene.input_with(mut a, .Down { x, y }, paint, act)
@@ -247,7 +247,7 @@ test "colours are adjusted with the mouse and the keyboard" {
     scene.input_with(mut a, .Up { x: r.x + r.w + 40.0, y }, paint, act)
     let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
     // Typing goes to the number that was dragged, in its place, and Enter applies.
-    assert scene.focused() == tune_field_id(.First)
+    assert scene.focused() == card_field_id("tune", .First)
     type_in(mut scene, mut a, mut sh, "10")
     assert tuning_now(a) == "10 51 = 10 51"
     scene.input_with(mut a, .Key { key: .Enter }, paint, act)
@@ -282,7 +282,7 @@ test "Reset and Apply work with the mouse, and the transform frame waits" {
     assert a.grip() is .None && a.grabs() && a.look().frame is .None
     type_in(mut scene, mut a, mut sh, "33")
     click(mut scene, mut a, mut sh, tune_part("buttons", "reset"))
-    assert tuning_now(a) == "0 0 = 0 0" && scene.focused() == tune_field_id(.First)
+    assert tuning_now(a) == "0 0 = 0 0" && scene.focused() == card_field_id("tune", .First)
     type_in(mut scene, mut a, mut sh, "20")
     click(mut scene, mut a, mut sh, tune_part("buttons", "apply"))
     assert a.dialog is .Closed && a.doc.pixel(3, 4).r() == 151u8

@@ -1,0 +1,154 @@
+/// The card over the side panel where something is tried out on the image: an adjustment of the colours or a new palette. The
+/// canvas shows the result all the while.
+namespace bloodpix
+
+/// It covers the side panel from edge to edge, but nothing of the canvas.
+const CARD_W: f32 = 232.0
+const CARD_PAD: f32 = 16.0
+const CARD_GAP: f32 = 8.0
+/// The room inside it.
+const CARD_ROOM: f32 = CARD_W - 2.0 * CARD_PAD
+/// How far Shift and an arrow key take a number.
+const FAR_STEP: i64 = 10
+
+/// The ids of the card called `key` and of its controls, for giving them the keyboard.
+fn card_id(key: str) -> ui.Id { ui.key("window").child(key).child("side").child("card") }
+fn card_field_id(key: str, part: NumberPart) -> ui.Id { card_id(key).child(if part == .First { "first" } else { "second" }).child("head").child("value") }
+
+/// The name of the open card.
+fn App.card_key(a: App) -> str { if a.dialog is .Reduce { .. } { "reduce" } else { "tune" } }
+
+/// The button that Shift+Tab goes to from the first field.
+fn App.card_end_id(a: App) -> ui.Id { card_id(a.card_key()).child("buttons").child("apply") }
+
+/// Whether the card is open.
+pub fn App.is_trying(a: App) -> bool { a.dialog is .Tune { .. } | .Reduce { .. } }
+
+/// The card itself. `buttons` go at its end, and the last of them has to be "apply". Enter does what `apply` says.
+fn try_card(mut v: ui.View<Msg>, key: str, title: str, move apply: Msg, body: |mut ui.View<Msg>| -> (), buttons: |mut ui.View<Msg>| -> ()) {
+    v.stack(key, ui.Box { style: v.style(ui.Style { overlay: true, blocks_input: true }), w: .Fill, h: .Fill }) { mut v =>
+        v.key(.Escape, ui.Mods {}, Msg.CloseDialog)
+        v.key(.Enter, ui.Mods {}, apply.clone())
+        // Everything is dimmed but the canvas, whose colours have to be seen as they are.
+        v.col("rest", ui.Box { style: v.style(ui.Style { fade_enter: true, fade_exit: true }), w: .Fill, h: .Fill }) { mut v =>
+            shade(mut v, "top", .Fill, .Fixed { pt: TOP_H })
+            v.row("middle", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                shade(mut v, "tools", .Fixed { pt: TOOLS_W }, .Fill)
+                try_canvas(mut v)
+                shade(mut v, "panel", .Fixed { pt: PANEL_W }, .Fill)
+            }
+            shade(mut v, "status", .Fill, .Fixed { pt: STATUS_H })
+        }
+        let place = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: TOP_H + CARD_GAP, right: CARD_GAP, bottom: 0.0 } })
+        v.col("side", ui.Box { style: place, w: .Fill, h: .Fill, align: .End }) { mut v =>
+            v.col("card", ui.Box { style: float_style(mut v, 12.0, CARD_PAD, 8.0), w: .Fixed { pt: CARD_W }, h: .Hug, gap: 14.0 }) { mut v =>
+                v.describe_dialog()
+                v.text("title", title, text_style(mut v, 14.0, ui.FACE_SEMIBOLD, ink().text))
+                body(mut v)
+                v.row("buttons", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                    buttons(mut v)
+                    // Whatever takes presses is a stop for Tab, and so are the dimmed parts.
+                    v.on_key(.Tab, ui.Mods {}, Msg.GoRound { back: false })
+                }
+            }
+            keep_keyboard(mut v)
+        }
+    }
+}
+
+fn card_note(mut v: ui.View<Msg>, text: str) { v.text("note", text, text_style(mut v, 12.0, ui.FACE_REGULAR, ink().muted)) }
+
+fn shade(mut v: ui.View<Msg>, key: str, w: ui.Sizing, h: ui.Sizing) {
+    v.rect(key, ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.5)) }), w, h })
+    v.decorative()
+    keep_keyboard(mut v)
+}
+
+/// A press where nothing is takes the keyboard from the number field. This gives it back.
+fn keep_keyboard(mut v: ui.View<Msg>) {
+    v.on_input_masked(ui.InputMask.of(.Down)) { move _e => .Send(Msg.BackToNumber) }
+}
+
+/// Over the canvas, and as large. Any button drags the view and the wheel zooms, but nothing paints.
+fn try_canvas(mut v: ui.View<Msg>) {
+    v.rect("canvas", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
+    v.decorative()
+    v.on_input { move e =>
+        let (x, y, mods) = (e.x, e.y, ui.Mods {})
+        match move e.kind {
+            .Down { button: _, clicks: _ } => .Send(Msg.Down { button: .Middle, x, y, mods })
+            .Move => .Send(Msg.Move { x, y, mods })
+            .Up { button: _ } => .Send(Msg.Up { button: .Middle, x, y, mods })
+            .Cancel => .Send(Msg.Stop)
+            .Leave => .Send(Msg.Leave)
+            .Wheel { dx: _, dy, precise } => .Send(Msg.Wheel { x, y, steps: wheel_steps(dy, precise), mods })
+            _ => .Pass
+        }
+    }
+}
+
+/// The whole numbers from `low` to `high` along a slider, and the one it's at. If it `doubles`, each doubling is as long, so
+/// that small numbers have as much room as large ones. `low` is 1 then.
+@derive(Copy, Eq, Show)
+struct Scale { value: i64, low: i64, high: i64, doubles: bool = false }
+
+/// Where `n` is, from 0 to 1.
+fn Scale.place(s: Scale, n: i64) -> f32 {
+    if s.doubles { return n.to_f32().log2() / s.high.to_f32().log2() }
+    (n - s.low).to_f32() / (s.high - s.low).to_f32()
+}
+
+/// The number at a place from 0 to 1.
+fn Scale.at(s: Scale, place: f32) -> i64 {
+    if s.doubles { return (place * s.high.to_f32().log2()).exp2().round().to_i64() }
+    s.low + (place * (s.high - s.low).to_f32()).round().to_i64()
+}
+
+/// Where the filled part of the slider starts: at 0, or else at the low end.
+fn Scale.start(s: Scale) -> f32 { if s.low < 0 { s.place(0) } else { 0.0f32 } }
+
+/// A number: its name, a field for typing it, and a slider. `slide` gets where the slider is dragged, and whether it was let
+/// go. `step` gets how far an arrow key takes it.
+fn number_row(mut v: ui.View<Msg>, key: str, label: str, s: Scale, f: ui.TextField, part: NumberPart, slide: |i64, bool| -> Msg, step: |i64| -> Msg) {
+    let t = ink()
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            v.text_box("label", label, .Fill, .Hug, text_style(mut v, 12.5, ui.FACE_REGULAR, t.text))
+            v.text_field("value", label, f, ui.FieldSpec { w: .Fixed { pt: 52.0 }, h: .Fixed { pt: 26.0 }, style: field_style(mut v, "value", 12.5, true) }) { move change => Msg.EditNumber { part, change } }
+            step_keys(mut v, .Up, .Down, step)
+            if part == .First { v.on_key(.Tab, ui.Mods { shift: true }, Msg.GoRound { back: true }) }
+            v.on_input_masked(ui.InputMask.of(.Focus)) { move _e => .Send(Msg.AtNumber { part }) }
+        }
+        number_slider(mut v, label, s, slide, step)
+    }
+}
+
+/// Lets two keys step a number while the control declared last has the keyboard, and further with Shift.
+fn step_keys(mut v: ui.View<Msg>, more: ui.KeyIn, less: ui.KeyIn, step: |i64| -> Msg) {
+    for (key, by) in [(more, 1i64), (less, -1i64)] {
+        v.on_key(key, ui.Mods {}, step(by))
+        v.on_key(key, ui.Mods { shift: true }, step(by * FAR_STEP))
+    }
+}
+
+/// Once it's let go, the field above it gets the keyboard, so that a number can be typed and Enter applies.
+fn number_slider(mut v: ui.View<Msg>, label: str, s: Scale, slide: |i64, bool| -> Msg, step: |i64| -> Msg) {
+    let travel = CARD_ROOM - THUMB_PT
+    v.stack("slider", ui.Box { w: .Fixed { pt: CARD_ROOM }, h: .Fixed { pt: 24.0 } }) { mut v =>
+        let id = v.scope_id().child("hit")
+        v.rect("hit", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
+        v.describe_label(label)
+        v.describe_range(s.value.to_f32(), s.low.to_f32(), s.high.to_f32(), false, true)
+        v.on_drag { e =>
+            let next = s.at(std.num.clamp((e.x - e.rect.x - THUMB_PT * 0.5) / travel, 0.0f32, 1.0f32))
+            match e.kind {
+                .Cancel => .Some(slide(s.value, true))
+                .End => .Some(slide(next, true))
+                _ => if next == s.value { .None } else { .Some(slide(next, false)) }
+            }
+        }
+        step_keys(mut v, .Up, .Down, step)
+        step_keys(mut v, .Right, .Left, step)
+        slider_track(mut v, id, s.place(s.value), s.start(), travel)
+    }
+}

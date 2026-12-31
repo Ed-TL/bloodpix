@@ -120,9 +120,10 @@ fn corner_near(p: Point, exact: Option<Spot>) -> Point {
 
 /// Starts the tool at `p`, with the background colour if `second`. `shift` joins a stroke to the end of the last one.
 /// `exact` is the pointer's place on the image, in pixels. The lasso follows the pixel corners nearest to it.
-/// The transform tool moves what's selected this way, and `grab` starts the rest of what it does.
+/// The transform tool moves what's selected this way, and `grab` starts the rest of what it does. Neither starts anything
+/// while something is being tried out on the document.
 pub fn Tools.press(mut t: Tools, mut d: Document, p: Point, second: bool, shift: bool, exact: Option<Spot> = .None) -> Press {
-    if t.active() { return .Ignored }
+    if t.active() || d.is_trying() { return .Ignored }
     let inside = p.x >= 0 && p.y >= 0 && p.x < d.w && p.y < d.h
     if !inside && (t.tool == .Fill || t.tool == .Picker) { return .Ignored }
     if t.tool.selects() {
@@ -179,7 +180,7 @@ pub fn Tools.press(mut t: Tools, mut d: Document, p: Point, second: bool, shift:
 
 /// Starts dragging a grip of the transform tool's frame. `at` is the pointer's place on the image, in pixels.
 pub fn Tools.grab(mut t: Tools, d: Document, grip: Grip, at: Spot) -> Press {
-    if t.active() || d.selection.is_empty() { return .Ignored }
+    if t.active() || d.is_trying() || d.selection.is_empty() { return .Ignored }
     if d.active_read_only() { return .ReadOnly }
     let area = d.selection.area
     t.pull = .Some(Pull { grip, x: at.x, y: at.y, area, boxed: d.selection.is_box(), box: area, degrees: 0.0 })

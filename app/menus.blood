@@ -95,6 +95,7 @@ fn menu_groups(a: App) -> Vec<Vec<MenuItem>> {
             [
                 MenuItem { label: "Brightness and contrast…", msg: .OpenTune { tune: .Light { brightness: 0, contrast: 0 } } },
                 MenuItem { label: "Hue and saturation…", msg: .OpenTune { tune: .Tint { hue: 0, saturation: 0 } } },
+                MenuItem { label: "Generate palette…", msg: .OpenReduce },
             ],
         ]
         .Layer | .Row { .. } => [
@@ -225,7 +226,8 @@ fn dialog_layer(mut v: ui.View<Msg>, a: App) {
         .New { w, h } => new_dialog(mut v, a, w, h)
         .Canvas { w, h, at } => canvas_dialog(mut v, a, w, h, at)
         .Sprite { w, h, .. } => sprite_dialog(mut v, a, w, h)
-        .Tune { tune, .. } => tune_layer(mut v, a, tune)
+        .Tune { tune, .. } => tune_card(mut v, a, tune)
+        .Reduce { how, .. } => reduce_card(mut v, a, how)
         .Unsaved { next } => unsaved_dialog(mut v, a, next)
     }
 }

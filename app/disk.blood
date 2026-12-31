@@ -32,8 +32,9 @@ pub fn App.file_name(a: App) -> str { if a.path is .Some(p) { base_name(p) } els
 fn App.do_pending(mut a: App) -> bool needs { native.Dialogs, native.Clipboard, std.sys.Fs } {
     let done = std.mem.replace(mut a.share, false)
     if done { a.share_clip() }
-    // A file made during a gesture would miss the pixels being moved, so jobs wait for its end.
-    if !a.tools.active() && std.mem.take(mut a.job) is .Some(job) {
+    // A file made during a gesture would miss the pixels being moved, and one made while something is tried out would have
+    // that in it, so jobs wait for the end of both.
+    if !a.tools.active() && !a.doc.is_trying() && std.mem.take(mut a.job) is .Some(job) {
         a.run(job)
         // A new image or the copied size can have come up.
         a.fill_numbers()
