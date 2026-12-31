@@ -21,7 +21,7 @@ test "the canvas gets the typed size, and the picture stays at the chosen side" 
     assert a.dialog == .Canvas { w: "40", h: "30", at: pix.Pivot { x: 0, y: 0 } }
     // It has that size already.
     send(mut a, .Resize)
-    assert a.dialog.has_size() && a.doc.history.undo.len() == 1u64
+    assert a.dialog.has_numbers() && a.doc.history.undo.len() == 1u64
     send(mut a, .NewWidth { text: "48" })
     send(mut a, .NewHeight { text: "20" })
     send(mut a, .SetAnchor { at: pix.Pivot { x: 1, y: 2 } })
@@ -101,10 +101,10 @@ test "a size that can't be is explained, and changes nothing" {
         a.dialog = .Sprite { w: w.clone(), h: h.clone(), percent: "" }
         assert a.size_fault(w, h) is .Some(f) && f.starts_with(want)
         send(mut a, .Resize)
-        assert a.doc.w == 40 && a.dialog.has_size()
+        assert a.doc.w == 40 && a.dialog.has_numbers()
         a.dialog = .Canvas { w: w.clone(), h: h.clone(), at: pix.Pivot {} }
         send(mut a, .Resize)
-        assert a.doc.w == 40 && a.dialog.has_size()
+        assert a.doc.w == 40 && a.dialog.has_numbers()
     }
     for bad in ["", "x", "0", "-20", "9999999"] {
         send(mut a, .SpriteSize)
@@ -290,13 +290,13 @@ test "the dialog for a new image has its numbers also when it comes after a save
         drag(mut a, .Left, (3, 4), (3, 4), NONE)
         a.path = .Some(dir.join("cat.vkpx")?)
         send(mut a, .Ask { next: .New })
-        assert a.dialog is .Unsaved { .. } && !a.size_ready
+        assert a.dialog is .Unsaved { .. } && !a.numbers_ready
         send(mut a, .SaveFirst)
-        assert a.do_pending() && a.dialog.has_size() && a.size_fields.width.value == "40" && a.size_fields.width.selected() == "40"
-        send(mut a, .SizeOpen)
-        assert a.size_ready
+        assert a.do_pending() && a.dialog.has_numbers() && a.numbers.first.value == "40" && a.numbers.first.selected() == "40"
+        send(mut a, .NumbersOpen)
+        assert a.numbers_ready
         send(mut a, .CloseDialog)
-        assert !a.size_ready && a.size_fields.width.value == ""
+        assert !a.numbers_ready && a.numbers.first.value == ""
     }
 }
 

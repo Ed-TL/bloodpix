@@ -1,0 +1,292 @@
+/// The card for adjusting colours, by the messages the window sends and with the mouse and the keyboard.
+namespace bloodpix
+
+const LIGHT: pix.Tune = pix.Tune.Light { brightness: 0, contrast: 0 }
+const TINT: pix.Tune = pix.Tune.Tint { hue: 0, saturation: 0 }
+const MID: pix.Color = pix.Color { bits: 0xff646464u32 }
+
+/// What the card's fields show, and what they make of it.
+fn tuning_now(a: App) -> str {
+    let .Tune { tune, one, two } = a.dialog else { return "" }
+    let (x, y) = tune.numbers()
+    "$one $two = $x $y"
+}
+
+/// An editor with one grey pixel at 3, 4 and nothing to undo.
+fn with_grey() -> App {
+    let a = editor(1.0)
+    a.tools.fg = MID
+    drag(mut a, .Left, (3, 4), (3, 4), NONE)
+    a.doc.history = pix.History {}
+    a.doc.mark_saved()
+    a
+}
+
+/// The level of that pixel as it's drawn.
+fn level(mut a: App) -> i64 {
+    let _ = a.doc.take_damage()
+    a.doc.pixel(3, 4).r().to_i64()
+}
+
+test "what's applied is one step, and what's cancelled is none" {
+    let a = with_grey()
+    send(mut a, .OpenTune { tune: LIGHT })
+    assert tuning_now(a) == "0 0 = 0 0" && a.is_tuning() && a.doc.is_tuning()
+    send(mut a, .SlideTune { part: .First, value: 40, done: false })
+    assert level(mut a) == 202 && !a.doc.dirty()
+    send(mut a, .SlideTune { part: .First, value: 20, done: true })
+    assert level(mut a) == 151 && tuning_now(a) == "20 0 = 20 0"
+    send(mut a, .CloseDialog)
+    assert a.dialog is .Closed && !a.doc.is_drawing() && a.doc.pixel(3, 4) == MID && !a.doc.dirty()
+
+    send(mut a, .OpenTune { tune: LIGHT })
+    // The numbers from last time are gone.
+    assert tuning_now(a) == "0 0 = 0 0"
+    send(mut a, .StepTune { part: .First, by: 10 })
+    send(mut a, .StepTune { part: .Second, by: -100 })
+    send(mut a, .StepTune { part: .Second, by: -1 })
+    assert tuning_now(a) == "10 -100 = 10 -100"
+    send(mut a, .ApplyTune)
+    assert a.dialog is .Closed && a.doc.pixel(3, 4).r() == 154u8 && a.doc.history.undo_label() == .Some("Brightness and contrast")
+    send(mut a, .Undo)
+    assert a.doc.pixel(3, 4) == MID && !a.doc.dirty()
+    // Nothing tried, nothing to undo.
+    send(mut a, .OpenTune { tune: TINT })
+    send(mut a, .ApplyTune)
+    assert a.dialog is .Closed && !a.doc.dirty() && a.doc.history.can_redo()
+}
+
+test "typed numbers stay inside the limits, and half of one counts as nothing" {
+    let a = with_grey()
+    send(mut a, .OpenTune { tune: TINT })
+    for (part, text, want) in [
+        (NumberPart.First, "90", "90 0 = 90 0"), (NumberPart.First, "-", "- 0 = 0 0"), (NumberPart.First, "-9", "-9 0 = -9 0"),
+        (NumberPart.First, "-181", "-180 0 = -180 0"), (NumberPart.Second, "181", "-180 100 = -180 100"), (NumberPart.Second, "", "-180  = -180 0"),
+        (NumberPart.Second, "007", "-180 007 = -180 7"), (NumberPart.First, "4x", "-180 007 = -180 7"),
+        (NumberPart.First, "123456", "180 007 = 180 7"), (NumberPart.First, "-99999999999999999999999", "-180 007 = -180 7"), (NumberPart.First, "000090", "000090 007 = 90 7"),
+    ] {
+        a.type_tune(part, text.clone())
+        assert tuning_now(a) == want
+    }
+    send(mut a, .ResetTune)
+    assert tuning_now(a) == "0 0 = 0 0"
+}
+
+test "the card says which pixels change, and why it doesn't open" {
+    let a = layered(3u64, 1u64)
+    assert a.tune_note() == "Changes the active layer."
+    a.doc.select(pix.Selection.whole(40, 30))
+    assert a.tune_note() == "Changes the selected pixels of the active layer."
+    a.doc.select(pix.Selection {})
+    send(mut a, .ToggleLayer { index: 0u64 })
+    send(mut a, .ToggleLayer { index: 2u64 })
+    assert a.tune_note() == "Changes 3 layers."
+    send(mut a, .LockLayer { id: a.doc.layers[0].id, locked: true })
+    assert a.tune_note() == "Changes 2 layers. One more is hidden or locked, so it's left out."
+    send(mut a, .ShowLayer { id: a.doc.layers[1].id, visible: false })
+    assert a.tune_note() == "Changes one layer. 2 more are hidden or locked, so they're left out."
+    send(mut a, .OpenTune { tune: LIGHT })
+    assert a.is_tuning()
+    send(mut a, .CloseDialog)
+    send(mut a, .ShowLayer { id: a.doc.layers[2].id, visible: false })
+    send(mut a, .OpenTune { tune: LIGHT })
+    assert a.dialog is .Closed && a.notice is .Some(n) && n.bad && n.text == "Those layers are all hidden or locked, so they can't be changed."
+    send(mut a, .SelectLayer { index: 0u64 })
+    send(mut a, .OpenTune { tune: LIGHT })
+    assert a.dialog is .Closed && a.notice is .Some(n) && n.text == "A is locked, so it can't be changed."
+}
+
+test "closing the window in the middle of an adjustment drops only the adjustment" {
+    for changed in [false, true] {
+        let a = with_grey()
+        if changed { drag(mut a, .Left, (9, 9), (9, 9), NONE) }
+        send(mut a, .OpenTune { tune: LIGHT })
+        send(mut a, .SlideTune { part: .First, value: 40, done: true })
+        let _ = a.doc.take_damage()
+        send(mut a, .Ask { next: .Quit })
+        if changed {
+            assert a.dialog == .Unsaved { next: .Quit } && !a.doc.is_drawing() && a.doc.pixel(3, 4) == MID
+        } else {
+            assert a.job == .Some(.Quit) && a.dialog is .Closed && !a.doc.is_drawing() && a.doc.pixel(3, 4) == MID
+        }
+    }
+}
+
+test "the view moves and zooms during an adjustment, and nothing is painted" {
+    let a = with_grey()
+    let scene = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    wait(mut scene, mut a, mut sh, 1u64)
+    ui.dispatch_with(mut scene, mut a, .OpenTune { tune: LIGHT }, paint, act)
+    wait(mut scene, mut a, mut sh, 2u64)
+    // The canvas area begins to the right of the tools and under the top bar.
+    let (x, y) = (TOOLS_W + 200.0, TOP_H + 150.0)
+    let was = a.view.to
+    scene.input_with(mut a, .Move { x, y }, paint, act)
+    scene.input_with(mut a, .Down { x, y }, paint, act)
+    scene.input_with(mut a, .Move { x: x + 30.0, y: y + 12.0 }, paint, act)
+    scene.input_with(mut a, .Up { x: x + 30.0, y: y + 12.0 }, paint, act)
+    assert a.view.to == (pix.Pose { x: was.x + 30.0, y: was.y + 12.0, ..was }) && a.held is .None && !a.panning
+    assert a.look().cursor is .None
+    scene.input_with(mut a, .Wheel { x, y, dy: -40.0, notch: true }, paint, act)
+    assert a.view.to.zoom > was.zoom && a.is_tuning() && a.doc.history.undo.is_empty()
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    // The keyboard is still, or again, in the field.
+    type_in(mut scene, mut a, mut sh, "15")
+    assert tuning_now(a) == "15 0 = 15 0"
+    // Tools and layers can't be reached.
+    let tool = a.tools.tool
+    for spot in [(20.0f32, 170.0f32), (780.0f32, 620.0f32), (60.0f32, 20.0f32)] {
+        scene.input_with(mut a, .Move { x: spot.0, y: spot.1 }, paint, act)
+        scene.input_with(mut a, .Down { x: spot.0, y: spot.1 }, paint, act)
+        scene.input_with(mut a, .Up { x: spot.0, y: spot.1 }, paint, act)
+    }
+    assert a.tools.tool == tool && a.menu is .Closed && a.is_tuning()
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    // Nor do presses there, or between the card's controls, take the keyboard from the field that had it.
+    tab(mut scene, mut a, mut sh)
+    tab(mut scene, mut a, mut sh)
+    let card = scene.rect_of(ui.key("window").child("tune").child("side").child("card")) ?? ui.Rect.zero()
+    for (px, py) in [(20.0f32, 170.0f32), (card.x + 6.0, card.y + card.h - 6.0)] {
+        scene.input_with(mut a, .Move { x: px, y: py }, paint, act)
+        scene.input_with(mut a, .Down { x: px, y: py }, paint, act)
+        scene.input_with(mut a, .Up { x: px, y: py }, paint, act)
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+        assert scene.focused() == tune_field_id(.Second)
+    }
+    type_in(mut scene, mut a, mut sh, "7")
+    assert tuning_now(a) == "15 7 = 15 7"
+    click(mut scene, mut a, mut sh, tune_field_id(.First))
+    assert scene.focused() == tune_field_id(.First)
+    scene.close()
+}
+
+fn tab(mut scene: ui.Scene<Msg>, mut a: App, mut sh: ui.FakeShell) {
+    scene.input_with(mut a, .Key { key: .Tab }, paint, act)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+}
+
+test "Tab goes around the card and nowhere else" {
+    let a = with_grey()
+    let scene = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
+    let sh = ui.FakeShell {}
+    wait(mut scene, mut a, mut sh, 1u64)
+    ui.dispatch_with(mut scene, mut a, .OpenTune { tune: LIGHT }, paint, act)
+    wait(mut scene, mut a, mut sh, 2u64)
+    type_in(mut scene, mut a, mut sh, "5")
+    for want in [tune_part("first", "slider").child("hit"), tune_field_id(.Second), tune_part("second", "slider").child("hit"), tune_part("buttons", "reset"), tune_part("buttons", "cancel"), tune_part("buttons", "apply"), tune_field_id(.First)] {
+        tab(mut scene, mut a, mut sh)
+        assert scene.focused() == want
+    }
+    // The number is selected again, so that typing replaces it.
+    type_in(mut scene, mut a, mut sh, "8")
+    assert tuning_now(a) == "8 0 = 8 0"
+    for want in [tune_part("buttons", "apply"), tune_part("buttons", "cancel")] {
+        scene.input_with(mut a, .Key { key: .Tab, mods: ui.Mods { shift: true } }, paint, act)
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+        assert scene.focused() == want
+    }
+    scene.close()
+}
+
+fn tune_part(row: str, name: str) -> ui.Id { ui.key("window").child("tune").child("side").child("card").child(row).child(name) }
+
+test "colours are adjusted with the mouse and the keyboard" {
+    let a = with_grey()
+    let scene = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    wait(mut scene, mut a, mut sh, 1u64)
+    click(mut scene, mut a, mut sh, ui.key("window").child("frame").child("top").child("menus").child("Image"))
+    click(mut scene, mut a, mut sh, ui.key("window").child("menu").child("frame").child("list").child("item").index(32u64).child("hit"))
+    assert tuning_now(a) == "0 0 = 0 0"
+    wait(mut scene, mut a, mut sh, 2u64)
+    assert scene.focused() == tune_field_id(.First)
+    type_in(mut scene, mut a, mut sh, "-25")
+    assert tuning_now(a) == "-25 0 = -25 0" && level(mut a) == 36
+    // A letter does nothing, and the next digit goes on from there.
+    type_in(mut scene, mut a, mut sh, "x")
+    scene.input_with(mut a, .Key { key: .Backspace }, paint, act)
+    type_in(mut scene, mut a, mut sh, "0")
+    assert tuning_now(a) == "-20 0 = -20 0"
+    for (key, shift, want) in [(ui.KeyIn.Up, false, "-19 0 = -19 0"), (ui.KeyIn.Up, true, "-9 0 = -9 0"), (ui.KeyIn.Down, false, "-10 0 = -10 0"), (ui.KeyIn.Down, true, "-20 0 = -20 0")] {
+        scene.input_with(mut a, .Key { key, mods: ui.Mods { shift } }, paint, act)
+        assert tuning_now(a) == want
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    }
+    // The slider is next, and has more arrow keys.
+    tab(mut scene, mut a, mut sh)
+    assert scene.focused() == tune_part("first", "slider").child("hit")
+    for (key, shift, want) in [(ui.KeyIn.Right, false, "-19 0 = -19 0"), (ui.KeyIn.Up, false, "-18 0 = -18 0"), (ui.KeyIn.Left, true, "-28 0 = -28 0"), (ui.KeyIn.Down, false, "-29 0 = -29 0"), (ui.KeyIn.Right, true, "-19 0 = -19 0"), (ui.KeyIn.Left, false, "-20 0 = -20 0")] {
+        scene.input_with(mut a, .Key { key, mods: ui.Mods { shift } }, paint, act)
+        assert tuning_now(a) == want
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+        assert scene.focused() == tune_part("first", "slider").child("hit")
+    }
+    tab(mut scene, mut a, mut sh)
+    assert scene.focused() == tune_field_id(.Second)
+    type_in(mut scene, mut a, mut sh, "50")
+    scene.input_with(mut a, .Key { key: .Up }, paint, act)
+    assert tuning_now(a) == "-20 51 = -20 51"
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+
+    // The first slider from where it is to its right end, and past it.
+    let r = scene.rect_of(tune_part("first", "slider").child("hit")) ?? ui.Rect.zero()
+    let y = r.y + r.h * 0.5
+    assert r.w == TUNE_W - 2.0 * TUNE_PAD
+    let x = r.x + THUMB_PT * 0.5 + (r.w - THUMB_PT) * 0.4
+    scene.input_with(mut a, .Move { x, y }, paint, act)
+    scene.input_with(mut a, .Down { x, y }, paint, act)
+    assert tuning_now(a) == "-20 51 = -20 51"
+    for (to, want) in [(r.x + r.w * 0.5, "0 51 = 0 51"), (r.x + r.w + 40.0, "100 51 = 100 51")] {
+        scene.input_with(mut a, .Move { x: to, y }, paint, act)
+        assert tuning_now(a) == want
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    }
+    scene.input_with(mut a, .Up { x: r.x + r.w + 40.0, y }, paint, act)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    // Typing goes to the number that was dragged, in its place, and Enter applies.
+    assert scene.focused() == tune_field_id(.First)
+    type_in(mut scene, mut a, mut sh, "10")
+    assert tuning_now(a) == "10 51 = 10 51"
+    scene.input_with(mut a, .Key { key: .Enter }, paint, act)
+    assert a.dialog is .Closed && a.doc.history.undo.len() == 1u64 && a.doc.pixel(3, 4).r() == 111u8
+    wait(mut scene, mut a, mut sh, 4u64)
+    assert scene.focused() == canvas_id()
+
+    // Escape takes it back, and so does the button.
+    for leave in [ui.key("window"), tune_part("buttons", "cancel")] {
+        ui.dispatch_with(mut scene, mut a, .OpenTune { tune: TINT }, paint, act)
+        wait(mut scene, mut a, mut sh, if leave == ui.key("window") { 5u64 } else { 6u64 })
+        type_in(mut scene, mut a, mut sh, "90")
+        assert tuning_now(a) == "90 0 = 90 0"
+        if leave == ui.key("window") { scene.input_with(mut a, .Key { key: .Escape }, paint, act) } else { click(mut scene, mut a, mut sh, leave) }
+        assert a.dialog is .Closed && !a.doc.is_drawing() && a.doc.history.undo.len() == 1u64
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    }
+    scene.close()
+}
+
+test "Reset and Apply work with the mouse, and the transform frame waits" {
+    let a = with_grey()
+    a.doc.select(pix.Selection.whole(40, 30))
+    a.tools.tool = .Transform
+    let scene = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
+    let sh = ui.FakeShell {}
+    wait(mut scene, mut a, mut sh, 1u64)
+    ui.dispatch_with(mut scene, mut a, .OpenTune { tune: LIGHT }, paint, act)
+    wait(mut scene, mut a, mut sh, 2u64)
+    // On the frame's corner, which would be a grip.
+    send(mut a, .Move { x: 100.0, y: 50.0, mods: NONE })
+    assert a.grip() is .None && a.grabs() && a.look().frame is .None
+    type_in(mut scene, mut a, mut sh, "33")
+    click(mut scene, mut a, mut sh, tune_part("buttons", "reset"))
+    assert tuning_now(a) == "0 0 = 0 0" && scene.focused() == tune_field_id(.First)
+    type_in(mut scene, mut a, mut sh, "20")
+    click(mut scene, mut a, mut sh, tune_part("buttons", "apply"))
+    assert a.dialog is .Closed && a.doc.pixel(3, 4).r() == 151u8
+    send(mut a, .Move { x: 100.0, y: 50.0, mods: NONE })
+    assert a.grip() is .Some(_) && a.look().frame is .Some(_)
+    scene.close()
+}

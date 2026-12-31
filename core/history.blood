@@ -27,6 +27,8 @@ pub enum Action {
     /// Gives the document another size. `held` has the images from before while it has that size, and `selection` is what
     /// was selected then. Nothing is selected afterwards.
     Resize { w: i64, h: i64, how: Fitting, selection: Selection, held: Vec<Image> }
+    /// Trades the pixels in `area` of a layer for the held ones. Doing it again undoes it.
+    Trade { layer: u64, area: Rect, held: Image }
     /// Several actions as one step, in the order they're done.
     Many { parts: Vec<Action> }
 }
@@ -60,6 +62,7 @@ pub fn Action.bytes(a: Action) -> u64 {
         .Props { before, after, .. } => before.name.len() + after.name.len()
         .Flip { .. } => 0u64
         .Resize { selection, held, .. } => selection.bytes() + image_bytes(held)
+        .Trade { held, .. } => held.px.len() * 4u64
         .Many { parts } => all_bytes(parts)
     }
 }

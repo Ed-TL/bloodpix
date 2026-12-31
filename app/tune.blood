@@ -1,0 +1,227 @@
+/// Adjusting colours: the card over the side panel, and what its controls do. The canvas shows the result all the while.
+namespace bloodpix
+
+/// It covers the side panel from edge to edge, but nothing of the canvas.
+const TUNE_W: f32 = 232.0
+const TUNE_PAD: f32 = 16.0
+const TUNE_GAP: f32 = 8.0
+/// How far Shift and an arrow key take a number.
+const FAR_STEP: i64 = 10
+
+/// The fields' ids, for giving them the keyboard.
+fn tune_field_id(part: NumberPart) -> ui.Id {
+    ui.key("window").child("tune").child("side").child("card").child(if part == .First { "first" } else { "second" }).child("head").child("value")
+}
+
+fn tune_apply_id() -> ui.Id { ui.key("window").child("tune").child("side").child("card").child("buttons").child("apply") }
+
+fn tune_layer(mut v: ui.View<Msg>, a: App, tune: pix.Tune) {
+    let t = ink()
+    v.stack("tune", ui.Box { style: v.style(ui.Style { overlay: true, blocks_input: true }), w: .Fill, h: .Fill }) { mut v =>
+        v.key(.Escape, ui.Mods {}, Msg.CloseDialog)
+        v.key(.Enter, ui.Mods {}, Msg.ApplyTune)
+        // Everything is dimmed but the canvas, whose colours have to be seen as they are.
+        v.col("rest", ui.Box { style: v.style(ui.Style { fade_enter: true, fade_exit: true }), w: .Fill, h: .Fill }) { mut v =>
+            shade(mut v, "top", .Fill, .Fixed { pt: TOP_H })
+            v.row("middle", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                shade(mut v, "tools", .Fixed { pt: TOOLS_W }, .Fill)
+                tune_canvas(mut v)
+                shade(mut v, "panel", .Fixed { pt: PANEL_W }, .Fill)
+            }
+            shade(mut v, "status", .Fill, .Fixed { pt: STATUS_H })
+        }
+        let place = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: TOP_H + TUNE_GAP, right: TUNE_GAP, bottom: 0.0 } })
+        v.col("side", ui.Box { style: place, w: .Fill, h: .Fill, align: .End }) { mut v =>
+            v.col("card", ui.Box { style: float_style(mut v, 12.0, TUNE_PAD, 8.0), w: .Fixed { pt: TUNE_W }, h: .Hug, gap: 14.0 }) { mut v =>
+                v.describe_dialog()
+                v.text("title", tune.label(), text_style(mut v, 14.0, ui.FACE_SEMIBOLD, t.text))
+                let (one, two) = tune.numbers()
+                let (most, more) = tune.limits()
+                let tint = tune is .Tint { .. }
+                tune_number_row(mut v, "first", if tint { "Hue" } else { "Brightness" }, one, most, a.numbers.first, .First)
+                tune_number_row(mut v, "second", if tint { "Saturation" } else { "Contrast" }, two, more, a.numbers.second, .Second)
+                v.text("note", a.tune_note(), text_style(mut v, 12.0, ui.FACE_REGULAR, t.muted))
+                v.row("buttons", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                    dialog_button(mut v, "reset", "Reset", .Secondary, tune.is_idle(), Msg.ResetTune)
+                    v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+                    dialog_button(mut v, "cancel", "Cancel", .Secondary, false, Msg.CloseDialog)
+                    dialog_button(mut v, "apply", "Apply", .Primary, false, Msg.ApplyTune)
+                    // Whatever takes presses is a stop for Tab, and so are the dimmed parts.
+                    v.on_key(.Tab, ui.Mods {}, Msg.GoRound { back: false })
+                }
+            }
+            keep_keyboard(mut v)
+        }
+    }
+}
+
+fn shade(mut v: ui.View<Msg>, key: str, w: ui.Sizing, h: ui.Sizing) {
+    v.rect(key, ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.5)) }), w, h })
+    v.decorative()
+    keep_keyboard(mut v)
+}
+
+/// A press where nothing is takes the keyboard from the number field. This gives it back.
+fn keep_keyboard(mut v: ui.View<Msg>) {
+    v.on_input_masked(ui.InputMask.of(.Down)) { move _e => .Send(Msg.BackToNumber) }
+}
+
+/// Over the canvas, and as large. Any button drags the view and the wheel zooms, but nothing paints.
+fn tune_canvas(mut v: ui.View<Msg>) {
+    v.rect("canvas", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
+    v.decorative()
+    v.on_input { move e =>
+        let (x, y, mods) = (e.x, e.y, ui.Mods {})
+        match move e.kind {
+            .Down { button: _, clicks: _ } => .Send(Msg.Down { button: .Middle, x, y, mods })
+            .Move => .Send(Msg.Move { x, y, mods })
+            .Up { button: _ } => .Send(Msg.Up { button: .Middle, x, y, mods })
+            .Cancel => .Send(Msg.Stop)
+            .Leave => .Send(Msg.Leave)
+            .Wheel { dx: _, dy, precise } => .Send(Msg.Wheel { x, y, steps: wheel_steps(dy, precise), mods })
+            _ => .Pass
+        }
+    }
+}
+
+/// One of the numbers: its name, a field for typing it, and a slider with 0 in the middle.
+fn tune_number_row(mut v: ui.View<Msg>, key: str, label: str, value: i64, most: i64, f: ui.TextField, part: NumberPart) {
+    let t = ink()
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            v.text_box("label", label, .Fill, .Hug, text_style(mut v, 12.5, ui.FACE_REGULAR, t.text))
+            v.text_field("value", label, f, ui.FieldSpec { w: .Fixed { pt: 52.0 }, h: .Fixed { pt: 26.0 }, style: field_style(mut v, "value", 12.5, true) }) { move change => Msg.EditNumber { part, change } }
+            step_keys(mut v, part, .Up, .Down)
+            if part == .First { v.on_key(.Tab, ui.Mods { shift: true }, Msg.GoRound { back: true }) }
+            v.on_input_masked(ui.InputMask.of(.Focus)) { move _e => .Send(Msg.AtNumber { part }) }
+        }
+        tune_slider(mut v, label, value, most, part)
+    }
+}
+
+/// Lets two keys step a number while the control declared last has the keyboard, and further with Shift.
+fn step_keys(mut v: ui.View<Msg>, part: NumberPart, more: ui.KeyIn, less: ui.KeyIn) {
+    for (key, by) in [(more, 1i64), (less, -1i64)] {
+        v.on_key(key, ui.Mods {}, Msg.StepTune { part, by })
+        v.on_key(key, ui.Mods { shift: true }, Msg.StepTune { part, by: by * FAR_STEP })
+    }
+}
+
+/// Once it's let go, the field above it gets the keyboard, so that a number can be typed and Enter applies.
+fn tune_slider(mut v: ui.View<Msg>, label: str, value: i64, most: i64, part: NumberPart) {
+    let width = TUNE_W - 2.0 * TUNE_PAD
+    let travel = width - THUMB_PT
+    v.stack("slider", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 24.0 } }) { mut v =>
+        let id = v.scope_id().child("hit")
+        v.rect("hit", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
+        v.describe_label(label)
+        v.describe_range(value.to_f32(), -most.to_f32(), most.to_f32(), false, true)
+        v.on_drag { e =>
+            let at = std.num.clamp((e.x - e.rect.x - THUMB_PT * 0.5) / travel, 0.0f32, 1.0f32)
+            let next = (at * (2 * most).to_f32()).round().to_i64() - most
+            match e.kind {
+                .Cancel => .Some(Msg.SlideTune { part, value, done: true })
+                .End => .Some(Msg.SlideTune { part, value: next, done: true })
+                _ => if next == value { .None } else { .Some(Msg.SlideTune { part, value: next, done: false }) }
+            }
+        }
+        step_keys(mut v, part, .Up, .Down)
+        step_keys(mut v, part, .Right, .Left)
+        slider_track(mut v, id, (value + most).to_f32() / (2 * most).to_f32(), 0.5, travel)
+    }
+}
+
+/// Which pixels it changes.
+fn App.tune_note(a: App) -> str {
+    let ids = a.chosen_layers()
+    let left: u64 = 0
+    for l in a.doc.layers { if ids.contains(l.id) && l.read_only() { left += 1u64 } }
+    let n = ids.len() - left
+    let what = if ids.len() == 1u64 { "the active layer" } else if n == 1u64 { "one layer" } else { "$n layers" }
+    let out = if a.doc.selection.is_empty() { "Changes $what." } else { "Changes the selected pixels of $what." }
+    if left == 0u64 { return out }
+    if left == 1u64 { "$out One more is hidden or locked, so it's left out." } else { "$out $left more are hidden or locked, so they're left out." }
+}
+
+// ---- What it does
+
+pub fn App.is_tuning(a: App) -> bool { a.dialog is .Tune { .. } }
+
+/// The field that has or gets the keyboard in the open dialog.
+fn App.number_id(a: App) -> ui.Id { if a.is_tuning() { tune_field_id(a.numbers_at) } else { new_width_id() } }
+
+fn App.open_tune(mut a: App, tune: pix.Tune) {
+    if a.tools.active() || a.is_typing() { return }
+    let ids = a.chosen_layers()
+    if !a.doc.begin_tune(ids, tune) {
+        if ids.len() == 1u64 { return a.refuse("changed") }
+        return a.say("Those layers are all hidden or locked, so they can't be changed.", true)
+    }
+    a.set_tune(tune)
+}
+
+fn App.set_tune(mut a: App, tune: pix.Tune) {
+    let (one, two) = tune.numbers()
+    a.dialog = .Tune { tune, one: "$one", two: "$two" }
+    a.doc.tune(tune)
+}
+
+/// The adjustment with another number in one place.
+fn App.tune_to(a: App, part: NumberPart, value: i64) -> Option<pix.Tune> {
+    let .Tune { tune, .. } = a.dialog else { return .None }
+    let (one, two) = tune.numbers()
+    .Some(if part == .First { tune.with(value, two) } else { tune.with(one, value) })
+}
+
+fn App.slide_tune(mut a: App, part: NumberPart, value: i64, done: bool) {
+    let .Some(next) = a.tune_to(part, value) else { return }
+    a.set_tune(next)
+    a.numbers_at = part
+    if done { a.numbers_ready = false }
+}
+
+fn App.step_tune(mut a: App, part: NumberPart, by: i64) {
+    let .Tune { tune, .. } = a.dialog else { return }
+    let (one, two) = tune.numbers()
+    let .Some(next) = a.tune_to(part, (if part == .First { one } else { two }) + by) else { return }
+    a.set_tune(next)
+}
+
+fn App.reset_tune(mut a: App) {
+    let .Tune { tune, .. } = a.dialog else { return }
+    a.set_tune(tune.with(0, 0))
+    a.numbers_at = .First
+    a.numbers_ready = false
+}
+
+fn App.apply_tune(mut a: App) {
+    if !a.is_tuning() { return }
+    a.stop_gesture()
+    a.doc.end_stroke()
+    a.dialog = .Closed
+}
+
+/// Takes what was typed into a field. A number past the limit becomes the limit.
+fn App.type_tune(mut a: App, part: NumberPart, move text: str) {
+    let .Some(n) = tune_number(text) else { return }
+    let .Some(next) = a.tune_to(part, n) else { return }
+    let .Tune { one, two, .. } = a.dialog.clone() else { return }
+    let (x, y) = next.numbers()
+    let got = if part == .First { x } else { y }
+    let shown = if got == n { text.clone() } else { "$got" }
+    a.dialog = if part == .First { .Tune { tune: next, one: move shown, two: move two } } else { .Tune { tune: next, one: move one, two: move shown } }
+    a.doc.tune(next)
+}
+
+/// A whole number as it's typed, also below 0. Nothing yet, or only the sign, counts as 0. How large it is hardly matters
+/// past the limits, so it stops growing there.
+fn tune_number(text: str) -> Option<i64> {
+    let below = text.starts_with("-")
+    let n: i64 = 0
+    for i in (if below { 1u64 } else { 0u64 })..text.len() {
+        let b = text.byte(i)
+        if b < 48u8 || b > 57u8 { return .None }
+        n = std.num.min(n * 10 + (b - 48u8).to_i64(), 99_999i64)
+    }
+    .Some(if below { -n } else { n })
+}

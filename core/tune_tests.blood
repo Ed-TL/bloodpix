@@ -1,0 +1,263 @@
+/// Adjusting colours: the same results as vkpix, on the right pixels, as one undo step.
+namespace pix
+
+/// Pure green.
+const LEAF: Color = Color { bits: 0xff00ff00u32 }
+
+fn light(brightness: i64, contrast: i64) -> Tune { .Light { brightness, contrast } }
+fn hued(hue: i64, saturation: i64) -> Tune { .Tint { hue, saturation } }
+
+/// What one colour becomes.
+fn tuned(c: Color, t: Tune) -> Color {
+    let out = [0u32]
+    tune_row(t, [c.bits], mut out)
+    Color { bits: out[0] }
+}
+
+/// Colours from all over: a grid of them with every alpha but 0, and 20 000 mixed ones.
+fn many_colors() -> Vec<u32> {
+    let out: Vec<u32> = []
+    for r in 0u32..18u32 { for g in 0u32..18u32 { for b in 0u32..18u32 {
+        let (x, y, z) = (r * 15u32, g * 15u32, b * 15u32)
+        out.push(x | (y << 8u32) | (z << 16u32) | ((1u32 + (x + y + z) % 255u32) << 24u32))
+    } } }
+    let n: u32 = 1
+    for _ in 0i64..20_000 {
+        n = n.wrapping_mul(1664525u32).wrapping_add(1013904223u32)
+        out.push((n >> 24u32) | (((n >> 16u32) & 255u32) << 8u32) | (((n >> 8u32) & 255u32) << 16u32) | 0xff000000u32)
+    }
+    out
+}
+
+fn sum_after(colors: Vec<u32>, t: Tune) -> u32 {
+    let m = Image { w: colors.len().to_i64(), h: 1, px: Vec.filled<u32>(colors.len(), 0u32) }
+    tune_row(t, colors, mut m.px)
+    std.hash.crc32(bytes_of(m))
+}
+
+// The sums are of what vkpix's own `adjustColor` makes of the same colours.
+test "brightness and contrast give what vkpix gives" {
+    let colors = many_colors()
+    for (b, c, want) in [
+        (1i64, 0i64, 0xf1b5f986u32), (-1i64, 0i64, 0xf895948eu32), (37i64, 0i64, 0x07bfe511u32), (-63i64, 0i64, 0x15cc9b03u32)
+        (100i64, 0i64, 0x7300cb8au32), (-100i64, 0i64, 0x2305a23cu32), (0i64, 1i64, 0x65588929u32), (0i64, -1i64, 0xe92af362u32)
+        (0i64, 45i64, 0x8b3d6ef6u32), (0i64, -45i64, 0x580b5e9du32), (0i64, 100i64, 0x7dd4a610u32), (0i64, -100i64, 0x6c95d4d7u32)
+        (25i64, -30i64, 0xc49da102u32), (-25i64, 30i64, 0xaacf3d60u32), (99i64, 99i64, 0x48319830u32)
+    ] {
+        assert sum_after(colors, light(b, c)) == want
+    }
+}
+
+test "hue and saturation give what vkpix gives" {
+    let colors = many_colors()
+    for (h, s, want) in [
+        (1i64, 0i64, 0x7a9d79a0u32), (-1i64, 0i64, 0xc14be603u32), (60i64, 0i64, 0xcadad3b7u32), (-60i64, 0i64, 0xf2e8c731u32)
+        (120i64, 0i64, 0xdd5fc3e4u32), (180i64, 0i64, 0xa31dd66au32), (-180i64, 0i64, 0xa31dd66au32), (179i64, 0i64, 0xf1f6c39du32)
+        (0i64, 1i64, 0x56bc57e8u32), (0i64, -1i64, 0x5306e04au32), (0i64, 50i64, 0xb0ad098du32), (0i64, -50i64, 0xb6455f58u32)
+        (0i64, 100i64, 0x4eb37de9u32), (0i64, -100i64, 0xbd281d27u32), (33i64, -20i64, 0x11a8ef54u32), (-77i64, 85i64, 0x9927460du32)
+    ] {
+        assert sum_after(colors, hued(h, s)) == want
+    }
+}
+
+test "some adjustments that can be told by eye" {
+    for (from, t, want) in [
+        (Color.rgba(10u8, 20u8, 30u8, 128u8), light(100, 0), Color.rgba(255u8, 255u8, 255u8, 128u8)),
+        (Color.rgba(250u8, 240u8, 230u8, 64u8), light(-100, 0), Color.rgba(0u8, 0u8, 0u8, 64u8)),
+        (Color.rgba(0u8, 128u8, 255u8, 128u8), light(0, -100), Color.rgba(128u8, 128u8, 128u8, 128u8)),
+        (RED, hued(120, 0), LEAF), (RED, hued(-120, 0), BLUE), (RED, hued(0, -100), Color.rgba(128u8, 128u8, 128u8, 255u8)),
+        (GREY, hued(90, 100), GREY), (WHITE, hued(90, 100), WHITE), (BLACK, light(0, 100), BLACK),
+    ] {
+        assert tuned(from, t) == want
+    }
+    // Clear pixels have no colour to adjust, whatever is in them.
+    for t in [light(50, 50), hued(50, 50)] { for c in [CLEAR, Color { bits: 0x00123456u32 }] { assert tuned(c, t) == c } }
+}
+
+test "numbers stay inside their limits" {
+    assert light(0, 0).with(250, -101) == light(100, -100)
+    assert hued(0, 0).with(-500, 101) == hued(-180, 100)
+    // Also when they come some other way.
+    for (t, most) in [(light(110, 100), light(100, 100)), (hued(-900, 100_000), hued(-180, 100)), (light(i64.MIN, i64.MAX), light(-100, 100))] {
+        let d = numbered(5, 4)
+        let want = expected(d, 0u64, most)
+        let id = d.layers[0].id
+        assert d.begin_tune([id], t)
+        d.end_stroke()
+        assert d.layers[0].image.px == want
+    }
+    assert light(3, 0).is_idle() == false && hued(0, 0).is_idle() && light(5, 6).numbers() == (5i64, 6i64)
+}
+
+/// Every pixel of layer `at`, adjusted where something is selected or everywhere if nothing is.
+fn expected(d: Document, at: u64, t: Tune) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for y in 0i64..d.h { for x in 0i64..d.w {
+        let p = d.layers[at].image.at(x, y)
+        out.push(if d.selection.is_empty() || d.selection.has(x, y) { tuned(p, t).bits } else { p.bits })
+    } }
+    out
+}
+
+test "an adjustment is one undo step, whatever was tried on the way" {
+    let d = stack(3u64)
+    d.set_active(1u64)
+    d.history = History {}
+    d.mark_saved()
+    let was = all_of(d)
+    let want = [expected(d, 0u64, hued(40, 20)), expected(d, 2u64, hued(40, 20))]
+    assert d.begin_tune(ids_of(d, [0u64, 2u64]), hued(0, 0)) && d.is_tuning() && d.is_drawing()
+    for t in [hued(-80, 100), hued(0, -100), hued(0, 0), hued(40, 20)] {
+        d.tune(t)
+        let _ = d.take_damage()
+    }
+    assert !d.dirty() && d.history.undo.is_empty()
+    d.end_stroke()
+    assert !d.is_tuning() && !d.is_drawing() && d.dirty() && d.history.undo_label() == .Some("Hue and saturation")
+    assert d.layers[0].image.px == want[0] && d.layers[2].image.px == want[1]
+    assert d.layers[1].image.px == stack(3u64).layers[1].image.px
+    assert_steps(mut d, was)
+}
+
+test "only the selected pixels are adjusted, and the step holds no more than their box" {
+    let d = numbered(20, 16)
+    d.select(boxed(20, 16, pt(3, 4), pt(9, 8)))
+    let hole = d.selection.clone()
+    hole.mask[hole.index(5, 5)] = 0u8
+    hole.count -= 1u64
+    d.select(move hole)
+    let want = expected(d, 0u64, light(30, -10))
+    let id = d.layers[0].id
+    assert d.begin_tune([id], light(30, -10))
+    d.end_stroke()
+    assert d.layers[0].image.px == want
+    assert d.history.undo[0].bytes <= 64u64 + 7u64 * 5u64 * 4u64
+    assert d.undo() && looks(d) == looks(numbered(20, 16)) && d.selection.count == 34u64
+}
+
+test "the step holds only the box of what became different" {
+    let d = Document.new(300, 200)
+    dot(mut d, 40, 50, RED)
+    dot(mut d, 44, 57, LEAF)
+    let id = d.layers[0].id
+    assert d.begin_tune([id], hued(120, 0))
+    d.end_stroke()
+    assert d.pixel(40, 50) == LEAF && d.pixel(44, 57) == BLUE
+    assert d.history.undo[2].bytes == 64u64 + 5u64 * 8u64 * 4u64
+    assert d.undo() && d.pixel(40, 50) == RED && d.pixel(44, 57) == LEAF && d.pixel(0, 0) == CLEAR
+    assert d.redo() && d.pixel(40, 50) == LEAF && d.pixel(44, 57) == BLUE
+}
+
+test "an adjustment that's taken back, or changes nothing, leaves no trace" {
+    let d = stack(2u64)
+    let was = all_of(d)
+    for ends in [true, false] {
+        for tries in [[light(0, 0), light(0, 0)], [light(50, 20), light(0, 0)]] {
+            let ids = ids_of(d, [0u64, 1u64])
+            assert d.begin_tune(ids, light(0, 0))
+            for t in tries {
+                d.tune(t)
+                let _ = d.take_damage()
+            }
+            if ends { d.end_stroke() } else { d.cancel_stroke() }
+            assert all_of(d) == was && d.history.undo.is_empty() && !d.dirty() && !d.is_drawing()
+        }
+    }
+    // Undo takes it back as it does a stroke, and nothing before it.
+    let id = top_id(d)
+    dot(mut d, 0, 0, WHITE)
+    let then = all_of(d)
+    assert d.begin_tune([id], light(-50, 0))
+    let _ = d.take_damage()
+    assert all_of(d) != then && d.undo() && all_of(d) == then && steps(d) == 1u64
+}
+
+test "a stroke on a layer that's gone since doesn't disturb an adjustment" {
+    let d = stack(2u64)
+    d.set_active(1u64)
+    dot(mut d, 0, 0, WHITE)
+    let ids = ids_of(d, [0u64, 1u64])
+    assert d.delete_layers([ids[1]]) && d.begin_tune([ids[0]], light(20, 0))
+    d.restart_stroke()
+    d.cancel_stroke()
+    assert d.layers[0].image.px == stack(2u64).layers[0].image.px
+}
+
+test "only the used part of a layer is set aside" {
+    let d = Document.new(300, 200)
+    dot(mut d, 40, 50, RED)
+    dot(mut d, 44, 57, LEAF)
+    let _ = d.add_layer()
+    let ids = ids_of(d, [0u64, 1u64])
+    d.history = History {}
+    d.mark_saved()
+    let was = all_of(d)
+    for (area, want) in [(box(0, 0, 300, 200), box(40, 50, 45, 58)), (box(0, 0, 42, 200), box(40, 50, 41, 51)), (box(0, 0, 9, 9), Rect {})] {
+        d.select(boxed(300, 200, pt(area.x0, area.y0), pt(area.x1 - 1, area.y1 - 1)))
+        let expect = [expected(d, 0u64, hued(120, 0)), expected(d, 1u64, hued(120, 0))]
+        assert d.begin_tune(ids, hued(120, 0))
+        let _ = d.take_damage()
+        assert d.tuning is .Some(k) && k.before[0].area == want && k.before[0].image.px.len() == (want.w() * want.h()).to_u64() && k.before[1].area.is_empty()
+        assert d.layers[0].image.px == expect[0] && d.layers[1].image.px == expect[1]
+        d.cancel_stroke()
+        assert all_of(d) == was && !d.dirty()
+    }
+}
+
+test "hidden and locked layers aren't adjusted" {
+    let d = stack(4u64)
+    let ids = ids_of(d, [0u64, 1u64, 2u64])
+    d.set_locked(ids[0], true)
+    d.set_visible(ids[2], false)
+    let was = [d.layers[0].image.px.clone(), d.layers[1].image.px.clone(), d.layers[2].image.px.clone(), d.layers[3].image.px.clone()]
+    assert d.begin_tune(ids, light(20, 0))
+    d.end_stroke()
+    for (i, stays) in [(0u64, true), (1u64, false), (2u64, true), (3u64, true)] { assert (d.layers[i].image.px == was[i]) == stays }
+    assert !d.begin_tune([ids[0], ids[2]], light(20, 0)) && !d.is_drawing()
+    assert !d.begin_tune([99u64], light(20, 0))
+}
+
+test "nothing else changes the document during an adjustment" {
+    let d = stack(2u64)
+    let ids = ids_of(d, [0u64, 1u64])
+    assert d.begin_tune([ids[1]], light(20, 0))
+    let _ = d.take_damage()
+    let now = all_of(d)
+    d.begin_stroke("Pencil")
+    d.paint(Run { y: 0, x0: 0, x1: 4 }, RED)
+    d.set_active(0u64)
+    d.select(Selection.whole(4, 3))
+    d.set_opacity(ids[0], 9u8)
+    d.restart_stroke()
+    d.set_palette([RED], "Palette")
+    assert !d.add_layer() && !d.merge_layers(ids) && !d.flip_layers(ids, true) && !d.move_layer(0u64, 1u64) && !d.redo()
+    assert !d.resize_canvas(9, 9, Pivot { x: 0, y: 0 }) && !d.begin_tune(ids, light(0, 9))
+    assert all_of(d) == now && d.selection.is_empty() && d.palette != [RED]
+    d.cancel_stroke()
+    assert all_of(d) == all_of(stack(2u64))
+}
+
+test "the canvas shows an adjustment as if it was drawn from scratch" {
+    let d = painting()
+    let v = fitted(8.0)
+    let look = Look { pose: v.at }
+    let (w, h) = (v.w.to_i64(), v.h.to_i64())
+    let c = Canvas.new()
+    let _ = c.draw(mut d, w, h, look)
+    let id = top_id(d)
+    assert d.begin_tune([id], hued(0, 0))
+    // Opening it changes nothing.
+    assert !c.draw(mut d, w, h, look)
+    let before = c.bytes.clone()
+    for t in [hued(90, 0), hued(90, -60), hued(0, 0)] {
+        d.tune(t)
+        d.tune(t)
+        assert c.draw(mut d, w, h, look) && !c.draw(mut d, w, h, look)
+        assert c.bytes == fresh(mut d, w, h, look)
+        assert (c.bytes == before) == t.is_idle()
+    }
+    d.tune(hued(10, 10))
+    let _ = c.draw(mut d, w, h, look)
+    d.cancel_stroke()
+    assert c.draw(mut d, w, h, look) && c.bytes == before
+}

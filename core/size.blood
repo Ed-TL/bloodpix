@@ -147,17 +147,21 @@ fn Image.stretched(m: Image, w: i64, h: i64) -> Image {
 }
 
 /// The box around the pixels that aren't clear.
-fn Image.used(m: Image) -> Rect {
+fn Image.used(m: Image) -> Rect { m.used_in(m.bounds()) }
+
+/// The box around the pixels of part `part` that aren't clear.
+fn Image.used_in(m: Image, part: Rect) -> Rect {
     let r = Rect {}
-    let w = m.w.to_u64()
-    for y in 0i64..m.h {
-        let row = y.to_u64() * w
+    if part.is_empty() { return r }
+    let w = part.w().to_u64()
+    for y in part.y0..part.y1 {
+        let row = m.index(part.x0, y)
         let from: u64 = 0
         while from < w && m.px[row + from] >> 24u32 == 0u32 { from += 1u64 }
         if from == w { continue }
         let to = w
         while m.px[row + to - 1u64] >> 24u32 == 0u32 { to -= 1u64 }
-        r = r.join(Rect { x0: from.to_i64(), y0: y, x1: to.to_i64(), y1: y + 1 })
+        r = r.join(Rect { x0: part.x0 + from.to_i64(), y0: y, x1: part.x0 + to.to_i64(), y1: y + 1 })
     }
     r
 }

@@ -1,0 +1,264 @@
+/// Adjusting colours: brightness and contrast, or hue and saturation. The results are the same as in vkpix, pixel by pixel.
+namespace pix
+
+/// What to do to colours. Their alpha stays, and nothing changes when both numbers are 0.
+@derive(Copy, Eq, Show)
+pub enum Tune {
+    /// Both from -100 to 100. Contrast moves each channel away from the middle, or closer to it.
+    Light { brightness: i64, contrast: i64 }
+    /// Degrees around the colour wheel from -180 to 180, and from -100, which is grey, to 100.
+    Tint { hue: i64, saturation: i64 }
+}
+
+pub fn Tune.numbers(t: Tune) -> (i64, i64) {
+    match t {
+        .Light { brightness, contrast } => (brightness, contrast)
+        .Tint { hue, saturation } => (hue, saturation)
+    }
+}
+
+/// How far from 0 each of its numbers can be.
+pub fn Tune.limits(t: Tune) -> (i64, i64) { if t is .Tint { .. } { (180i64, 100i64) } else { (100i64, 100i64) } }
+
+/// The same with other numbers, or the nearest ones that are allowed.
+pub fn Tune.with(t: Tune, one: i64, two: i64) -> Tune {
+    let (most, more) = t.limits()
+    let a = std.num.clamp(one, -most, most)
+    let b = std.num.clamp(two, -more, more)
+    match t {
+        .Light { .. } => .Light { brightness: a, contrast: b }
+        .Tint { .. } => .Tint { hue: a, saturation: b }
+    }
+}
+
+pub fn Tune.is_idle(t: Tune) -> bool { t.numbers() == (0i64, 0i64) }
+
+pub fn Tune.label(t: Tune) -> str { if t is .Tint { .. } { "Hue and saturation" } else { "Brightness and contrast" } }
+
+/// The pixels that a layer had in `area`, which is the box around those that can change.
+struct Before { area: Rect, image: Image }
+
+/// An adjustment that's under way in `area` of the layers at `places`. They show it, and `before` has what each of them had,
+/// once there's something to show. `shown` lags behind `wanted` until the next time the picture is drawn.
+struct Tuning { places: Vec<u64>, area: Rect, before: Vec<Before>, shown: Tune, wanted: Tune }
+
+/// Does `t` to the pixels of `from`, eight at a time, and puts them in `to`, which is as long.
+fn tune_row(t: Tune, from: [u32], mut to: [u32]) {
+    let at: u64 = 0
+    while at + 8u64 <= from.len {
+        std.simd.u32x8.store_slice(tuned_pixels(t, std.simd.u32x8.load_slice(from, at)), mut to, at)
+        at += 8u64
+    }
+    if at == from.len { return }
+    // The last few with clear ones after them.
+    let rest: [u32; 8] = [0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+    for i in at..from.len { rest[i - at] = from[i] }
+    let done = std.simd.u32x8.to_array(tuned_pixels(t, std.simd.u32x8.from_array(rest)))
+    for i in at..from.len { to[i] = done[i - at] }
+}
+
+@inline fn all(x: f32) -> simd<f32, 8> { std.simd.f32x8.splat(x) }
+@inline fn bits(x: u32) -> simd<u32, 8> { std.simd.u32x8.splat(x) }
+@inline fn pick(m: simd<bool, 8>, yes: simd<f32, 8>, no: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.select(m, yes, no) }
+
+/// One channel of the pixels, from 0 to 255.
+@inline fn channel(p: simd<u32, 8>, shift: u32) -> simd<f32, 8> { std.simd.u32x8.to_f32((p >> bits(shift)) & bits(255u32)) }
+
+/// Puts channels of 0 to 255 together again, rounded. Clear pixels stay as they are.
+@inline
+fn joined(p: simd<u32, 8>, r: simd<f32, 8>, g: simd<f32, 8>, b: simd<f32, 8>) -> simd<u32, 8> {
+    let alpha = p & bits(0xff000000u32)
+    let color = whole(r) | (whole(g) << bits(8u32)) | (whole(b) << bits(16u32)) | alpha
+    std.simd.u32x8.select(alpha == bits(0u32), p, color)
+}
+
+/// The nearest whole numbers, and the larger one from halfway. Below 0 counts as 0, and above 255 as 255.
+@inline
+fn whole(x: simd<f32, 8>) -> simd<u32, 8> {
+    let v = std.simd.f32x8.min(std.simd.f32x8.max(x, all(0.0)), all(255.0))
+    let low = std.simd.f32x8.to_u32(v)
+    std.simd.u32x8.select(v - std.simd.u32x8.to_f32(low) >= all(0.5), std.simd.u32x8.wrapping_add(low, bits(1u32)), low)
+}
+
+@inline
+fn tuned_pixels(t: Tune, p: simd<u32, 8>) -> simd<u32, 8> {
+    match t {
+        .Light { brightness, contrast } => lit(p, (100 + contrast).to_f32() / 100.0f32, brightness.to_f32() * 255.0f32 / 100.0f32)
+        .Tint { hue, saturation } => tinted(p, hue.to_f32(), (100 + saturation).to_f32() / 100.0f32)
+    }
+}
+
+@inline
+fn lit(p: simd<u32, 8>, factor: f32, offset: f32) -> simd<u32, 8> {
+    let mid = all(128.0)
+    let (f, o) = (all(factor), all(offset))
+    joined(p, (channel(p, 0u32) - mid) * f + mid + o, (channel(p, 8u32) - mid) * f + mid + o, (channel(p, 16u32) - mid) * f + mid + o)
+}
+
+/// Turns the hue of the colours by `hue` degrees and multiplies their saturation, keeping their lightness (HSL). The steps
+/// and their order are those of vkpix, so that every rounding is too.
+@inline
+fn tinted(p: simd<u32, 8>, hue: f32, factor: f32) -> simd<u32, 8> {
+    let (none, one, two, full, round) = (all(0.0), all(1.0), all(2.0), all(255.0), all(360.0))
+    let r = channel(p, 0u32) / full
+    let g = channel(p, 8u32) / full
+    let b = channel(p, 16u32) / full
+    let hi = std.simd.f32x8.max(r, std.simd.f32x8.max(g, b))
+    let lo = std.simd.f32x8.min(r, std.simd.f32x8.min(g, b))
+    let l = (hi + lo) * all(0.5)
+    // A grey has no hue to turn and no saturation, so it stays. Dividing by its span would give no number.
+    let grey = hi == lo
+    let span = pick(grey, one, hi - lo)
+    let s = pick(grey, none, pick(l > all(0.5), span / (two - hi - lo), span / (hi + lo)))
+    let sixths = pick(hi == r, (g - b) / span + pick(g < b, all(6.0), none), pick(hi == g, (b - r) / span + two, (r - g) / span + all(4.0)))
+    let h = sixths * all(60.0) + all(hue) + round
+    h = pick(h >= round, h - round, h)
+    h = pick(h >= round, h - round, h)
+    s = std.simd.f32x8.min(std.simd.f32x8.max(s * all(factor), none), one)
+    let high = pick(l < all(0.5), l * (one + s), l + s - l * s)
+    let low = two * l - high
+    let turn = h / round
+    let third = all(1.0f32 / 3.0f32)
+    joined(p, ramp(low, high, turn + third), ramp(low, high, turn), ramp(low, high, turn - third))
+}
+
+/// One channel between `low` and `high`, as far around the wheel from its own hue as `turn` says. From 0 to 255.
+@inline
+fn ramp(low: simd<f32, 8>, high: simd<f32, 8>, turn: simd<f32, 8>) -> simd<f32, 8> {
+    let one = all(1.0)
+    let t = pick(turn < all(0.0), turn + one, turn)
+    t = pick(t > one, t - one, t)
+    let up = low + (high - low) * all(6.0) * t
+    let down = low + (high - low) * (all(2.0f32 / 3.0f32) - t) * all(6.0)
+    let x = pick(t < all(1.0f32 / 6.0f32), up, pick(t < all(0.5), high, pick(t < all(2.0f32 / 3.0f32), down, low)))
+    std.simd.f32x8.min(std.simd.f32x8.max(x, all(0.0)), one) * all(255.0)
+}
+
+/// Trades the pixels in `r` for those of `other`, which is as large.
+fn Image.trade(mut m: Image, r: Rect, mut other: Image) {
+    for y in r.y0..r.y1 {
+        let here = m.index(r.x0, y)
+        let there = other.index(0, y - r.y0)
+        for i in 0u64..r.w().to_u64() {
+            let was = m.px[here + i]
+            m.px[here + i] = other.px[there + i]
+            other.px[there + i] = was
+        }
+    }
+}
+
+/// The smallest box around the pixels where `old` differs from part `r` of the image, inside `old`. Empty if none do.
+fn Image.differing(m: Image, r: Rect, old: Image) -> Rect {
+    let out = Rect {}
+    for y in 0i64..old.h {
+        let here = m.index(r.x0, r.y0 + y)
+        let there = old.index(0, y)
+        let x0: i64 = 0
+        while x0 < old.w && m.px[here + x0.to_u64()] == old.px[there + x0.to_u64()] { x0 += 1 }
+        if x0 == old.w { continue }
+        let x1 = old.w
+        while m.px[here + x1.to_u64() - 1u64] == old.px[there + x1.to_u64() - 1u64] { x1 -= 1 }
+        out = out.join(Rect { x0, y0: y, x1, y1: y + 1 })
+    }
+    out
+}
+
+/// Starts adjusting the colours of these layers, or only of what's selected on them. `tune` says how, as many times as it
+/// takes. Then `end_stroke` makes one undo step of it, or `cancel_stroke` brings the old colours back. Nothing else can
+/// change the document until then. Hidden and locked layers are left alone. False if there are no others.
+pub fn Document.begin_tune(mut d: Document, ids: [u64], t: Tune) -> bool {
+    if d.drawing { return false }
+    let places: Vec<u64> = []
+    for p in d.places_of(ids) { if !d.layers[p].read_only() { places.push(p) } }
+    if places.is_empty() { return false }
+    d.end_edit()
+    d.drawing = true
+    let area = if d.selection.is_empty() { Rect { x0: 0, y0: 0, x1: d.w, y1: d.h } } else { d.selection.area.clip(d.w, d.h) }
+    let idle = t.with(0, 0)
+    d.tuning = .Some(Tuning { places: move places, area, before: [], shown: idle, wanted: idle })
+    d.tune(t)
+    true
+}
+
+pub fn Document.is_tuning(d: Document) -> bool { d.tuning is .Some(_) }
+
+/// Adjusts the colours by `t` from what they were at the start, in place of what was wanted before. The pixels change when
+/// the picture is drawn, however many times this is called until then. Numbers past the limits count as the limits.
+pub fn Document.tune(mut d: Document, t: Tune) {
+    let .Some(k) = std.mem.replace(mut d.tuning, .None) else { return }
+    let area = k.area
+    let (one, two) = t.numbers()
+    let next = t.with(one, two)
+    let same = k.wanted == next
+    k.wanted = next
+    d.tuning = .Some(move k)
+    if !same { d.changed(.Region { rect: area }) }
+}
+
+/// Gives the pixels the colours that are wanted now.
+fn Document.show_tune(mut d: Document) {
+    if !(d.tuning is .Some(now) && now.shown != now.wanted) { return }
+    let .Some(k) = std.mem.replace(mut d.tuning, .None) else { return }
+    let limited = !d.selection.is_empty()
+    let row: Vec<u32> = []
+    for n in 0u64..k.places.len() {
+        let at = k.places[n]
+        if n == k.before.len() {
+            // Clear pixels stay, so a layer with little on it needs little room.
+            let area = d.layers[at].image.used_in(k.area)
+            k.before.push(Before { area, image: d.layers[at].image.part(area) })
+        }
+        let a = k.before[n].area
+        let wide = a.w().to_u64()
+        if limited { row = Vec.filled<u32>(wide, 0u32) }
+        for y in a.y0..a.y1 {
+            let from = k.before[n].image.index(0, y - a.y0)
+            let to = d.layers[at].image.index(a.x0, y)
+            if limited {
+                tune_row(k.wanted, k.before[n].image.px[from..from + wide], mut row)
+                let m = d.selection.index(a.x0, y)
+                for i in 0u64..wide { if d.selection.mask[m + i] != 0u8 { d.layers[at].image.px[to + i] = row[i] } }
+            } else {
+                tune_row(k.wanted, k.before[n].image.px[from..from + wide], mut d.layers[at].image.px.slice_mut(to, to + wide))
+            }
+        }
+    }
+    k.shown = k.wanted
+    d.tuning = .Some(move k)
+}
+
+/// Makes the adjustment one undo step, or none if every pixel is as it was. The step takes over the old pixels.
+fn Document.end_tune(mut d: Document) {
+    d.show_tune()
+    let .Some(k) = std.mem.replace(mut d.tuning, .None) else { return }
+    d.drawing = false
+    let parts: Vec<Action> = []
+    for n in 0u64..k.before.len() {
+        let at = k.places[n]
+        let a = k.before[n].area
+        let old = std.mem.replace(mut k.before[n].image, Image { w: 0, h: 0, px: [] })
+        let r = d.layers[at].image.differing(a, old)
+        if r.is_empty() { continue }
+        let area = Rect { x0: a.x0 + r.x0, y0: a.y0 + r.y0, x1: a.x0 + r.x1, y1: a.y0 + r.y1 }
+        if area != a { old = old.part(r) }
+        parts.push(.Trade { layer: d.layers[at].id, area, held: move old })
+    }
+    if !parts.is_empty() { d.push_all(k.wanted.label(), k.wanted.label(), move parts) }
+}
+
+fn Document.cancel_tune(mut d: Document) {
+    let .Some(k) = std.mem.replace(mut d.tuning, .None) else { return }
+    d.drawing = false
+    for n in 0u64..k.before.len() {
+        let a = k.before[n].area
+        d.layers[k.places[n]].image.trade(a, mut k.before[n].image)
+    }
+    d.changed(.Region { rect: k.area })
+}
+
+/// Trades the pixels in `area` of a layer for the held ones.
+fn Document.trade_pixels(mut d: Document, layer: u64, area: Rect, mut held: Image) {
+    let .Some(at) = d.index_of(layer) else { return }
+    d.layers[at].image.trade(area, mut held)
+    d.changed(.Region { rect: area })
+}

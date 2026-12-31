@@ -92,6 +92,10 @@ fn menu_groups(a: App) -> Vec<Vec<MenuItem>> {
                 MenuItem { label: "Trim", msg: .Trim },
                 MenuItem { label: "Crop to selection", enabled: selected, msg: .Crop },
             ],
+            [
+                MenuItem { label: "Brightness and contrast…", msg: .OpenTune { tune: .Light { brightness: 0, contrast: 0 } } },
+                MenuItem { label: "Hue and saturation…", msg: .OpenTune { tune: .Tint { hue: 0, saturation: 0 } } },
+            ],
         ]
         .Layer | .Row { .. } => [
             [
@@ -221,6 +225,7 @@ fn dialog_layer(mut v: ui.View<Msg>, a: App) {
         .New { w, h } => new_dialog(mut v, a, w, h)
         .Canvas { w, h, at } => canvas_dialog(mut v, a, w, h, at)
         .Sprite { w, h, .. } => sprite_dialog(mut v, a, w, h)
+        .Tune { tune, .. } => tune_layer(mut v, a, tune)
         .Unsaved { next } => unsaved_dialog(mut v, a, next)
     }
 }
@@ -254,8 +259,8 @@ fn new_dialog(mut v: ui.View<Msg>, a: App, w: str, h: str) {
     dialog_card(mut v, "New image") { mut v =>
         if good { v.key(.Enter, ui.Mods {}, Msg.Create) }
         v.row("size", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
-            size_field(mut v, "width", "Width", a.size_fields.width, .Width)
-            size_field(mut v, "height", "Height", a.size_fields.height, .Height)
+            size_field(mut v, "width", "Width", a.numbers.first, .First)
+            size_field(mut v, "height", "Height", a.numbers.second, .Second)
         }
         v.row("presets", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
             for side in [16i64, 32i64, 64i64, 128i64, 256i64] { preset_button(mut v, "$side", Msg.Preset { side }) }
@@ -270,8 +275,8 @@ fn canvas_dialog(mut v: ui.View<Msg>, a: App, w: str, h: str, at: pix.Pivot) {
     dialog_card(mut v, "Canvas size") { mut v =>
         if ready { v.key(.Enter, ui.Mods {}, Msg.Resize) }
         v.row("size", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
-            size_field(mut v, "width", "Width", a.size_fields.width, .Width)
-            size_field(mut v, "height", "Height", a.size_fields.height, .Height)
+            size_field(mut v, "width", "Width", a.numbers.first, .First)
+            size_field(mut v, "height", "Height", a.numbers.second, .Second)
         }
         v.row("anchor", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 12.0 }) { mut v =>
             dot_picker(mut v, "at", 20.0, at, "Keep the picture at the") { at => Msg.SetAnchor { at } }
@@ -300,9 +305,9 @@ fn sprite_dialog(mut v: ui.View<Msg>, a: App, w: str, h: str) {
     dialog_card(mut v, "Sprite size") { mut v =>
         if ready { v.key(.Enter, ui.Mods {}, Msg.Resize) }
         v.row("size", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
-            size_field(mut v, "width", "Width", a.size_fields.width, .Width)
-            size_field(mut v, "height", "Height", a.size_fields.height, .Height)
-            size_field(mut v, "percent", "Scale %", a.size_fields.percent, .Percent)
+            size_field(mut v, "width", "Width", a.numbers.first, .First)
+            size_field(mut v, "height", "Height", a.numbers.second, .Second)
+            size_field(mut v, "percent", "Scale %", a.numbers.third, .Third)
         }
         v.row("presets", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
             for part in [50i64, 200i64, 300i64, 400i64, 800i64] { preset_button(mut v, "$part %", Msg.NewPercent { text: "$part" }) }
@@ -337,11 +342,11 @@ fn dialog_end(mut v: ui.View<Msg>, key: str, label: str, ready: bool, move msg: 
     }
 }
 
-fn size_field(mut v: ui.View<Msg>, key: str, label: str, f: ui.TextField, part: SizePart) {
+fn size_field(mut v: ui.View<Msg>, key: str, label: str, f: ui.TextField, part: NumberPart) {
     let t = ink()
     v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
         v.text("label", label, text_style(mut v, 12.0, ui.FACE_REGULAR, t.muted))
-        v.text_field("value", label, f, ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: field_style(mut v, "value", 13.0, true) }) { move change => Msg.EditSize { part, change } }
+        v.text_field("value", label, f, ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: field_style(mut v, "value", 13.0, true) }) { move change => Msg.EditNumber { part, change } }
     }
 }
 
