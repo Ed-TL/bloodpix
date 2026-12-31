@@ -130,7 +130,7 @@ test "the wand takes like colours, connected or everywhere" {
 }
 
 /// Spreads from `p` one pixel at a time.
-fn slow_matching(m: Image, limit: Selection, p: Point, tolerance: i64) -> Vec<bool> {
+fn slow_matching(m: Image, limit: Selection, p: Point, tolerance: i64, tiling: Tiling) -> Vec<bool> {
     let out = Vec.filled<bool>(m.px.len(), false)
     let want = m.at(p.x, p.y).bits
     out[m.index(p.x, p.y)] = limit.allows(p.x, p.y)
@@ -141,7 +141,8 @@ fn slow_matching(m: Image, limit: Selection, p: Point, tolerance: i64) -> Vec<bo
             for x in 0i64..m.w {
                 if out[m.index(x, y)] || !limit.allows(x, y) || !similar(m.px[m.index(x, y)], want, tolerance) { continue }
                 for (dx, dy) in [(1i64, 0i64), (-1i64, 0i64), (0i64, 1i64), (0i64, -1i64)] {
-                    if m.contains(x + dx, y + dy) && out[m.index(x + dx, y + dy)] {
+                    let from = tiling.wrap(pt(x + dx, y + dy), m.w, m.h)
+                    if m.contains(from.x, from.y) && out[m.index(from.x, from.y)] {
                         out[m.index(x, y)] = true
                         grew = true
                     }
@@ -154,22 +155,23 @@ fn slow_matching(m: Image, limit: Selection, p: Point, tolerance: i64) -> Vec<bo
 
 test "connected areas match spreading pixel by pixel, inside a selection too" {
     let k = Dice { n: 9u64 }
-    for _ in 0i64..150 {
-        let m = Image.new(17, 13)
+    // Down to a single row or column, where a pixel can be next to itself.
+    for (w, h) in [(17i64, 13i64), (9, 1), (1, 8), (2, 5)] { for tiling in TILINGS { for _ in 0i64..60 {
+        let m = Image.new(w, h)
         for i in 0u64..m.px.len() { m.px[i] = 0xff000000u32 + k.roll(3u64).to_u32() * 40u32 }
-        let limit = if k.roll(2u64) == 0u64 { Selection {} } else { k.selection(17, 13, 6u64) }
-        let p = pt(k.within(0, 17), k.within(0, 13))
+        let limit = if k.roll(2u64) == 0u64 { Selection {} } else { k.selection(w, h, 6u64) }
+        let p = pt(k.within(0, w), k.within(0, h))
         let tolerance = k.within(0, 2) * 40
-        let want = slow_matching(m, limit, p, tolerance)
+        let want = slow_matching(m, limit, p, tolerance, tiling)
         let got = Vec.filled<bool>(m.px.len(), false)
-        for r in matching(m, limit, p, tolerance, false) {
+        for r in matching(m, limit, p, tolerance, false, tiling) {
             for x in r.x0..r.x1 {
                 assert !got[m.index(x, r.y)]
                 got[m.index(x, r.y)] = true
             }
         }
         assert got == want
-    }
+    } } }
 }
 
 // ---- The outline

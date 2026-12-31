@@ -24,8 +24,8 @@ fn Want.at(k: Want, m: Image, limit: Selection, x: i64, y: i64) -> bool {
 }
 
 /// The pixels of `m` that look like the one at `p`: all of them, or only those joined to it through sides. They are inside
-/// `limit` if that selects anything. The runs don't overlap.
-pub fn matching(m: Image, limit: Selection, p: Point, tolerance: i64, all: bool) -> Vec<Run> {
+/// `limit` if that selects anything. Opposite edges are joined the ways that `tiling` repeats the image. The runs don't overlap.
+pub fn matching(m: Image, limit: Selection, p: Point, tolerance: i64, all: bool, tiling: Tiling = Tiling {}) -> Vec<Run> {
     let out: Vec<Run> = []
     if !m.contains(p.x, p.y) || !limit.allows(p.x, p.y) { return out }
     let k = Want { color: m.at(p.x, p.y).bits, tolerance }
@@ -56,7 +56,12 @@ pub fn matching(m: Image, limit: Selection, p: Point, tolerance: i64, all: bool)
         while x1 < m.w && k.at(m, limit, x1, s.y) { x1 += 1 }
         std.slice.fill(mut taken.slice_mut(m.index(x0, s.y), m.index(x1, s.y)), 1u8)
         out.push(Run { y: s.y, x0, x1 })
-        for y in [s.y - 1, s.y + 1] {
+        if tiling.across {
+            if x0 == 0 && k.at(m, limit, m.w - 1, s.y) { seeds.push(Point { x: m.w - 1, y: s.y }) }
+            if x1 == m.w && k.at(m, limit, 0, s.y) { seeds.push(Point { x: 0, y: s.y }) }
+        }
+        for next in [s.y - 1, s.y + 1] {
+            let y = if tiling.down { next.rem_floor(m.h) } else { next }
             if y < 0 || y >= m.h { continue }
             // One seed for each stretch that isn't taken yet.
             let was = false

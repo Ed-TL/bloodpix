@@ -1,0 +1,55 @@
+/// Repeating the image over the whole canvas area, for seeing how a texture joins up with itself. The copies can be drawn on
+/// too, which changes the image.
+namespace pix
+
+/// Which ways the image repeats.
+@derive(Copy, Eq, Show)
+pub struct Tiling { across: bool = false, down: bool = false }
+
+/// The pixel of a `w` by `h` image that `p` shows. A place that isn't on a copy stays as it is.
+pub fn Tiling.wrap(t: Tiling, p: Point, w: i64, h: i64) -> Point {
+    Point { x: if t.across { p.x.rem_floor(w) } else { p.x }, y: if t.down { p.y.rem_floor(h) } else { p.y } }
+}
+
+/// Paints the pixels that `r` shows. A run that goes over an edge goes on from the opposite one.
+fn Tiling.paint(t: Tiling, mut d: Document, r: Run, color: Color) {
+    let y = if t.down { r.y.rem_floor(d.h) } else { r.y }
+    let n = r.x1 - r.x0
+    if !t.across || n <= 0 { return d.paint(Run { y, ..r }, color) }
+    if n >= d.w { return d.paint(Run { y, x0: 0, x1: d.w }, color) }
+    let x0 = r.x0.rem_floor(d.w)
+    d.paint(Run { y, x0, x1: std.num.min(x0 + n, d.w) }, color)
+    if x0 + n > d.w { d.paint(Run { y, x0: 0, x1: x0 + n - d.w }, color) }
+}
+
+/// Copies next to each other: from `x0` up to `x1` images to the right of the original, and from `y0` up to `y1` below it.
+@derive(Copy, Eq, Show)
+struct Copies { x0: i64 = 0, x1: i64 = 1, y0: i64 = 0, y1: i64 = 1 }
+
+fn Copies.count(k: Copies) -> i64 { std.num.max(k.x1 - k.x0, 0i64) * std.num.max(k.y1 - k.y0, 0i64) }
+
+/// The copies whose pixels `from` up to `to` may show on screen pixels `low` up to `high`, along one side of the image that is
+/// `side` long. There can be one too many at either end, but none is missing.
+fn copies_along(side: i64, from: i64, to: i64, origin: f64, zoom: f64, low: i64, high: i64) -> (i64, i64) {
+    // Whatever shows takes at least a screen pixel, however far out the zoom is, and the brush has an edge around it.
+    let first = (((low - 2).to_f64() - origin) / zoom).floor().to_i64()
+    let last = (((high + 2).to_f64() - origin) / zoom).ceil().to_i64()
+    ((first - to).div_floor(side) + 1, -(from - last).div_floor(side))
+}
+
+/// The copies of a `w` by `h` image whose part `r` may show in part `screen` of the canvas area.
+fn Tiling.copies(t: Tiling, w: i64, h: i64, r: Rect, pose: Pose, screen: Rect) -> Copies {
+    let k = Copies {}
+    if t.across {
+        let (x0, x1) = copies_along(w, r.x0, r.x1, pose.x, pose.zoom, screen.x0, screen.x1)
+        k = Copies { x0, x1, ..k }
+    }
+    if t.down {
+        let (y0, y1) = copies_along(h, r.y0, r.y1, pose.y, pose.zoom, screen.y0, screen.y1)
+        k = Copies { y0, y1, ..k }
+    }
+    k
+}
+
+/// `r` on the copy that is `x` images to the right of the original and `y` below it.
+fn Rect.on_copy(r: Rect, x: i64, y: i64, w: i64, h: i64) -> Rect { Rect { x0: r.x0 + x * w, y0: r.y0 + y * h, x1: r.x1 + x * w, y1: r.y1 + y * h } }

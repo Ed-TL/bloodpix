@@ -125,7 +125,11 @@ fn menu_groups(a: App) -> Vec<Vec<MenuItem>> {
                 MenuItem { label: "Zoom in", keys: "+", msg: .Zoom { steps: 1 } },
                 MenuItem { label: "Zoom out", keys: "−", msg: .Zoom { steps: -1 } },
             ],
-            [MenuItem { label: "Pixel grid", keys: "Ctrl+Shift+'", ticked: a.grid, msg: .ToggleGrid }],
+            [
+                MenuItem { label: "Pixel grid", keys: "Ctrl+Shift+'", ticked: a.grid, msg: .ToggleGrid },
+                MenuItem { label: "Tile horizontally", ticked: a.tools.tiling.across, msg: .ToggleTiling { across: true } },
+                MenuItem { label: "Tile vertically", ticked: a.tools.tiling.down, msg: .ToggleTiling { across: false } },
+            ],
         ]
     }
 }

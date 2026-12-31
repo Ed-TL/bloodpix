@@ -1,0 +1,108 @@
+/// Repeating the image over the canvas area, by the messages the window sends and with the mouse.
+namespace bloodpix
+
+/// An editor that repeats the image both ways, zoomed out so that there are copies on every side.
+fn tiled(scale: f64) -> App {
+    let a = editor(scale)
+    send(mut a, .ToggleTiling { across: true })
+    send(mut a, .ToggleTiling { across: false })
+    a.view.at = pix.Pose { zoom: 4.0, x: 300.0, y: 200.0 }
+    a.view.to = a.view.at
+    a
+}
+
+test "each direction is switched on and off by itself, and stays for the next image" {
+    let a = editor(1.0)
+    assert a.look().tiling == pix.Tiling {}
+    send(mut a, .ToggleTiling { across: true })
+    assert a.look().tiling == pix.Tiling { across: true }
+    send(mut a, .ToggleTiling { across: false })
+    assert a.look().tiling == pix.Tiling { across: true, down: true }
+    a.show(pix.Document.new(8, 8), .None)
+    assert a.look().tiling == pix.Tiling { across: true, down: true }
+    send(mut a, .ToggleTiling { across: true })
+    assert a.look().tiling == pix.Tiling { down: true }
+    // Not in the middle of a stroke.
+    let (x, y) = middle_of(a, 3, 4)
+    send(mut a, .Down { button: .Left, x, y, mods: NONE })
+    send(mut a, .ToggleTiling { across: false })
+    assert a.look().tiling == pix.Tiling { down: true }
+    send(mut a, .Up { button: .Left, x, y, mods: NONE })
+}
+
+test "a stroke on a copy paints the image, whatever the screen's scale" {
+    for scale in [1.0f64, 1.5f64] {
+        let a = tiled(scale)
+        // From the copy at the left over the edge into the image, and one below it all.
+        drag(mut a, .Left, (-2, 5), (1, 5), NONE)
+        for x in [38i64, 39i64, 0i64, 1i64] { assert a.doc.pixel(x, 5) == a.tools.fg }
+        assert a.doc.pixel(37, 5) == pix.CLEAR && a.doc.pixel(2, 5) == pix.CLEAR && a.doc.history.undo.len() == 1u64
+        drag(mut a, .Right, (47, 38), (47, 38), NONE)
+        assert a.doc.pixel(7, 8) == a.tools.bg && a.doc.history.undo.len() == 2u64
+        send(mut a, .Undo)
+        send(mut a, .Undo)
+        assert !a.doc.dirty() && a.doc.pixel(0, 5) == pix.CLEAR
+        // Without it, that's beside the image.
+        send(mut a, .ToggleTiling { across: true })
+        drag(mut a, .Left, (-2, 5), (-1, 5), NONE)
+        assert !a.doc.dirty()
+    }
+}
+
+/// Moves the pointer over a pixel, which can be on a copy.
+fn over(mut a: App, x: i64, y: i64) {
+    let (px, py) = middle_of(a, x, y)
+    send(mut a, .Move { x: px, y: py, mods: NONE })
+}
+
+test "the pointer knows what's under it on a copy" {
+    let a = tiled(1.0)
+    drag(mut a, .Left, (3, 4), (3, 4), NONE)
+    a.tools.fg = pix.WHITE
+
+    over(mut a, 43, -26)
+    assert a.pointer is .Some((x, y)) && a.pixel(x, y) == pix.Point { x: 3, y: 4 }
+    // Alt takes a colour from a copy.
+    let (x, y) = middle_of(a, 43, -26)
+    send(mut a, .Down { button: .Left, x, y, mods: ui.Mods { opt: true } })
+    send(mut a, .Up { button: .Left, x, y, mods: ui.Mods { opt: true } })
+    assert a.tools.fg == a.doc.pixel(3, 4) && a.tools.fg != pix.WHITE
+    // What's selected can be taken hold of there, and moves on the image.
+    a.doc.select(pix.Selection.whole(40, 30))
+    a.doc.select(pix.Selection.from_runs([pix.Run { y: 4, x0: 2, x1: 6 }], 40, 30))
+    for tool in [pix.Tool.Select, pix.Tool.Transform] {
+        send(mut a, .SetTool { tool })
+        over(mut a, 44, 34)
+        assert a.grabs()
+        over(mut a, 50, 34)
+        assert !a.grabs()
+    }
+    send(mut a, .SetTool { tool: .Select })
+    drag(mut a, .Left, (43, 34), (45, 37), NONE)
+    assert a.look().home == pix.Point { x: 1, y: 1 }
+    assert a.doc.pixel(5, 7) == a.tools.fg && a.doc.pixel(3, 4) == pix.CLEAR && a.doc.selection.area == pix.Rect { x0: 4, y0: 7, x1: 8, y1: 8 }
+}
+
+test "files get only the image" {
+    let a = tiled(1.0)
+    drag(mut a, .Left, (-2, 5), (1, 5), NONE)
+    let (project, png) = (a.project_bytes()?, a.doc.to_png()?)
+    send(mut a, .ToggleTiling { across: true })
+    send(mut a, .ToggleTiling { across: false })
+    assert a.project_bytes()? == project && a.doc.to_png()? == png
+}
+
+test "the View menu has both directions, and shows which are on" {
+    let a = editor(1.0)
+    let scene = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    for (item, want) in [(17u64, pix.Tiling { across: true }), (18u64, pix.Tiling { across: true, down: true }), (17u64, pix.Tiling { down: true })] {
+        click(mut scene, mut a, mut sh, ui.key("window").child("frame").child("top").child("menus").child("View"))
+        let groups = menu_groups(a)
+        assert groups[1][1].ticked == a.tools.tiling.across && groups[1][2].ticked == a.tools.tiling.down
+        click(mut scene, mut a, mut sh, ui.key("window").child("menu").child("frame").child("list").child("item").index(item).child("hit"))
+        assert a.tools.tiling == want && a.menu is .Closed
+    }
+    scene.close()
+}

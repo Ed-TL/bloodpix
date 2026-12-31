@@ -226,6 +226,8 @@ pub enum Msg {
     ActualSize
     Zoom { steps: i64 }
     ToggleGrid
+    /// Repeats the image sideways if `across`, or else up and down, or stops that.
+    ToggleTiling { across: bool }
 
     Ask { next: Next }
     Save
@@ -349,7 +351,7 @@ pub fn App.grabs(a: App) -> bool {
     // The pointer only moves the view then.
     if a.is_trying() { return true }
     if a.tools.active() || a.grip() is .Some(_) { return false }
-    let p = a.point(x, y)
+    let p = a.pixel(x, y)
     let s = a.doc.selection.area
     match a.tool_now() {
         .Select | .Lasso | .Wand => a.doc.selection.has(p.x, p.y)
@@ -399,7 +401,7 @@ pub fn App.look(a: App) -> pix.Look {
     let frame: Option<pix.Frame> = .None
     // While something is tried out, its handles would only cover colours that are being looked at.
     if !a.is_trying() && a.tools.frame(a.doc, a.stage()) is .Some(f) { frame = .Some(pix.Frame { hot: a.grip(), ..f }) }
-    pix.Look { pose: a.view.at, scale: a.scale, grid: a.grid, cursor, march: a.march, frame }
+    pix.Look { pose: a.view.at, scale: a.scale, grid: a.grid, cursor, march: a.march, frame, tiling: a.tools.tiling, home: a.tools.home }
 }
 
 /// The colour that the colour panel edits.
@@ -424,6 +426,9 @@ fn App.point(a: App, x: f64, y: f64) -> pix.Point {
     let (px, py) = a.view.pixel_at(x, y)
     pix.Point { x: px, y: py }
 }
+
+/// The pixel of the image that shows there, also on a copy. Beside them all, it's one that the image doesn't have.
+pub fn App.pixel(a: App, x: f64, y: f64) -> pix.Point { a.tools.tiling.wrap(a.point(x, y), a.doc.w, a.doc.h) }
 
 /// The exact place on the image, in pixels, of one in the canvas area.
 fn App.spot(a: App, x: f64, y: f64) -> pix.Spot { pix.Spot { x: (x - a.view.at.x) / a.view.at.zoom, y: (y - a.view.at.y) / a.view.at.zoom } }
@@ -765,6 +770,10 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.view.step_zoom(steps, x, y)
         }
         .ToggleGrid => a.grid = !a.grid
+        .ToggleTiling { across } => {
+            let now = a.tools.tiling
+            if !a.tools.active() { a.tools.tiling = if across { pix.Tiling { across: !now.across, ..now } } else { pix.Tiling { down: !now.down, ..now } } }
+        }
 
         .Ask { next } => a.leave_for(next)
         .Save => a.job = .Some(.Save { ask: false })

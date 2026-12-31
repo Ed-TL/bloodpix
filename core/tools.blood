@@ -7,6 +7,9 @@ pub enum Tool { Pencil, Eraser, Line, Shape, Fill, Picker, Select, Lasso, Wand, 
 /// Whether the tool changes what is selected. These also move the selected pixels.
 pub fn Tool.selects(t: Tool) -> bool { t is .Select | .Lasso | .Wand }
 
+/// Whether the tool paints along the way that the pointer goes.
+fn Tool.strokes(t: Tool) -> bool { t is .Pencil | .Eraser | .Line | .Shape }
+
 @derive(Copy, Eq, Show)
 pub enum ShapeKind { Rectangle, Ellipse }
 
@@ -46,6 +49,11 @@ pub struct Tools {
     keep_shape: bool = false
     keep_middle: bool = false
     pivot: Pivot = Pivot {}
+    /// How the image repeats. Strokes, shapes and fills go over its edges then, and the other tools work on the copy where they
+    /// start.
+    tiling: Tiling = Tiling {}
+    /// The copy where the selection was last worked on: how many images it's to the right of the original, and below it.
+    home: Point = Point {}
     /// The path of a lasso being drawn, by pixel corners.
     path: Vec<Point> = []
     priv running: Option<Tool> = .None
@@ -61,6 +69,8 @@ pub struct Tools {
     priv second: bool = false
     priv start: Point = Point {}
     priv last: Point = Point {}
+    /// How far the image is from the copy where the gesture started.
+    priv offset: Point = Point {}
     /// Where the last stroke ended, for joining the next one to it with Shift.
     priv stroke_end: Option<Point> = .None
     priv runs: Vec<Run> = []
@@ -107,11 +117,15 @@ pub fn Tools.is_moving(t: Tools) -> bool { t.active() && t.moving }
 
 /// Takes the colour seen at `p` as the foreground, or as the background with `second`. False outside the image.
 pub fn Tools.pick(mut t: Tools, d: Document, p: Point, second: bool) -> bool {
-    if p.x < 0 || p.y < 0 || p.x >= d.w || p.y >= d.h { return false }
-    let c = d.color_at(p.x, p.y)
+    let at = t.tiling.wrap(p, d.w, d.h)
+    if at.x < 0 || at.y < 0 || at.x >= d.w || at.y >= d.h { return false }
+    let c = d.color_at(at.x, at.y)
     if second { t.bg = c } else { t.fg = c }
     true
 }
+
+fn Point.plus(a: Point, b: Point) -> Point { Point { x: a.x + b.x, y: a.y + b.y } }
+fn Spot.plus(a: Spot, b: Point) -> Spot { Spot { x: a.x + b.x.to_f64(), y: a.y + b.y.to_f64() } }
 
 /// The pixel corner nearest to a place on the image, in pixels. Without one, that's the top left corner of `p`.
 fn corner_near(p: Point, exact: Option<Spot>) -> Point {
@@ -124,6 +138,16 @@ fn corner_near(p: Point, exact: Option<Spot>) -> Point {
 /// while something is being tried out on the document.
 pub fn Tools.press(mut t: Tools, mut d: Document, p: Point, second: bool, shift: bool, exact: Option<Spot> = .None) -> Press {
     if t.active() || d.is_trying() { return .Ignored }
+    t.offset = Point {}
+    if !t.tool.strokes() {
+        let on = t.tiling.wrap(p, d.w, d.h)
+        t.offset = Point { x: on.x - p.x, y: on.y - p.y }
+        if t.tool.selects() || t.tool == .Transform { t.home = Point { x: -t.offset.x / d.w, y: -t.offset.y / d.h } }
+    }
+    t.start_at(mut d, p.plus(t.offset), second, shift, if exact is .Some(e) { .Some(e.plus(t.offset)) } else { .None })
+}
+
+fn Tools.start_at(mut t: Tools, mut d: Document, p: Point, second: bool, shift: bool, exact: Option<Spot>) -> Press {
     let inside = p.x >= 0 && p.y >= 0 && p.x < d.w && p.y < d.h
     if !inside && (t.tool == .Fill || t.tool == .Picker) { return .Ignored }
     if t.tool.selects() {
@@ -145,7 +169,7 @@ pub fn Tools.press(mut t: Tools, mut d: Document, p: Point, second: bool, shift:
         .Picker => { let _ = t.pick(d, p, second) }
         .Fill => {
             d.begin_stroke(if t.fill_all { "Fill all regions" } else { "Flood fill" })
-            for r in matching(d.layers[d.active].image, d.selection, p, 0, t.fill_all) { d.paint(r, t.color) }
+            for r in matching(d.layers[d.active].image, d.selection, p, 0, t.fill_all, t.tiling) { d.paint(r, t.color) }
             d.end_stroke()
             return .Done
         }
@@ -183,6 +207,9 @@ pub fn Tools.grab(mut t: Tools, d: Document, grip: Grip, at: Spot) -> Press {
     if t.active() || d.is_trying() || d.selection.is_empty() { return .Ignored }
     if d.active_read_only() { return .ReadOnly }
     let area = d.selection.area
+    // The frame is only around the original.
+    t.offset = Point {}
+    t.home = Point {}
     t.pull = .Some(Pull { grip, x: at.x, y: at.y, area, boxed: d.selection.is_box(), box: area, degrees: 0.0 })
     t.moving = false
     t.left = false
@@ -193,6 +220,10 @@ pub fn Tools.grab(mut t: Tools, d: Document, grip: Grip, at: Spot) -> Press {
 /// Moves the gesture on to `p`. `shift` keeps lines to eight directions, and shapes square or round. `alt` scales around the
 /// middle.
 pub fn Tools.drag(mut t: Tools, mut d: Document, p: Point, shift: bool, exact: Option<Spot> = .None, alt: bool = false) {
+    t.drag_to(mut d, p.plus(t.offset), shift, if exact is .Some(e) { .Some(e.plus(t.offset)) } else { .None }, alt)
+}
+
+fn Tools.drag_to(mut t: Tools, mut d: Document, p: Point, shift: bool, exact: Option<Spot>, alt: bool) {
     let .Some(tool) = t.running else { return }
     if tool == .Transform && !t.moving {
         t.pull_to(mut d, exact ?? Spot { x: p.x.to_f64(), y: p.y.to_f64() }, shift, alt)
@@ -286,9 +317,9 @@ pub fn Tools.frame(t: Tools, d: Document, s: Stage) -> Option<Frame> {
     .Some(f)
 }
 
-/// Selects what the wand takes at `p`.
+/// Selects what the wand takes at `p`, whichever copy that's on.
 fn Tools.select_like(t: Tools, mut d: Document, p: Point) {
-    let runs = matching(d.layers[d.active].image, Selection {}, p, t.tolerance, t.wand_all)
+    let runs = matching(d.layers[d.active].image, Selection {}, t.tiling.wrap(p, d.w, d.h), t.tolerance, t.wand_all)
     d.select(Selection.from_runs(runs, d.w, d.h))
 }
 
@@ -322,7 +353,7 @@ pub fn Tools.cancel(mut t: Tools, mut d: Document) {
 fn Tools.paint_line(mut t: Tools, mut d: Document, a: Point, b: Point) {
     t.runs.clear()
     add_line(mut t.runs, a, b, t.brush)
-    for r in t.runs { d.paint(r, t.color) }
+    for r in t.runs { t.tiling.paint(mut d, r, t.color) }
 }
 
 /// Paints the line or shape from the start to `p`, in place of the one before.
@@ -341,5 +372,5 @@ fn Tools.paint_shape(mut t: Tools, mut d: Document, tool: Tool, p: Point, shift:
         }
     }
     d.restart_stroke()
-    for r in t.runs { d.paint(r, t.color) }
+    for r in t.runs { t.tiling.paint(mut d, r, t.color) }
 }

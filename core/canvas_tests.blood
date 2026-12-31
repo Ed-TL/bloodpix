@@ -103,6 +103,18 @@ fn fresh(mut d: Document, w: i64, h: i64, look: Look) -> Vec<u8> {
     c.bytes.clone()
 }
 
+test "the image can be moved off any side of the canvas area" {
+    let d = painting()
+    for (x, y) in [(0.0f64, 0.0f64), (91.0, 10.0), (5000.0, 10.0), (-93.0, 10.0), (-5000.0, 10.0), (10.0, 5000.0), (10.0, -5000.0), (89.0, 69.0)] {
+        let look = Look { pose: Pose { zoom: 4.0, x, y }, grid: true, cursor: .Some(Cursor { at: pt(2, 2), brush: Brush { size: 5 }, tint: .Some(RED) }) }
+        let c = Canvas {}
+        assert c.draw(mut d, 90, 70, look)
+        d.set_visible(d.layers[1].id, !d.layers[1].visible)
+        assert c.draw(mut d, 90, 70, look) && c.bytes == fresh(mut d, 90, 70, look)
+        if x.abs() > 100.0 || y.abs() > 100.0 { assert at(c, 45, 35) == BACKDROP }
+    }
+}
+
 test "each image pixel shows as a square of its colour" {
     let d = Document.new(2, 1)
     dot(mut d, 0, 0, RED)

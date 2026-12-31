@@ -1,5 +1,5 @@
-/// Draws the canvas area: the blended image at any zoom, the checkerboard behind it, the pixel grid, the selection's
-/// outline, the transform tool's frame and the brush.
+/// Draws the canvas area: the blended image and its copies at any zoom, the checkerboard behind them, the pixel grid, the
+/// selection's outline, the transform tool's frame and the brush.
 /// Keeps its pixels between frames and redraws only what changed.
 namespace pix
 
@@ -8,9 +8,10 @@ namespace pix
 pub struct Cursor { at: Point, brush: Brush, tint: Option<Color> }
 
 /// Everything besides the document that the canvas's look depends on. `scale` is screen pixels per point. `march` is how
-/// far the outline's dashes have moved, in 256ths of the way from one dash to the next.
+/// far the outline's dashes have moved, in 256ths of the way from one dash to the next. `home` is the copy that has the outline
+/// when not all of them do, counted in images from the original.
 @derive(Copy, Eq)
-pub struct Look { pose: Pose, scale: f64 = 1.0, grid: bool = false, cursor: Option<Cursor> = .None, march: u32 = 0u32, frame: Option<Frame> = .None }
+pub struct Look { pose: Pose, scale: f64 = 1.0, grid: bool = false, cursor: Option<Cursor> = .None, march: u32 = 0u32, frame: Option<Frame> = .None, tiling: Tiling = Tiling {}, home: Point = Point {} }
 
 /// A screen pixel of the outline: its place in the picture, and how far along its loop it is, in the same 256ths.
 @derive(Copy)
@@ -30,6 +31,9 @@ pub struct Canvas {
     priv columns: Vec<u64> = []
     priv checks: Vec<u32> = []
     priv rules: Vec<bool> = []
+    priv tinted: Vec<bool> = []
+    /// Where each kind of row was drawn, for copying it to where the image repeats.
+    priv kept: Vec<i64> = []
     priv row: Vec<u32> = []
     /// The outline of the selection as it's on the screen, and the area it's in.
     priv ants: Vec<Ant> = []
@@ -195,11 +199,49 @@ fn on_screen(p: Pose, r: Rect) -> Rect {
     Rect { x0: edge(p.x, p.zoom, r.x0), y0: edge(p.y, p.zoom, r.y0), x1: edge(p.x, p.zoom, r.x1), y1: edge(p.y, p.zoom, r.y1) }
 }
 
-/// Where the brush shows. One pixel wider than the brush, which is at least a pixel however far out the zoom is.
-fn cursor_area(look: Look) -> Rect {
-    let .Some(k) = look.cursor else { return Rect {} }
+/// The image pixels under the brush.
+fn Cursor.area(k: Cursor) -> Rect {
     let low = k.brush.low()
-    let r = on_screen(look.pose, Rect { x0: k.at.x + low, y0: k.at.y + low, x1: k.at.x + low + k.brush.size, y1: k.at.y + low + k.brush.size })
+    Rect { x0: k.at.x + low, y0: k.at.y + low, x1: k.at.x + low + k.brush.size, y1: k.at.y + low + k.brush.size }
+}
+
+/// The narrowest copy that shows the brush and the selection's outline, in points. On smaller ones they'd only be clutter.
+priv const LEAST_COPY_PT: f64 = 32.0
+/// From this many copies on, a change is drawn on all of them at once.
+priv const MANY_COPIES: i64 = 64
+/// The most corners that outlines are drawn with, and the most pixels that a lasso takes, counting each copy.
+priv const MOST_CORNERS: i64 = 2_000_000
+
+fn Canvas.screen(c: Canvas) -> Rect { Rect { x0: 0, y0: 0, x1: c.w, y1: c.h } }
+
+/// Whether the copies are large enough for something of their own to be drawn over each.
+fn Canvas.marks_all(c: Canvas) -> bool {
+    let least = LEAST_COPY_PT * c.look.scale / c.look.pose.zoom
+    let t = c.look.tiling
+    (!t.across || c.levels[0].w.to_f64() >= least) && (!t.down || c.levels[0].h.to_f64() >= least)
+}
+
+/// The copies that have something of their own drawn over them, which is at `r` on the original.
+fn Canvas.marked_copies(c: Canvas, r: Rect) -> Copies {
+    if !c.marks_all() { return Copies {} }
+    c.look.tiling.copies(c.levels[0].w, c.levels[0].h, r, c.look.pose, c.screen())
+}
+
+/// The copy that has the outline when only one does. It's `home`, or if that isn't on the screen, one in the middle.
+fn Canvas.main_copy(c: Canvas, r: Rect) -> Copies {
+    let (w, h) = (c.levels[0].w, c.levels[0].h)
+    let t = c.look.tiling
+    let at = Point { x: if t.across { c.look.home.x } else { 0 }, y: if t.down { c.look.home.y } else { 0 } }
+    if around(on_screen(c.look.pose, r.on_copy(at.x, at.y, w, h))).clip(c.w, c.h).is_empty() {
+        let k = t.copies(w, h, r, c.look.pose, c.screen())
+        at = Point { x: (k.x0 + k.x1 - 1).div_floor(2), y: (k.y0 + k.y1 - 1).div_floor(2) }
+    }
+    Copies { x0: at.x, x1: at.x + 1, y0: at.y, y1: at.y + 1 }
+}
+
+/// Where the brush shows. One pixel wider than the brush, which is at least a pixel however far out the zoom is.
+fn cursor_area(look: Look, cursor: Cursor) -> Rect {
+    let r = on_screen(look.pose, cursor.area())
     Rect { x0: r.x0 - 1, y0: r.y0 - 1, x1: r.x1 + 1, y1: r.y1 + 1 }
 }
 
@@ -207,7 +249,7 @@ fn cursor_area(look: Look) -> Rect {
 /// its pixel corners. It only grows, or starts over empty.
 pub fn Canvas.draw(mut c: Canvas, mut d: Document, w: i64, h: i64, look: Look, path: [Point] = []) -> bool requires w > 0 && h > 0 {
     let all = w != c.w || h != c.h || c.levels.is_empty()
-        || look.pose != c.look.pose || look.scale != c.look.scale || look.grid != c.look.grid
+        || look.pose != c.look.pose || look.scale != c.look.scale || look.grid != c.look.grid || look.tiling != c.look.tiling
     let damage = d.take_damage()
     let changed = Rect {}
     if c.levels.is_empty() || c.levels[0].w != d.w || c.levels[0].h != d.h { damage = .All }
@@ -224,7 +266,7 @@ pub fn Canvas.draw(mut c: Canvas, mut d: Document, w: i64, h: i64, look: Look, p
             all = true
         }
     }
-    let moved = d.selection_rev != c.ants_rev || path.len != c.ants_path
+    let moved = d.selection_rev != c.ants_rev || path.len != c.ants_path || look.home != c.look.home
     let marched = look.march != c.look.march && !c.ants.is_empty()
     let framed = look.frame != c.look.frame
     if !all && !moved && !marched && !framed && changed.is_empty() && look.cursor == c.look.cursor { return false }
@@ -237,9 +279,10 @@ pub fn Canvas.draw(mut c: Canvas, mut d: Document, w: i64, h: i64, look: Look, p
         c.columns = Vec.filled<u64>(w.to_u64(), 0u64)
         c.checks = Vec.filled<u32>(w.to_u64(), 0u32)
         c.rules = Vec.filled<bool>(w.to_u64(), false)
+        c.tinted = Vec.filled<bool>(w.to_u64(), false)
     }
     c.make_shade((SHADOW_PT * look.scale).round().to_i64())
-    let old = cursor_area(c.look)
+    let old = c.look.cursor
     let old_knobs = c.look.knobs()
     c.look = look
     let knobs = look.knobs()
@@ -253,21 +296,32 @@ pub fn Canvas.draw(mut c: Canvas, mut d: Document, w: i64, h: i64, look: Look, p
             x0: changed.x0 / block * block, y0: changed.y0 / block * block
             x1: (changed.x1 + block - 1) / block * block, y1: (changed.y1 + block - 1) / block * block
         }
-        let dirty = Rect {}
-        if !changed.is_empty() {
-            let r = on_screen(look.pose, spread)
-            dirty = Rect { x0: r.x0 - 1, y0: r.y0 - 1, x1: r.x1 + 1, y1: r.y1 + 1 }
+        let everywhere = c.is_everywhere(old) || c.is_everywhere(look.cursor)
+        let dirty = if everywhere { c.screen() } else { Rect {} }
+        if !changed.is_empty() && !everywhere {
+            let k = look.tiling.copies(d.w, d.h, spread, look.pose, c.screen())
+            let whole = moved || k.count() == 1 || k.count() >= MANY_COPIES
+            if whole && k.count() > 0 {
+                // One box around all of them.
+                let (a, b) = (spread.on_copy(k.x0, k.y0, d.w, d.h), spread.on_copy(k.x1 - 1, k.y1 - 1, d.w, d.h))
+                dirty = around(on_screen(look.pose, a.join(b)))
+            } else {
+                for y in k.y0..k.y1 { for x in k.x0..k.x1 { c.redraw(d, level, around(on_screen(look.pose, spread.on_copy(x, y, d.w, d.h)))) } }
+            }
         }
         // The old outline goes. It's mostly where pixels have moved from, so the two are drawn as one.
         if moved { dirty = dirty.join(c.ants_area) }
         if framed { dirty = dirty.join(c.wire_area) }
         c.redraw(d, level, dirty)
+        let done = dirty.clip(w, h) == c.screen()
         // The grips have soft edges, so there mustn't be older ones under them.
-        if framed { for k in old_knobs { c.redraw(d, level, k.area()) } }
-        for k in knobs { c.redraw(d, level, k.area()) }
+        if framed && !done { for k in old_knobs { c.redraw(d, level, k.area()) } }
+        if !done { for k in knobs { c.redraw(d, level, k.area()) } }
         // The old brush goes, and the area under the new one must be clean before it's tinted.
-        c.redraw(d, level, old)
-        c.redraw(d, level, cursor_area(look))
+        if !done {
+            c.redraw_cursor(d, level, old)
+            c.redraw_cursor(d, level, look.cursor)
+        }
     }
     if all || moved {
         c.ants_rev = d.selection_rev
@@ -281,6 +335,27 @@ pub fn Canvas.draw(mut c: Canvas, mut d: Document, w: i64, h: i64, look: Look, p
     true
 }
 
+/// `r` with a pixel more on every side.
+fn around(r: Rect) -> Rect { Rect { x0: r.x0 - 1, y0: r.y0 - 1, x1: r.x1 + 1, y1: r.y1 + 1 } }
+
+/// Whether so many copies show the brush that drawing the whole screen is faster than drawing where it is on each. A brush that
+/// is larger than the image covers it all many times over.
+fn Canvas.is_everywhere(c: Canvas, cursor: Option<Cursor>) -> bool {
+    let .Some(k) = cursor else { return false }
+    let n = c.marked_copies(k.area()).count()
+    let one = cursor_area(c.look, k)
+    n > 1 && (n > MANY_COPIES * 8 || n * one.w() * one.h() > c.w * c.h)
+}
+
+/// Redraws where the brush is or was, on every copy that shows it.
+fn Canvas.redraw_cursor(mut c: Canvas, d: Document, level: u64, cursor: Option<Cursor>) {
+    let .Some(k) = cursor else { return }
+    let copies = c.marked_copies(k.area())
+    for y in copies.y0..copies.y1 { for x in copies.x0..copies.x1 { c.redraw(d, level, cursor_area(c.look, k.on_copy(x, y, d.w, d.h))) } }
+}
+
+fn Cursor.on_copy(k: Cursor, x: i64, y: i64, w: i64, h: i64) -> Cursor { Cursor { at: Point { x: k.at.x + x * w, y: k.at.y + y * h }, ..k } }
+
 // ---- The selection's outline
 
 /// The way from one dash to the next.
@@ -292,14 +367,37 @@ priv const DASH_DARK: u32 = 0xff26211fu32
 fn Canvas.lay_ants(mut c: Canvas, s: Selection, path: [Point]) {
     c.ants.clear()
     c.ants_area = Rect {}
-    if s.is_empty() && path.len < 2u64 { return }
+    let (w, h) = (c.levels[0].w, c.levels[0].h)
+    if !s.is_empty() {
+        let copies = c.marked_copies(s.area)
+        if !c.marks_all() || copies.count() * s.corners.len().to_i64() > MOST_CORNERS { copies = c.main_copy(s.area) }
+        for y in copies.y0..copies.y1 { for x in copies.x0..copies.x1 { c.lay_selection(s, x * w, y * h) } }
+    }
+    if path.len < 2u64 { return }
+    let box = Rect {}
+    let length: i64 = 0
+    for i in 0u64..path.len {
+        box = box.join(Rect { x0: path[i].x, y0: path[i].y, x1: path[i].x + 1, y1: path[i].y + 1 })
+        length += pixels_along(path[i], path[(i + 1u64) % path.len])
+    }
+    let copies = c.marked_copies(box)
+    let main = c.main_copy(box)
+    if !c.marks_all() || copies.count().to_f64() * length.to_f64() * c.look.pose.zoom > MOST_CORNERS.to_f64() { copies = main }
+    // Paths on top of each other would be a tangle. Corners can be on both edges of the image, so there's one more of them.
+    if box.w() > w + 1 { copies = Copies { x0: main.x0, x1: main.x1, ..copies } }
+    if box.h() > h + 1 { copies = Copies { y0: main.y0, y1: main.y1, ..copies } }
+    for y in copies.y0..copies.y1 { for x in copies.x0..copies.x1 { c.lay_path(path, x * w, y * h) } }
+}
+
+/// Finds the pixels of the selection's outline on one copy, which is `dx` and `dy` image pixels from the original.
+fn Canvas.lay_selection(mut c: Canvas, s: Selection, dx: i64, dy: i64) {
     let pose = c.look.pose
     let loop_pts: Vec<Point> = []
     // Where each column and row of the selection's box starts on the screen.
     let xs: Vec<i64> = []
     let ys: Vec<i64> = []
-    for x in s.area.x0..s.area.x1 + 1 { xs.push(edge(pose.x, pose.zoom, x)) }
-    for y in s.area.y0..s.area.y1 + 1 { ys.push(edge(pose.y, pose.zoom, y)) }
+    for x in s.area.x0..s.area.x1 + 1 { xs.push(edge(pose.x, pose.zoom, x + dx)) }
+    for y in s.area.y0..s.area.y1 + 1 { ys.push(edge(pose.y, pose.zoom, y + dy)) }
     let i: u64 = 0
     for end in s.ends {
         loop_pts.clear()
@@ -314,9 +412,13 @@ fn Canvas.lay_ants(mut c: Canvas, s: Selection, path: [Point]) {
         }
         if r.x0 < c.w && r.y0 < c.h && r.x1 >= 0 && r.y1 >= 0 { c.lay_loop(loop_pts) }
     }
-    if path.len < 2u64 { return }
-    loop_pts.clear()
-    for p in path { loop_pts.push(Point { x: edge(pose.x, pose.zoom, p.x), y: edge(pose.y, pose.zoom, p.y) }) }
+}
+
+/// The same for the lasso's path.
+fn Canvas.lay_path(mut c: Canvas, path: [Point], dx: i64, dy: i64) {
+    let pose = c.look.pose
+    let loop_pts: Vec<Point> = []
+    for p in path { loop_pts.push(Point { x: edge(pose.x, pose.zoom, p.x + dx), y: edge(pose.y, pose.zoom, p.y + dy) }) }
     c.lay_loop(loop_pts)
 }
 
@@ -568,27 +670,42 @@ fn checker(zoom: f64, scale: f64) -> f64 {
     side
 }
 
+/// Farther than any screen pixel is from the image.
+priv const ENDLESS: i64 = 1_000_000_000_000
+
+/// The image column or row that the middle of screen pixel `at` shows. If the image `repeats` that way, it's counted on
+/// through the copies. Otherwise it's one of the image's `side`.
+@inline
+fn shown_there(at: i64, origin: f64, zoom: f64, side: i64, repeats: bool) -> i64 {
+    let i = ((at.to_f64() + 0.5 - origin) / zoom).floor().to_i64()
+    if repeats { i } else { std.num.clamp(i, 0i64, side - 1) }
+}
+
 /// Draws part `area` of the screen from one level of the image, without the brush.
 fn Canvas.redraw(mut c: Canvas, d: Document, level: u64, area: Rect) {
     let r = area.clip(c.w, c.h)
     if r.is_empty() { return }
     let pose = c.look.pose
+    let tiling = c.look.tiling
     let img = on_screen(pose, Rect { x0: 0, y0: 0, x1: d.w, y1: d.h })
-    let zoom = pose.zoom * (1i64 << level.to_i64()).to_f64()
+    // Nothing is beside the image when it repeats that way.
+    if tiling.across { img = Rect { x0: -ENDLESS, x1: ENDLESS, ..img } }
+    if tiling.down { img = Rect { y0: -ENDLESS, y1: ENDLESS, ..img } }
+    // Each pixel of a halved copy has as many image pixels a side as this many doublings make.
+    let halvings = level.to_i64()
     let lw = c.levels[level].w
-    let lh = c.levels[level].h
     let grid = c.look.grid && pose.zoom >= GRID_ZOOM
     let check = checker(pose.zoom, c.look.scale)
     let from = r.x0.to_u64()
     let to = r.x1.to_u64()
 
-    // Which image column and which checker each screen column shows.
-    let in0 = std.num.max(r.x0, img.x0)
-    let in1 = std.num.max(in0, std.num.min(r.x1, img.x1))
-    let before: i64 = if in0 > img.x0 { ((in0.to_f64() - 0.5 - pose.x) / zoom).floor().to_i64() } else { -1 }
+    // Which image column and which checker each screen column shows. The image can be all to one side of the part.
+    let in0 = std.num.clamp(img.x0, r.x0, r.x1)
+    let in1 = std.num.clamp(img.x1, in0, r.x1)
+    let before: i64 = if in0 > img.x0 { shown_there(in0 - 1, pose.x, pose.zoom, d.w, tiling.across) } else { -1 }
     for x in in0..in1 {
-        let i = std.num.clamp(((x.to_f64() + 0.5 - pose.x) / zoom).floor().to_i64(), 0i64, lw - 1)
-        c.columns[x.to_u64()] = i.to_u64()
+        let i = shown_there(x, pose.x, pose.zoom, d.w, tiling.across)
+        c.columns[x.to_u64()] = ((if tiling.across { i.rem_floor(d.w) } else { i }) >> halvings).to_u64()
         c.rules[x.to_u64()] = i != before
         before = i
         c.checks[x.to_u64()] = if ((x.to_f64() + 0.5 - pose.x) / check).floor().to_i64() % 2 == 0 { 0u32 } else { 0xffffffffu32 }
@@ -596,9 +713,16 @@ fn Canvas.redraw(mut c: Canvas, d: Document, level: u64, area: Rect) {
 
     // Rows that show the same image row look the same, apart from the checkers. Each kind is drawn once and copied.
     let drawn: [i64; 2] = [-1, -1]
-    let drawn_row: [i64; 2] = [-1, -1]
+    let drawn_row: [i64; 2] = [-ENDLESS, -ENDLESS]
+    // Further copies have the same rows again, wherever the brush isn't.
+    let keeps = tiling.down && r.y1 - r.y0 > d.h * 2
+    if keeps {
+        c.kept.clear()
+        for _ in 0i64..c.levels[level].h * 4 { c.kept.push(-1) }
+    }
+    // The image row above, counted on through the copies.
     let last_row: i64 = -1
-    if r.y0 > img.y0 { last_row = std.num.clamp(((r.y0.to_f64() - 0.5 - pose.y) / zoom).floor().to_i64(), 0i64, lh - 1) }
+    if r.y0 > img.y0 { last_row = shown_there(r.y0 - 1, pose.y, pose.zoom, d.h, tiling.down) }
     for y in r.y0..r.y1 {
         let at = (y * c.w * 4).to_u64()
         let dy = outside(y, img.y0, img.y1, c.shade_px)
@@ -610,12 +734,19 @@ fn Canvas.redraw(mut c: Canvas, d: Document, level: u64, area: Rect) {
             put_line(mut c.bytes, c.line, at, from, to)
             continue
         }
-        let row = std.num.clamp(((y.to_f64() + 0.5 - pose.y) / zoom).floor().to_i64(), 0i64, lh - 1)
-        let kind = (std.num.max(((y.to_f64() + 0.5 - pose.y) / check).floor().to_i64(), 0i64) % 2).to_u64()
-        let ruled = grid && row != last_row
-        last_row = row
-        if !ruled && drawn_row[kind] == row {
-            c.bytes.copy_within(at + from * 4u64, (drawn[kind] * c.w * 4).to_u64() + from * 4u64, (to - from) * 4u64)
+        let i = shown_there(y, pose.y, pose.zoom, d.h, tiling.down)
+        let row = (if tiling.down { i.rem_floor(d.h) } else { i }) >> halvings
+        let square = ((y.to_f64() + 0.5 - pose.y) / check).floor().to_i64()
+        let kind = (if tiling.down { square } else { std.num.max(square, 0i64) }).rem_floor(2).to_u64()
+        let ruled = grid && i != last_row
+        last_row = i
+        // The same row on another copy can look different, as the brush may be on only one.
+        let own = if tiling.down { i.div_floor(d.h) * d.h + row } else { row }
+        let place = row.to_u64() * 4u64 + kind * 2u64 + (if ruled { 1u64 } else { 0u64 })
+        let bare = keeps && !c.has_brush(y)
+        let same: i64 = if !ruled && drawn_row[kind] == own { drawn[kind] } else if bare { c.kept[place] } else { -1 }
+        if same >= 0 {
+            c.bytes.copy_within(at + from * 4u64, (same * c.w * 4).to_u64() + from * 4u64, (to - from) * 4u64)
             continue
         }
         for x in r.x0..in0 { c.line[x.to_u64()] = c.shade[outside(x, img.x0, img.x1, c.shade_px).to_u64()] }
@@ -645,21 +776,55 @@ fn Canvas.redraw(mut c: Canvas, d: Document, level: u64, area: Rect) {
         put_line(mut c.bytes, c.line, at, from, to)
         if !ruled {
             drawn[kind] = y
-            drawn_row[kind] = row
+            drawn_row[kind] = own
         }
+        if bare { c.kept[place] = y }
     }
 }
 
-/// Tints the part of the line under the brush, where it's over the image.
+/// Whether row `y` of the screen has some of the brush.
+fn Canvas.has_brush(c: Canvas, y: i64) -> bool {
+    let .Some(k) = c.look.cursor else { return false }
+    if k.tint is .None { return false }
+    let h = c.levels[0].h
+    let shown = c.marked_copies(k.area())
+    let row = ((y.to_f64() + 0.5 - c.look.pose.y) / c.look.pose.zoom).floor().to_i64() - k.area().y0
+    // The last copy that starts at this row or above it.
+    let n = std.num.min(row.div_floor(h), shown.y1 - 1)
+    n >= shown.y0 && row - n * h < k.brush.size
+}
+
+/// Tints the part of the line under the brush, where it's over the image or a copy that shows it.
 fn Canvas.tint_line(mut c: Canvas, y: i64, in0: i64, in1: i64) {
     let .Some(k) = c.look.cursor else { return }
     let .Some(tint) = k.tint else { return }
-    let r = ((y.to_f64() + 0.5 - c.look.pose.y) / c.look.pose.zoom).floor().to_i64() - k.at.y - k.brush.low()
-    if r < 0 || r >= k.brush.size { return }
-    let s = brush_row(c.look, k, r)
-    for x in std.num.max(s.x0, in0)..std.num.min(s.x1, in1) {
-        c.line[x.to_u64()] = mix(c.line[x.to_u64()], tint.bits, 128u32)
+    let (w, h) = (c.levels[0].w, c.levels[0].h)
+    let area = k.area()
+    let shown = c.marked_copies(area)
+    let row = ((y.to_f64() + 0.5 - c.look.pose.y) / c.look.pose.zoom).floor().to_i64()
+    // The copies that have the brush on this row, and on this part of it.
+    let near = c.look.tiling.copies(w, h, area, c.look.pose, Rect { x0: in0, y0: y, x1: in1, y1: y + 1 })
+    let any = false
+    for ky in std.num.max(shown.y0, near.y0)..std.num.min(shown.y1, near.y1) {
+        let r = row - area.y0 - ky * h
+        if r < 0 || r >= k.brush.size { continue }
+        // A row as wide as the image joins up with those on the copies beside it.
+        if c.look.tiling.across && c.marks_all() && k.brush.size - 2 * k.brush.inset(r) >= w {
+            for x in in0..in1 { if !c.tinted[x.to_u64()] { c.line[x.to_u64()] = mix(c.line[x.to_u64()], tint.bits, 128u32) } }
+            break
+        }
+        for kx in std.num.max(shown.x0, near.x0)..std.num.min(shown.x1, near.x1) {
+            let s = brush_row(c.look, k.on_copy(kx, ky, w, h), r)
+            for x in std.num.max(s.x0, in0)..std.num.min(s.x1, in1) {
+                // A brush that is larger than the image covers some pixels more than once.
+                if c.tinted[x.to_u64()] { continue }
+                c.tinted[x.to_u64()] = true
+                any = true
+                c.line[x.to_u64()] = mix(c.line[x.to_u64()], tint.bits, 128u32)
+            }
+        }
     }
+    if any { for x in in0..in1 { c.tinted[x.to_u64()] = false } }
 }
 
 /// A grid line over `c`: lighter on dark pixels and darker on light ones, so that it always shows.
@@ -693,6 +858,15 @@ fn Canvas.mark(mut c: Canvas, r: Rect) {
 /// Outlines the brush, just inside its edge. Its rows differ in width, so each marks only what its neighbours leave open.
 fn Canvas.draw_cursor(mut c: Canvas) {
     let .Some(k) = c.look.cursor else { return }
+    let (w, h) = (c.levels[0].w, c.levels[0].h)
+    let copies = c.marked_copies(k.area())
+    // Outlines on top of each other would be a tangle.
+    if k.brush.size > w { copies = Copies { x0: 0, x1: 1, ..copies } }
+    if k.brush.size > h { copies = Copies { y0: 0, y1: 1, ..copies } }
+    for y in copies.y0..copies.y1 { for x in copies.x0..copies.x1 { c.outline(k.on_copy(x, y, w, h)) } }
+}
+
+fn Canvas.outline(mut c: Canvas, k: Cursor) {
     let above = Rect {}
     for r in 0i64..k.brush.size {
         let now = brush_row(c.look, k, r)

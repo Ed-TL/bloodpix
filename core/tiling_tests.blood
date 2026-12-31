@@ -1,0 +1,407 @@
+namespace pix
+
+const BOTH: Tiling = Tiling { across: true, down: true }
+const TILINGS: [Tiling; 4] = [Tiling {}, Tiling { across: true }, Tiling { down: true }, BOTH]
+
+/// Which pixels of the document's active layer aren't clear.
+fn marks(d: Document) -> Vec<bool> { d.layers[d.active].image.px.map { p => p >> 24u32 != 0u32 } }
+
+test "a place on a copy is one on the image, and other places stay" {
+    assert BOTH.wrap(pt(-1, -1), 5, 3) == pt(4, 2) && BOTH.wrap(pt(5, 3), 5, 3) == pt(0, 0) && BOTH.wrap(pt(-10, 8), 5, 3) == pt(0, 2)
+    assert (Tiling { across: true }).wrap(pt(-1, -1), 5, 3) == pt(4, -1) && (Tiling { down: true }).wrap(pt(-1, -1), 5, 3) == pt(-1, 2)
+    assert (Tiling {}).wrap(pt(-1, 9), 5, 3) == pt(-1, 9) && BOTH.wrap(pt(7, -7), 1, 1) == pt(0, 0)
+}
+
+test "a run paints the pixels that it shows, and no others" {
+    let k = Dice { n: 5u64 }
+    for tiling in TILINGS { for _ in 0u64..400u64 {
+        let (w, h) = (k.within(1, 9), k.within(1, 6))
+        let x0 = k.within(-30, 30)
+        let r = Run { y: k.within(-20, 20), x0, x1: x0 + k.within(0, 25) }
+        let d = Document.new(w, h)
+        d.begin_stroke("Run")
+        tiling.paint(mut d, r, INK)
+        d.end_stroke()
+        let want = Vec.filled<bool>((w * h).to_u64(), false)
+        for x in r.x0..r.x1 {
+            let p = tiling.wrap(pt(x, r.y), w, h)
+            if p.x >= 0 && p.y >= 0 && p.x < w && p.y < h { want[(p.y * w + p.x).to_u64()] = true }
+        }
+        assert marks(d) == want
+    } }
+}
+
+test "strokes and shapes go on over the edges, as one undo step" {
+    let k = Dice { n: 11u64 }
+    let (w, h) = (9i64, 7i64)
+    for tiling in TILINGS { for tool in [Tool.Pencil, Tool.Line, Tool.Shape] { for i in 0u64..40u64 {
+        let t = Tools { tool, tiling, shape: if i % 2u64 == 0u64 { .Rectangle } else { .Ellipse }, filled: i % 3u64 == 0u64 }
+        t.set_brush_size(k.within(1, 12))
+        t.brush.round = i % 4u64 < 2u64
+        let (a, b) = (pt(k.within(-12, 22), k.within(-10, 18)), pt(k.within(-12, 22), k.within(-10, 18)))
+        // The same on a sheet that is large enough for all of it, folded together afterwards.
+        let sheet = Document.new(w * 9, h * 9)
+        let plain = Tools { tiling: Tiling {}, ..t.clone() }
+        draw(mut plain, mut sheet, pt(a.x + w * 4, a.y + h * 4), pt(b.x + w * 4, b.y + h * 4), i % 5u64 == 0u64)
+        let want = Vec.filled<bool>((w * h).to_u64(), false)
+        for y in 0i64..h * 9 { for x in 0i64..w * 9 {
+            if sheet.pixel(x, y) == CLEAR { continue }
+            let p = tiling.wrap(pt(x - w * 4, y - h * 4), w, h)
+            if p.x >= 0 && p.y >= 0 && p.x < w && p.y < h { want[(p.y * w + p.x).to_u64()] = true }
+        } }
+        let d = Document.new(w, h)
+        draw(mut t, mut d, a, b, i % 5u64 == 0u64)
+        assert marks(d) == want
+        assert d.history.undo.len() == (if painted(d) > 0u64 { 1u64 } else { 0u64 })
+        if painted(d) > 0u64 { assert d.undo() && painted(d) == 0u64 }
+    } } }
+}
+
+test "a stroke from a copy goes where vkpix has it" {
+    let d = Document.new(4, 4)
+    let t = Tools { tiling: Tiling { across: true } }
+    draw(mut t, mut d, pt(-1, 1), pt(1, 1), false)
+    assert marks(d) == [false, false, false, false, true, true, false, true, false, false, false, false, false, false, false, false] && steps(d) == 1u64
+    // Beside the copies there's nothing.
+    draw(mut t, mut d, pt(1, 5), pt(3, 5), false)
+    assert painted(d) == 3u64 && steps(d) == 1u64
+    // Only what's selected is painted, on every copy.
+    select_box(mut d, pt(0, 2), pt(0, 3))
+    draw(mut t, mut d, pt(-6, 2), pt(9, 2), false)
+    assert painted(d) == 4u64 && d.pixel(0, 2) == t.fg
+}
+
+/// A document with a pattern, some of it selected, and a picture of all that a gesture can change.
+fn patterned(selects: bool) -> Document {
+    let d = Document.new(12, 9)
+    fill_layer(mut d, RED)
+    d.begin_stroke("Pattern")
+    for y in 2i64..6 { d.paint(Run { y, x0: 3, x1: 8 }, BLUE) }
+    d.paint(Run { y: 7, x0: 0, x1: 12 }, Color { bits: 0x80402010u32 })
+    d.end_stroke()
+    if selects { select_box(mut d, pt(4, 3), pt(9, 5)) }
+    d
+}
+
+fn outcome(d: Document, t: Tools) -> str { "${all_of(d)} ${d.selection.area} ${d.selection.count} ${steps(d)} ${t.fg} ${t.bg}" }
+
+test "other tools do on a copy what they do on the image" {
+    let ways = [(pt(4, 3), pt(9, 6)), (pt(1, 1), pt(10, 7)), (pt(5, 4), pt(5, 4)), (pt(8, 7), pt(2, 0))]
+    for tool in [Tool.Fill, Tool.Picker, Tool.Select, Tool.Lasso, Tool.Wand, Tool.Transform] { for selects in [false, true] { for (a, b) in ways { for second in [false, true] {
+        let outcomes: Vec<str> = []
+        for (dx, dy) in [(0i64, 0i64), (12, 0), (0, -9), (-36, 45)] {
+            let d = patterned(selects)
+            let t = Tools { tool, tiling: BOTH, fg: INK, tolerance: 9 }
+            // A loop, so that the lasso has an inside.
+            let way = [a, pt(b.x, a.y), b]
+            let first: Option<Spot> = .Some(Spot { x: (a.x + dx).to_f64() + 0.3, y: (a.y + dy).to_f64() + 0.6 })
+            if t.press(mut d, pt(a.x + dx, a.y + dy), second, false, first) == .Started {
+                for p in way { t.drag(mut d, pt(p.x + dx, p.y + dy), false, .Some(Spot { x: (p.x + dx).to_f64() + 0.3, y: (p.y + dy).to_f64() + 0.6 })) }
+                t.release(mut d, pt(b.x + dx, b.y + dy), false, .Some(Spot { x: (b.x + dx).to_f64() + 0.3, y: (b.y + dy).to_f64() + 0.6 }))
+            }
+            assert !d.is_drawing() && !t.active()
+            outcomes.push(outcome(d, t))
+        }
+        for o in outcomes { assert o == outcomes[0] }
+    } } } }
+}
+
+test "a flood fill goes on over the edges where the image repeats" {
+    // Two walls from edge to edge leave a corner on each side, and the middle.
+    for (tiling, want) in [(Tiling {}, 4u64), (Tiling { across: true }, 8), (Tiling { down: true }, 8), (BOTH, 16)] {
+        let d = Document.new(8, 8)
+        d.begin_stroke("Walls")
+        for i in [2i64, 5i64] {
+            d.paint(Run { y: i, x0: 0, x1: 8 }, BLACK)
+            for y in 0i64..8 { d.paint(Run { y, x0: i, x1: i + 1 }, BLACK) }
+        }
+        d.end_stroke()
+        let t = Tools { tool: .Fill, tiling, fg: INK }
+        // From the lower right corner, on a copy if there is one that way.
+        let from = pt(if tiling.across { -1 } else { 7 }, if tiling.down { 15 } else { 7 })
+        assert t.press(mut d, from, false, false) == .Done && steps(d) == 2u64
+        let filled: u64 = 0
+        for y in 0i64..8 { for x in 0i64..8 { if d.pixel(x, y) == INK {
+            filled += 1u64
+            assert (x < 2 || x > 5) && (y < 2 || y > 5)
+        } } }
+        assert filled == want && d.undo() && d.pixel(7, 7) == CLEAR
+        // It stays inside a selection, also on the other side.
+        select_box(mut d, pt(1, 0), pt(7, 7))
+        assert t.press(mut d, from, false, false) == .Done
+        assert d.pixel(0, 7) == CLEAR && d.pixel(7, 7) == INK && d.pixel(1, 7) == CLEAR
+        // The wand still takes only what's joined within the image.
+        d.select(Selection {})
+        assert d.undo()
+        t.tool = .Wand
+        assert t.press(mut d, from, false, false) == .Started
+        t.release(mut d, from, false)
+        assert d.selection.count == 4u64
+    }
+}
+
+test "without copies, a press beside the image does nothing" {
+    for tiling in [Tiling {}, Tiling { down: true }] { for tool in [Tool.Fill, Tool.Picker] {
+        let d = patterned(false)
+        let t = Tools { tool, tiling, fg: INK }
+        let was = outcome(d, t)
+        assert t.press(mut d, pt(-3, 4), false, false) == .Ignored && !t.pick(d, pt(12, 4), false) && outcome(d, t) == was
+    } }
+}
+
+test "the picker and the wand follow the pointer from copy to copy" {
+    let d = patterned(false)
+    let t = Tools { tool: .Picker, tiling: BOTH }
+    assert t.press(mut d, pt(-12, 0), false, false) == .Started && t.fg == RED
+    t.drag(mut d, pt(12 + 4, -9 + 3), false)
+    assert t.fg == BLUE
+    t.release(mut d, pt(24, 18), false)
+    assert t.fg == RED
+    t.tool = .Wand
+    assert t.press(mut d, pt(0, 0), false, false) == .Started
+    t.drag(mut d, pt(24 + 4, 9 + 3), false)
+    assert d.selection.area == box(3, 2, 8, 6) && d.selection.count == 20u64
+    t.cancel(mut d)
+    assert d.selection.is_empty()
+}
+
+// ---- The picture
+
+/// `d` with every layer `n` times side by side and below each other.
+fn repeated(d: Document, n: i64) -> Document {
+    let out = Document.new(d.w * n, d.h * n)
+    for i in 0u64..d.layers.len() {
+        if i > 0u64 { assert out.add_layer() }
+        out.set_opacity(out.layers[i].id, d.layers[i].opacity)
+        for y in 0i64..out.h { for x in 0i64..out.w { out.layers[i].image.px[out.layers[i].image.index(x, y)] = d.layers[i].image.px[d.layers[i].image.index(x % d.w, y % d.h)] } }
+    }
+    out
+}
+
+/// Two layers of 16 by 8 with opaque, faint and clear pixels.
+fn weave() -> Document {
+    let d = Document.new(16, 8)
+    d.begin_stroke("Weave")
+    for y in 0i64..8 { for x in 0i64..16 { if (x + y) % 3 != 0 { d.paint(Run { y, x0: x, x1: x + 1 }, Color.rgba((x * 15).to_u8(), (y * 30).to_u8(), 90u8, (100 + x * 10).to_u8())) } } }
+    d.end_stroke()
+    assert d.add_layer()
+    let t = Tools { fg: INK }
+    draw(mut t, mut d, pt(1, 1), pt(13, 6), false)
+    d.set_opacity(d.layers[1].id, 170u8)
+    d
+}
+
+test "the copies look like one large image" {
+    let small = weave()
+    let large = repeated(small, 16)
+    for (zoom, x, y) in [(1.0f64, 0.0f64, 0.0f64), (4.0, 13.0, -7.0), (9.0, -100.0, 31.0), (0.5, 20.0, 12.0), (0.25, 1.0, 2.0), (3.0, 7.5, 2.25)] {
+        for grid in [false, true] {
+            let c = Canvas {}
+            let whole = Canvas {}
+            let (w, h) = (90i64, 60i64)
+            assert c.draw(mut small, w, h, Look { pose: Pose { zoom, x, y }, grid, tiling: BOTH })
+            // As many images further, so that the screen is in the middle of it. That's a whole number of checkers.
+            let there = Pose { zoom, x: x - 128.0 * zoom, y: y - 64.0 * zoom }
+            small.damage = .All
+            assert whole.draw(mut large, w, h, Look { pose: there, grid })
+            // Zoomed out, the large one doesn't reach as far.
+            let end = on_screen(there, box(0, 0, large.w, large.h))
+            assert end.x0 <= 0 && end.y0 <= 0 && end.x1 > 30 && end.y1 > 15
+            for i in 0i64..std.num.min(h, end.y1) { for j in 0i64..std.num.min(w, end.x1) { assert at(c, j, i) == at(whole, j, i) } }
+        }
+    }
+}
+
+test "copies in one direction have the shadow only on the other sides" {
+    let d = Document.new(4, 4)
+    fill_layer(mut d, RED)
+    let c = Canvas {}
+    assert c.draw(mut d, 60, 60, Look { pose: Pose { zoom: 5.0, x: 20.0, y: 20.0 }, tiling: Tiling { across: true } })
+    for x in 0i64..60 { for y in 0i64..60 { assert (at(c, x, y) == RED.bits) == (y >= 20 && y < 40) } }
+    for x in 1i64..60 { assert at(c, x, 15) == at(c, 0, 15) && at(c, x, 42) == at(c, 0, 42) }
+    assert at(c, 0, 19) != BACKDROP && c.draw(mut d, 60, 60, Look { pose: Pose { zoom: 5.0, x: 20.0, y: 20.0 }, tiling: BOTH })
+    for x in 0i64..60 { for y in 0i64..60 { assert at(c, x, y) == RED.bits } }
+    // Without it, everything is as before.
+    assert c.draw(mut d, 60, 60, Look { pose: Pose { zoom: 5.0, x: 20.0, y: 20.0 } }) && at(c, 0, 0) == BACKDROP && at(c, 20, 20) == RED.bits
+}
+
+/// Five pixels in a row.
+fn sliver() -> Document {
+    let d = Document.new(5, 1)
+    for (x, c) in [(0i64, RED), (1, BLUE), (3, Color { bits: 0x80402010u32 })] { dot(mut d, x, 0, c) }
+    assert d.add_layer()
+    dot(mut d, 4, 0, INK)
+    d
+}
+
+test "a brush on one copy tints none of the others" {
+    let d = Document.new(6, 1)
+    fill_layer(mut d, RED)
+    let c = Canvas {}
+    // Copies this small show the brush only where the pointer is.
+    assert c.draw(mut d, 60, 40, Look { pose: Pose { zoom: 4.0 }, tiling: BOTH, cursor: .Some(Cursor { at: pt(2, 3), brush: Brush { size: 1 }, tint: .Some(BLUE) }) })
+    for y in 0i64..40 { for x in 0i64..60 { assert (at(c, x, y) != RED.bits) == (x >= 8 && x < 12 && y >= 12 && y < 16) } }
+}
+
+test "with copies too, redrawing the changed part gives the same picture as drawing it all" {
+    let poses = [
+        Pose { zoom: 7.0, x: -20.0, y: -11.0 }, Pose { zoom: 3.37, x: 4.6, y: -9.2 }, Pose { zoom: 1.0, x: 33.0, y: 22.0 }
+        Pose { zoom: 0.31, x: 9.4, y: 12.7 }, Pose { zoom: 2.0, x: 1000.0, y: -900.0 }
+    ]
+    // Copies this narrow don't show the brush, unless the screen has fewer pixels to a point.
+    for scale in [1.0f64, 0.25f64] { for tiling in [Tiling { across: true }, Tiling { down: true }, BOTH] { for pose in poses { for thin in [false, true] {
+        let d = if thin { sliver() } else { painting() }
+        let c = Canvas {}
+        let t = Tools { fg: RED, tiling }
+        t.set_brush_size(4)
+        let look = Look { pose, scale, grid: true, tiling, cursor: .Some(Cursor { at: pt(3, 3), brush: t.brush, tint: .Some(RED) }) }
+        assert c.draw(mut d, 90, 70, look)
+        for step in 0i64..12 {
+            if step == 7 { d.select(Selection {}) }
+            if step % 4 == 3 { assert d.undo() } else { draw(mut t, mut d, pt(step * 5 - 20, step), pt(30 - step, 26 - step), false) }
+            if step == 4 { select_box(mut d, pt(2, 2), pt(17, 11)) }
+            look.cursor = if step == 9 { .None } else { .Some(Cursor { at: pt(step * 7 - 33, 28 - step * 4), brush: Brush { size: 1 + step * 2 }, tint: if step % 3 == 0 { .None } else { .Some(INK) } }) }
+            assert c.draw(mut d, 90, 70, look)
+            assert c.bytes == fresh(mut d, 90, 70, look)
+        }
+    } } } }
+}
+
+test "the brush and the selection's outline show on every copy that's large enough" {
+    let d = Document.new(20, 10)
+    fill_layer(mut d, RED)
+    select_box(mut d, pt(2, 3), pt(11, 7))
+    let c = Canvas {}
+    let bare = Canvas {}
+    let look = Look { pose: Pose { zoom: 4.0, x: 8.0, y: 12.0 }, tiling: BOTH, cursor: .Some(Cursor { at: pt(-3, 8), brush: Brush { size: 5 }, tint: .Some(BLUE) }) }
+    assert c.draw(mut d, 240, 120, look)
+    // Each copy is 80 by 40 screen pixels.
+    for y in 0i64..80 { for x in 0i64..160 { assert at(c, x, y) == at(c, x % 80, y % 40) } }
+    let marked: i64 = 0
+    for y in 0i64..40 { for x in 0i64..80 { if at(c, x, y) != RED.bits { marked += 1 } } }
+    assert marked > 400
+    // At this zoom they're 20 by 10, so there's one brush and one outline.
+    look.pose = Pose { zoom: 1.0, x: 60.0, y: 50.0 }
+    assert c.draw(mut d, 240, 120, look)
+    d.damage = .All
+    d.select(Selection {})
+    let plain = look
+    plain.cursor = .None
+    assert bare.draw(mut d, 240, 120, plain)
+    let area = Rect {}
+    for y in 0i64..120 { for x in 0i64..240 { if at(c, x, y) != at(bare, x, y) { area = area.join(box(x, y, x + 1, y + 1)) } } }
+    assert area == box(55, 53, 72, 61)
+}
+
+test "the outline is on some copy even when it can't be on all" {
+    // Too small to show it on each, and then too much of it for that many.
+    let small = Document.new(20, 10)
+    select_box(mut small, pt(2, 3), pt(11, 7))
+    let busy = Document.new(32, 32)
+    let runs: Vec<Run> = []
+    for y in 0i64..32 { for x in 0i64..32 { if (x + y) % 2 == 0 { runs.push(Run { y, x0: x, x1: x + 1 }) } } }
+    busy.select(Selection.from_runs(runs, 32, 32))
+    let docs = [small, busy]
+    for d in mut docs {
+        let c = Canvas {}
+        // The original is far off the screen.
+        assert c.draw(mut d, 1300, 1100, Look { pose: Pose { zoom: 1.0, x: -5000.0, y: 3000.0 }, tiling: BOTH })
+        assert !c.ants.is_empty() && c.ants_area.w() <= 32 && c.ants_area.h() <= 32
+    }
+}
+
+test "the outline is on the copy where the selection was made when only one has it" {
+    let d = Document.new(20, 10)
+    fill_layer(mut d, RED)
+    let t = Tools { tool: .Select, tiling: BOTH }
+    let look = Look { pose: Pose { zoom: 1.0, x: 60.0, y: 50.0 }, tiling: BOTH }
+    let c = Canvas {}
+    assert c.draw(mut d, 240, 120, look)
+    for (x, y) in [(3i64, 2i64), (-3, -4), (0, 0)] {
+        t.tool = .Select
+        d.select(Selection {})
+        draw(mut t, mut d, pt(x * 20 + 2, y * 10 + 3), pt(x * 20 + 11, y * 10 + 7), false)
+        assert t.home == pt(x, y) && d.selection.area == box(2, 3, 12, 8)
+        look.home = t.home
+        assert c.draw(mut d, 240, 120, look) && c.ants_area == box(62 + x * 20, 53 + y * 10, 72 + x * 20, 58 + y * 10)
+        assert c.bytes == fresh(mut d, 240, 120, look)
+        // Painting elsewhere doesn't move it.
+        t.tool = .Pencil
+        draw(mut t, mut d, pt(45, 5), pt(46, 5), false)
+        assert t.home == pt(x, y)
+    }
+    // Only the ways that the image repeats count.
+    look.home = pt(2, 3)
+    look.tiling = Tiling { down: true }
+    assert c.draw(mut d, 240, 120, look) && c.ants_area == box(62, 83, 72, 88)
+}
+
+test "a large brush covers the same pixels as one on every copy" {
+    for (w, h) in [(1i64, 1i64), (3, 2), (7, 3), (12, 5)] { for tiling in [Tiling { across: true }, Tiling { down: true }, BOTH] { for size in [1i64, 6, 9, 13] { for round in [false, true] {
+        let d = Document.new(w, h)
+        fill_layer(mut d, RED)
+        let brush = Brush { size, round }
+        let at_px = pt(1, 1)
+        let c = Canvas {}
+        assert c.draw(mut d, 260, 170, Look { pose: Pose { zoom: 32.0, x: 10.0, y: 5.0 }, tiling, cursor: .Some(Cursor { at: at_px, brush, tint: .Some(BLUE) }) })
+        for y in 0i64..5 { for x in 0i64..8 {
+            // The middle of each image pixel that's whole on the screen, away from the lines of the outline.
+            if (!tiling.across && x >= w) || (!tiling.down && y >= h) { continue }
+            let covered = false
+            for ky in -14i64..15 { for kx in -14i64..15 {
+                if (kx != 0 && !tiling.across) || (ky != 0 && !tiling.down) { continue }
+                let r = y - ky * h - at_px.y - brush.low()
+                let i = x - kx * w - at_px.x - brush.low()
+                if r >= 0 && r < size && i >= brush.inset(r) && i < size - brush.inset(r) { covered = true }
+            } }
+            assert at(c, 10 + x * 32 + 16, 5 + y * 32 + 16) == (if covered { mix(RED.bits, BLUE.bits, 128u32) } else { RED.bits })
+        } }
+    } } } }
+}
+
+test "a lasso larger than the image is drawn once" {
+    let d = Document.new(40, 40)
+    fill_layer(mut d, RED)
+    let look = Look { pose: Pose { zoom: 1.0, x: 50.0, y: 60.0 }, tiling: BOTH }
+    let path = [pt(5, 5), pt(90, 20), pt(30, 100)]
+    let once = Canvas {}
+    assert once.draw(mut d, 300, 200, Look { pose: look.pose }, path)
+    let c = Canvas {}
+    assert c.draw(mut d, 300, 200, look, path)
+    assert c.ants.len() == once.ants.len() && c.ants_area == once.ants_area
+}
+
+test "a brush larger than the image tints each pixel once" {
+    let d = Document.new(3, 3)
+    fill_layer(mut d, RED)
+    let c = Canvas {}
+    assert c.draw(mut d, 200, 200, Look { pose: Pose { zoom: 16.0 }, tiling: BOTH, cursor: .Some(Cursor { at: pt(4, 4), brush: Brush { size: 9, round: false }, tint: .Some(BLUE) }) })
+    let tint = mix(RED.bits, BLUE.bits, 128u32)
+    let odd: i64 = 0
+    for y in 0i64..200 { for x in 0i64..200 { if at(c, x, y) != tint { odd += 1 } } }
+    // Only the one outline is different: 144 pixels a side.
+    assert odd == 144 * 4 - 4
+}
+
+test "the copies found are all that show" {
+    let k = Dice { n: 3u64 }
+    let shown: i64 = 0
+    for _ in 0u64..3000u64 {
+        let side = k.within(1, 40)
+        let from = k.within(-30, 60)
+        let to = from + k.within(1, 50)
+        let zoom = k.within(1, 400).to_f64() / 40.0
+        let origin = k.within(-3000, 3000).to_f64() / 7.0
+        let (a, b) = copies_along(side, from, to, origin, zoom, 0, 300)
+        for i in -400i64..400 {
+            let (x0, x1) = (edge(origin, zoom, from + i * side), edge(origin, zoom, to + i * side))
+            if x0 < 300 && x1 > 0 {
+                shown += 1
+                assert i >= a && i < b
+            }
+            // No more than a few pixels too many.
+            if i >= a && i < b { assert x0 <= 304 && x1 >= -4 }
+        }
+    }
+    assert shown > 3000
+}

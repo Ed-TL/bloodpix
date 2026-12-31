@@ -147,7 +147,7 @@ fn status_bar(mut v: ui.View<Msg>, a: App) {
         let quiet = number_style(mut v, 11.5, t.muted, .Left)
         v.text("size", "${a.doc.w} × ${a.doc.h}", quiet)
         if a.pointer is .Some((x, y)) {
-            let p = a.point(x, y)
+            let p = a.pixel(x, y)
             if p.x >= 0 && p.y >= 0 && p.x < a.doc.w && p.y < a.doc.h { v.text("place", "${p.x}, ${p.y}", quiet) }
         }
         if !a.doc.selection.is_empty() { v.text("selection", selection_text(a.doc.selection), quiet) }
