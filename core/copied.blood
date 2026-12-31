@@ -1,0 +1,161 @@
+/// Images as Windows programs hand them to each other on the clipboard: PNG files, and bitmaps without a file header (DIB).
+namespace pix
+
+priv fn u32_at(b: [u8], at: u64) -> u32 {
+    if at + 4u64 > b.len { return 0u32 }
+    b[at].to_u32() | (b[at + 1u64].to_u32() << 8u32) | (b[at + 2u64].to_u32() << 16u32) | (b[at + 3u64].to_u32() << 24u32)
+}
+
+/// The same with the high byte first, as PNG has it.
+priv fn big_u32_at(b: [u8], at: u64) -> u32 {
+    if at + 4u64 > b.len { return 0u32 }
+    (b[at].to_u32() << 24u32) | (b[at + 1u64].to_u32() << 16u32) | (b[at + 2u64].to_u32() << 8u32) | b[at + 3u64].to_u32()
+}
+
+priv const PNG_START: u32 = 0x89504e47u32
+priv const PNG_START_2: u32 = 0x0d0a1a0au32
+priv const PNG_HEADER: u32 = 0x49484452u32
+/// The best that the packing of a PNG file can do: this many bytes in one.
+priv const MOST_PACKED: u64 = 1032u64
+priv const PNG_END: u32 = 0x49454e44u32
+priv const V4_HEADER: u64 = 108u64
+priv const V5_HEADER: u64 = 124u64
+
+/// How much of a copied image `png_size` and `dib_size` need.
+pub const COPIED_HEAD: u64 = 64u64
+
+fn good_size(w: i64, h: i64) -> Option<(i64, i64)> { if size_ok(w, h) { .Some((w, h)) } else { .None } }
+
+/// How many bits a pixel takes in a PNG file with this many bits for each part of a colour. 0 if there's no such kind.
+fn png_bits(depth: u8, kind: u8) -> u64 {
+    let parts: u64 = match kind { 0u8 | 3u8 => 1u64, 2u8 => 3u64, 4u8 => 2u64, 6u8 => 4u64, _ => 0u64 }
+    let small = depth == 1u8 || depth == 2u8 || depth == 4u8
+    if depth == 8u8 || (depth == 16u8 && kind != 3u8) || (small && parts == 1u64) { parts * depth.to_u64() } else { 0u64 }
+}
+
+/// The size of the image in a PNG file of `long` bytes, from its start, if it's one the editor can open and the file can hold
+/// that many pixels.
+pub fn png_size(head: [u8], long: u64) -> Option<(i64, i64)> {
+    if big_u32_at(head, 0u64) != PNG_START || big_u32_at(head, 4u64) != PNG_START_2 { return .None }
+    if big_u32_at(head, 8u64) != 13u32 || big_u32_at(head, 12u64) != PNG_HEADER || head.len < 33u64 { return .None }
+    let bits = png_bits(head[24], head[25])
+    if bits == 0u64 || std.hash.crc32(head[12u64..29u64]) != big_u32_at(head, 29u64) { return .None }
+    let .Some((w, h)) = good_size(big_u32_at(head, 16u64).to_i64(), big_u32_at(head, 20u64).to_i64()) else { return .None }
+    if (w * h).to_u64() * bits / 8u64 / MOST_PACKED > long { return .None }
+    .Some((w, h))
+}
+
+/// The size of a copied bitmap of `long` bytes, from its start, if it's one the editor can open and all of it is there. The
+/// rare packed forms give none, as only reading them tells whether they're whole.
+pub fn dib_size(head: [u8], long: u64) -> Option<(i64, i64)> {
+    let header = u32_at(head, 0u64)
+    if header < 40u32 || header.to_u64() > long || u32_at(head, 12u64) & 0xffffu32 != 1u32 { return .None }
+    let tall = u32_at(head, 8u64).to_i64()
+    // Rows from top to bottom are marked by a height below 0.
+    let .Some((w, h)) = good_size(u32_at(head, 4u64).to_i64(), if tall >= 0x80000000i64 { 0x100000000i64 - tall } else { tall }) else { return .None }
+    let bits = (u32_at(head, 12u64) >> 16u32).to_i64()
+    if bits < 1 || bits > 32 { return .None }
+    let kind = u32_at(head, 16u64)
+    if kind != 0u32 && kind != 3u32 && kind != 6u32 { return .None }
+    if dib_colors_end(head) + ((w * bits + 31) / 32 * 4 * h).to_u64() > long { return .None }
+    .Some((w, h))
+}
+
+/// The part of `bytes` that is the PNG file. What comes from the clipboard can have some more after it.
+fn png_length(bytes: [u8]) -> u64 {
+    let at: u64 = 8
+    while at + 12u64 <= bytes.len {
+        let end = at + 12u64 + big_u32_at(bytes, at).to_u64()
+        if big_u32_at(bytes, at + 4u64) == PNG_END && end <= bytes.len { return end }
+        at = end
+    }
+    bytes.len
+}
+
+/// Reads a PNG file from the clipboard.
+pub fn Image.from_copied_png(bytes: [u8]) -> Image fails { BadFile } { Image.from_file_bytes(bytes[0u64..png_length(bytes)])? }
+
+/// Where the colour masks and the palette end that follow a bitmap's header.
+priv fn dib_colors_end(b: [u8]) -> u64 {
+    let header = u32_at(b, 0u64).to_u64()
+    let kind = u32_at(b, 16u64)
+    let masks: u64 = if header != 40u64 { 0u64 } else if kind == 3u32 { 12u64 } else if kind == 6u32 { 16u64 } else { 0u64 }
+    let bits = u32_at(b, 12u64) >> 16u32
+    let said = u32_at(b, 32u64).to_u64()
+    // Without a number, a palette has every colour there can be.
+    let colors = if said == 0u64 && bits <= 8u32 { 1u64 << bits.to_u64() } else { said }
+    header + masks + colors * 4u64
+}
+
+/// Where the pixels of a 32 bit bitmap start.
+priv fn dib_pixels(b: [u8]) -> u64 {
+    let header = u32_at(b, 0u64).to_u64()
+    let kind = u32_at(b, 16u64)
+    let at = dib_colors_end(b)
+    // Windows repeats the colour masks after the header when it makes this form from another.
+    let again = header == V5_HEADER && kind == 3u32 && u32_at(b, 32u64) == 0u32
+        && u32_at(b, at) == u32_at(b, 40u64) && u32_at(b, at + 4u64) == u32_at(b, 44u64) && u32_at(b, at + 8u64) == u32_at(b, 48u64)
+    if again { at + 12u64 } else { at }
+}
+
+/// Reads a bitmap from the clipboard. Many programs keep the opacity in a byte that the format calls unused, so that's looked
+/// at too. There an opacity of 0 everywhere means that the program didn't set it.
+pub fn Image.from_dib(bytes: [u8]) -> Image fails { BadFile } {
+    let caps = image.Caps { max_pixels: MAX_PIXELS.to_u64() }
+    let read = try { image.bmp_decode_dib(bytes, caps)? } catch {
+        image.Error.PixelLimit { .. } => fail BadFile { why: "The copied image is too large." }
+        image.Error.Unsupported => fail BadFile { why: "This kind of copied image is not supported." }
+        image.Error.Malformed => fail BadFile { why: "The copied image is damaged." }
+    }
+    let w = read.w.to_i64()
+    let h = read.h.to_i64()
+    if !size_ok(w, h) { fail BadFile { why: "The copied image is too large." } }
+    let m = image_from_bytes(w, h, read.pixels.view_of())
+    if u32_at(bytes, 12u64) >> 16u32 != 32u32 { return m }
+
+    let kind = u32_at(bytes, 16u64)
+    let masked = kind == 3u32 || kind == 6u32
+    let free = !masked || (u32_at(bytes, 40u64) | u32_at(bytes, 44u64) | u32_at(bytes, 48u64)) >> 24u32 == 0u32
+    let has_mask = masked && (u32_at(bytes, 0u64) >= 56u32 || kind == 6u32) && u32_at(bytes, 52u64) != 0u32
+    if !has_mask && free {
+        let from = dib_pixels(bytes)
+        let up = u32_at(bytes, 8u64) < 0x80000000u32
+        if from + m.px.len() * 4u64 <= bytes.len {
+            for y in 0i64..h {
+                let row = from + ((if up { h - 1 - y } else { y }) * w).to_u64() * 4u64
+                let to = m.index(0, y)
+                for x in 0u64..w.to_u64() { m.px[to + x] = (m.px[to + x] & 0xffffffu32) | (bytes[row + x * 4u64 + 3u64].to_u32() << 24u32) }
+            }
+        }
+    }
+    let seen: u32 = 0
+    for p in m.px { seen |= p >> 24u32 }
+    if seen == 0u32 && !has_mask { for p in mut m.px { p |= 0xff000000u32 } }
+    m
+}
+
+/// The image as a bitmap for the clipboard. `v5` is the form that says which byte is the opacity.
+pub fn Image.to_dib(m: Image, v5: bool) -> Vec<u8> {
+    let header = if v5 { V5_HEADER } else { 40u64 }
+    let size = m.px.len() * 4u64
+    let b = std.bytes.Bytes.with_capacity(header + size)
+    for (at, value) in [
+        (0u64, header.to_u32()), (4u64, m.w.to_u32()), (8u64, m.h.to_u32()), (12u64, 0x200001u32), (16u64, if v5 { 3u32 } else { 0u32 })
+        (20u64, size.to_u32()), (40u64, 0xff0000u32), (44u64, 0xff00u32), (48u64, 0xffu32), (52u64, 0xff000000u32)
+        // The colours are sRGB, and the image is a picture.
+        (56u64, 0x73524742u32), (V4_HEADER, 4u32)
+    ] {
+        if at >= header { break }
+        while b.len() < at { b.push_u32_le(0u32) }
+        b.push_u32_le(value)
+    }
+    while b.len() < header { b.push_u32_le(0u32) }
+    for row in 0i64..m.h {
+        let from = m.index(0, m.h - 1 - row)
+        for i in from..from + m.w.to_u64() {
+            let p = m.px[i]
+            b.push_u32_le((p & 0xff00ff00u32) | ((p & 255u32) << 16u32) | ((p >> 16u32) & 255u32))
+        }
+    }
+    b.into_vec()
+}

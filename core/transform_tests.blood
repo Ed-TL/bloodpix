@@ -1,0 +1,561 @@
+namespace pix
+
+const GREEN: Color = Color { bits: 0xff14c814u32 }
+const GREY: Color = Color { bits: 0xffdcdcdcu32 }
+
+fn box(x0: i64, y0: i64, x1: i64, y1: i64) -> Rect { Rect { x0, y0, x1, y1 } }
+
+/// An image with four colours in the 2 by 2 pixels from `x`, `y`, which are selected.
+fn quad(w: i64, h: i64, x: i64, y: i64) -> Document {
+    let d = Document.new(w, h)
+    for (dx, dy, c) in [(0i64, 0i64, RED), (1i64, 0i64, GREEN), (0i64, 1i64, BLUE), (1i64, 1i64, GREY)] { dot(mut d, x + dx, y + dy, c) }
+    d.mark_saved()
+    select_box(mut d, pt(x, y), pt(x + 1, y + 1))
+    d
+}
+
+fn steps_done(d: Document) -> u64 { d.history.undo.len() }
+
+// ---- Scaling
+
+test "scaling repeats the nearest pixels, and undo brings back pixels and selection" {
+    let d = quad(6, 6, 1, 1)
+    d.scale_selected(4, 4, false)
+    assert d.selection == boxed(6, 6, pt(1, 1), pt(4, 4)) && d.dirty()
+    for (x, y, c) in [(1i64, 1i64, RED), (2i64, 2i64, RED), (3i64, 1i64, GREEN), (4i64, 2i64, GREEN), (1i64, 4i64, BLUE), (4i64, 4i64, GREY)] { assert d.pixel(x, y) == c }
+    assert d.undo() && d.pixel(1, 1) == RED && d.pixel(2, 2) == GREY && d.pixel(3, 1) == CLEAR && !d.dirty()
+    assert d.selection == boxed(6, 6, pt(1, 1), pt(2, 2))
+    assert d.redo() && d.pixel(4, 4) == GREY && d.selection.area == box(1, 1, 5, 5)
+}
+
+test "scaling around the middle, and past the edges of the image" {
+    let d = quad(8, 6, 3, 2)
+    d.scale_selected(4, 4, true)
+    assert d.selection.area == box(2, 1, 6, 5)
+    d.scale_selected(12, 12, true)
+    assert d.selection == Selection.whole(8, 6) && d.pixel(0, 0) == RED && d.pixel(7, 5) == GREY
+}
+
+/// The colour and whether it's selected that a slow scaling gives a place of the image.
+fn scaled_at(p: Piece, to: Rect, x: i64, y: i64) -> (u32, bool) {
+    if x < to.x0 || y < to.y0 || x >= to.x1 || y >= to.y1 { return (0u32, false) }
+    let sx = (((x - to.x0).to_f64() + 0.5) * p.image.w.to_f64() / to.w().to_f64()).floor().to_i64()
+    let sy = (((y - to.y0).to_f64() + 0.5) * p.image.h.to_f64() / to.h().to_f64()).floor().to_i64()
+    let a = p.shape.area
+    (p.image.at(sx, sy).bits, p.shape.has(a.x0 + sx, a.y0 + sy))
+}
+
+/// The same for turning by `degrees`.
+fn turned_at(p: Piece, degrees: f64, cx: f64, cy: f64, x: i64, y: i64) -> (u32, bool) {
+    let r = degrees * std.f64.PI / 180.0
+    let (dx, dy) = (x.to_f64() + 0.5 - cx, y.to_f64() + 0.5 - cy)
+    let a = p.shape.area
+    let sx = (cx + dx * r.cos() + dy * r.sin() + 0.0000001).floor().to_i64()
+    let sy = (cy - dx * r.sin() + dy * r.cos() + 0.0000001).floor().to_i64()
+    if !p.shape.has(sx, sy) { return (0u32, false) }
+    (p.image.at(sx - a.x0, sy - a.y0).bits, true)
+}
+
+fn random_piece(mut k: Dice) -> Option<Piece> {
+    let m = Image.new(23, 17)
+    for i in 0u64..m.px.len() { m.px[i] = [0u32, 0x80ff0000u32, 0xff00ff00u32, 0xff112233u32][k.roll(4u64)] }
+    let d = Document.from_image(move m)
+    d.select(k.selection(23, 17, 5u64))
+    d.piece()
+}
+
+fn assert_whole(p: Piece) {
+    let a = p.shape.area
+    assert p.image.w == a.w() && p.image.h == a.h()
+    assert p.shape == Selection.from_runs(p.shape.runs(), 23, 17)
+    for y in a.y0..a.y1 { for x in a.x0..a.x1 { assert p.shape.has(x, y) || p.image.at(x - a.x0, y - a.y0).bits == 0u32 } }
+}
+
+test "scaled pieces match working out every pixel" {
+    let k = Dice { n: 21u64 }
+    for _ in 0i64..300 {
+        let .Some(p) = random_piece(mut k) else { continue }
+        let (x, y) = (k.within(-12, 20), k.within(-12, 15))
+        let to = box(x, y, x + k.within(1, 40), y + k.within(1, 40))
+        let s = p.scaled(to, 23, 17)
+        assert_whole(s)
+        for y in 0i64..17 {
+            for x in 0i64..23 {
+                let (c, on) = scaled_at(p, to, x, y)
+                assert s.shape.has(x, y) == on && (!on || s.image.at(x - s.shape.area.x0, y - s.shape.area.y0).bits == c)
+            }
+        }
+        let same = p.scaled(p.shape.area, 23, 17)
+        assert same.image.px == p.image.px && same.shape == p.shape
+    }
+}
+
+// ---- Turning
+
+test "a quarter turn around the middle moves every pixel to its place" {
+    let d = quad(6, 6, 2, 2)
+    d.turn_selected(90.0, Pivot {})
+    assert d.selection.area == box(2, 2, 4, 4)
+    assert d.pixel(2, 2) == BLUE && d.pixel(3, 2) == RED && d.pixel(2, 3) == GREY && d.pixel(3, 3) == GREEN
+    // The selection is the same, but the step isn't empty, and undo selects it again.
+    assert steps_done(d) == 5u64
+    d.select(Selection {})
+    assert d.undo() && d.pixel(2, 2) == RED && d.selection.area == box(2, 2, 4, 4)
+    select_box(mut d, pt(0, 0), pt(0, 0))
+    assert d.redo() && d.pixel(2, 2) == BLUE && d.selection.area == box(2, 2, 4, 4)
+}
+
+test "quarter turns made one after another come back to where they began, and two are a half turn" {
+    let k = Dice { n: 5u64 }
+    for w in 1i64..6 {
+        for h in 1i64..6 {
+            let m = Image.new(16, 16)
+            for y in 5i64..5 + h { for x in 5i64..5 + w { m.px[m.index(x, y)] = 0xff000000u32 + k.roll(0xffffffu64).to_u32() } }
+            let d = Document.from_image(move m)
+            select_box(mut d, pt(5, 5), pt(4 + w, 4 + h))
+            let (was, s) = (d.layers[0].image.px.clone(), d.selection.clone())
+            for by in [90.0f64, -90.0f64] {
+                for i in 0i64..4 {
+                    d.turn_selected(by, Pivot {})
+                    if i == 1 {
+                        let half = Document.from_image(Image { w: 16, h: 16, px: was.clone() })
+                        half.select(s.clone())
+                        half.turn_selected(180.0, Pivot {})
+                        assert half.layers[0].image.px == d.layers[0].image.px && half.selection == d.selection
+                    }
+                }
+                assert d.layers[0].image.px == was && d.selection == s
+            }
+            d.turn_selected(90.0, Pivot {})
+            assert d.selection.area.w() == h && d.selection.area.h() == w && d.selection.count == s.count
+            d.turn_selected(-90.0, Pivot {})
+            assert d.layers[0].image.px == was && d.selection == s
+        }
+    }
+}
+
+test "turning around a corner" {
+    let d = quad(6, 6, 2, 2)
+    d.turn_selected(90.0, Pivot { x: 0, y: 0 })
+    assert d.selection.area == box(0, 2, 2, 4) && d.pixel(1, 2) == RED && d.pixel(1, 3) == GREEN
+}
+
+test "four quarter turns and two half turns give back every pixel, whatever the size" {
+    let k = Dice { n: 8u64 }
+    for _ in 0i64..60 {
+        let p: Piece = Piece.from_image(Image { w: 5, h: 4, px: Vec.filled<u32>(20u64, 0xff000000u32 + k.roll(9u64).to_u32()) })
+        for i in 0u64..20u64 { p.image.px[i] = 0xff000000u32 + k.roll(999u64).to_u32() }
+        p.shape.area = box(20, 20, 25, 24)
+        let half = p.turned(180.0, 22.5, 22.0, 60, 60)
+        for i in 0u64..20u64 { assert half.image.px[19u64 - i] == p.image.px[i] }
+        let q = p.turned(90.0, 22.5, 22.0, 60, 60)
+        assert q.shape.count == 20u64 && q.image.w == 4 && q.image.h == 5
+        let r = q.turned(-90.0, 22.5, 22.0, 60, 60)
+        assert r.image.px == p.image.px && r.image.w == 5
+    }
+}
+
+test "turned pieces match working out every pixel" {
+    let k = Dice { n: 34u64 }
+    for _ in 0i64..300 {
+        let .Some(p) = random_piece(mut k) else { continue }
+        let degrees = k.within(-1799, 1801).to_f64() / 10.0
+        // Quarter turns have a test of their own.
+        if degrees.abs() == 90.0 { continue }
+        let (cx, cy) = Pivot { x: k.within(0, 3), y: k.within(0, 3) }.of(p.shape.area)
+        let s = p.turned(degrees, cx, cy, 23, 17)
+        assert_whole(s)
+        for y in 0i64..17 {
+            for x in 0i64..23 {
+                let (c, on) = turned_at(p, degrees, cx, cy, x, y)
+                assert s.shape.has(x, y) == on && (!on || s.image.at(x - s.shape.area.x0, y - s.shape.area.y0).bits == c)
+            }
+        }
+    }
+}
+
+test "a quarter turn at the edges loses no pixel that could stay" {
+    for w in 1i64..5 { for h in 1i64..5 { for x in 0i64..7 - w { for y in 0i64..7 - h {
+        for by in [90.0f64, -90.0f64] {
+            let d = Document.new(6, 6)
+            select_box(mut d, pt(x, y), pt(x + w - 1, y + h - 1))
+            for _ in 0i64..10 {
+                let a = d.selection.area
+                // The box as near to where it was as it gets, on whichever side there's room.
+                let (l, t) = ((a.x0 + a.x1 - a.h()).div_floor(2), (a.y0 + a.y1 - a.w()).div_floor(2))
+                let odd = (a.w() + a.h()) % 2
+                let fits = false
+                for (px, py) in [(l + odd, t), (l, t + odd)] { if px >= 0 && py >= 0 && px + a.h() <= 6 && py + a.w() <= 6 { fits = true } }
+                let count = d.selection.count
+                d.turn_selected(by, Pivot {})
+                assert !fits || (d.selection.count == count && d.selection.is_box())
+
+            }
+        }
+    } } } }
+    let d = Document.new(10, 10)
+    dot(mut d, 0, 3, RED)
+    dot(mut d, 0, 4, BLUE)
+    select_box(mut d, pt(0, 3), pt(0, 4))
+    d.turn_selected(90.0, Pivot {})
+    assert d.pixel(0, 3) == BLUE && d.pixel(1, 3) == RED && d.selection.area == box(0, 3, 2, 4)
+    // After the one step aside, four more turns end where they began.
+    d.turn_selected(90.0, Pivot {})
+    let (s, px) = (d.selection.clone(), d.layers[0].image.px.clone())
+    for _ in 0i64..4 { d.turn_selected(90.0, Pivot {}) }
+    assert d.selection == s && d.layers[0].image.px == px
+}
+
+// ---- Dragging the grips
+
+const STAGE: Stage = Stage { pose: Pose { zoom: 1.0 }, w: 400.0, h: 300.0, scale: 1.0 }
+
+fn spot(x: f64, y: f64) -> Spot { Spot { x, y } }
+
+fn transformer() -> Tools { Tools { tool: .Transform } }
+
+/// Drags a grip by whole pixels.
+fn pull(mut t: Tools, mut d: Document, x: i64, y: i64, dx: i64, dy: i64, shift: bool, alt: bool) {
+    assert t.grab(d, .Scale { x, y }, spot(4.0, 4.0)) == .Started
+    t.drag(mut d, pt(0, 0), shift, .Some(spot(4.0 + dx.to_f64(), 4.0 + dy.to_f64())), alt)
+}
+
+fn let_go(mut t: Tools, mut d: Document, dx: i64, dy: i64) {
+    t.release(mut d, pt(0, 0), false, .Some(spot(4.0 + dx.to_f64(), 4.0 + dy.to_f64())))
+    assert !t.active() && !d.is_drawing() && t.grip() is .None
+}
+
+test "each grip moves its own sides, and the others stay" {
+    for (x, y, want) in [
+        (1i64, 1i64, box(2, 2, 6, 7)), (-1i64, -1i64, box(4, 5, 5, 6)), (1i64, -1i64, box(2, 5, 6, 6)), (-1i64, 1i64, box(4, 2, 5, 7))
+        (1i64, 0i64, box(2, 2, 6, 6)), (0i64, 1i64, box(2, 2, 5, 7)), (-1i64, 0i64, box(4, 2, 5, 6)), (0i64, -1i64, box(2, 5, 5, 6))
+    ] {
+        // One to the right and one down, or more than the box is long.
+        assert pulled(box(2, 2, 5, 6), x, y, if x < 0 { 9i64 } else { 1i64 }, if y < 0 { 9i64 } else { 1i64 }, Hold {}) == want
+    }
+}
+
+test "Shift makes a square, proportions can be kept, and so can the middle" {
+    let b = box(10, 10, 18, 14)
+    assert pulled(b, 1, 1, 4, 0, Hold { square: true }) == box(10, 10, 22, 22)
+    assert pulled(b, -1, -1, 0, 0, Hold { square: true }) == box(10, 6, 18, 14)
+    assert pulled(b, 1, 0, 2, 5, Hold { square: true }) == box(10, 7, 20, 17)
+    assert pulled(b, 0, 1, 5, 2, Hold { square: true }) == box(11, 10, 17, 16)
+    assert pulled(b, 1, 1, 8, 1, Hold { shape: true }) == box(10, 10, 26, 18)
+    assert pulled(b, 1, 1, 1, 4, Hold { shape: true }) == box(10, 10, 26, 18)
+    assert pulled(b, 0, 1, 0, 4, Hold { shape: true }) == box(6, 10, 22, 18)
+    assert pulled(b, 1, 1, 2, 1, Hold { middle: true }) == box(8, 9, 20, 15)
+    assert pulled(b, -1, 0, -2, 7, Hold { middle: true }) == box(8, 10, 20, 14)
+    assert pulled(b, 1, 1, -99, -99, Hold { middle: true }) == box(14, 12, 15, 13)
+    assert in_proportion(1, 100, 10) == 1 && in_proportion(50, 100, 10) == 5
+}
+
+test "a drag of a grip shows what it does, and is one undo step" {
+    let d = quad(8, 8, 2, 2)
+    let t = transformer()
+    pull(mut t, mut d, 1, 1, 0, 0, false, false)
+    // Nothing is lifted, or even copied, before something changes.
+    assert !d.is_drawing() && t.pull is .Some(k) && k.source is .None
+    t.drag(mut d, pt(0, 0), false, .Some(spot(9.0, 9.0)))
+    t.drag(mut d, pt(0, 0), false, .Some(spot(6.0, 6.0)))
+    assert d.color_at(4, 4) == CLEAR && d.selection.area == box(2, 2, 6, 6) && t.shape_now(d) == (box(2, 2, 6, 6), 0.0)
+    let seen = Image.new(8, 8)
+    let row: Vec<u32> = []
+    flatten(d, seen.bounds(), mut seen, mut row)
+    let_go(mut t, mut d, 2, 2)
+    assert seen.px == d.layers[0].image.px && d.pixel(5, 5) == GREY && d.pixel(3, 3) == RED && steps_done(d) == 5u64
+    assert d.history.undo_label() == .Some("Scale selection")
+    assert d.undo() && !d.dirty() && d.selection.area == box(2, 2, 4, 4)
+    // Back to where it started.
+    pull(mut t, mut d, -1, 1, 3, 1, false, false)
+    let_go(mut t, mut d, 0, 0)
+    assert !d.dirty() && d.pixel(2, 2) == RED && d.selection.area == box(2, 2, 4, 4)
+}
+
+test "Shift and Alt count while they're held, and leave no trace" {
+    let d = quad(32, 32, 8, 8)
+    let t = transformer()
+    pull(mut t, mut d, 1, 1, 2, 0, false, false)
+    assert d.selection.area == box(8, 8, 12, 10)
+    for _ in 0i64..3 {
+        t.drag(mut d, pt(0, 0), false, .Some(spot(6.0, 4.0)), true)
+        assert d.selection.area == box(6, 8, 12, 10)
+        t.drag(mut d, pt(0, 0), true, .Some(spot(6.0, 4.0)))
+        assert d.selection.area == box(8, 8, 12, 12)
+        t.drag(mut d, pt(0, 0), false, .Some(spot(6.0, 4.0)))
+        assert d.selection.area == box(8, 8, 12, 10)
+    }
+    let_go(mut t, mut d, 2, 0)
+    assert d.pixel(8, 8) == RED && d.pixel(11, 9) == GREY && steps_done(d) == 5u64
+}
+
+test "the grip that turns follows the pointer around the pivot, and Shift stops it every 15 degrees" {
+    let d = quad(12, 12, 4, 4)
+    let t = transformer()
+    // Straight up from the middle, then to the right of it.
+    assert t.grab(d, .Turn, spot(5.0, 0.0)) == .Started
+    t.drag(mut d, pt(0, 0), true, .Some(spot(9.0, 4.4)))
+    assert t.shape_now(d) == (box(4, 4, 6, 6), 75.0)
+    t.drag(mut d, pt(0, 0), false, .Some(spot(9.0, 5.0)))
+    assert t.shape_now(d).1 == 90.0 && d.selection.has(4, 4)
+    t.drag(mut d, pt(0, 0), false, .Some(spot(4.9999, 9.0)))
+    assert t.shape_now(d).1 == 180.0
+    t.release(mut d, pt(0, 0), false, .Some(spot(1.0, 5.0)))
+    assert d.pixel(4, 4) == GREEN && d.pixel(4, 5) == RED && d.history.undo_label() == .Some("Rotate selection")
+    let other = quad(12, 12, 4, 4)
+    other.turn_selected(-90.0, Pivot {})
+    assert other.layers[0].image.px == d.layers[0].image.px
+}
+
+test "cancelling or undoing during a drag of a grip puts everything back" {
+    for grip in [Grip.Scale { x: 1, y: 1 }, Grip.Turn] {
+        for undo in [false, true] {
+            let d = quad(10, 10, 3, 3)
+            let was = d.layers[0].image.px.clone()
+            let t = transformer()
+            assert t.grab(d, grip, spot(5.0, 5.0)) == .Started
+            t.drag(mut d, pt(0, 0), false, .Some(spot(6.0, 9.0)))
+            assert d.is_drawing()
+            let steps = steps_done(d)
+            if undo {
+                assert d.undo() && !d.redo()
+                t.drag(mut d, pt(0, 0), false, .Some(spot(8.0, 7.0)))
+                assert !d.is_drawing() && t.shape_now(d) == (box(3, 3, 5, 5), 0.0)
+                t.release(mut d, pt(0, 0), false, .Some(spot(8.0, 7.0)))
+            } else {
+                t.cancel(mut d)
+            }
+            assert !t.active() && d.layers[0].image.px == was && d.selection.area == box(3, 3, 5, 5) && steps_done(d) == steps
+        }
+    }
+}
+
+test "the transform tool moves what's inside the box, and nothing starts outside it or without a selection" {
+    let d = Document.new(8, 8)
+    dot(mut d, 1, 1, RED)
+    d.select(Selection.from_runs([Run { y: 1, x0: 1, x1: 2 }, Run { y: 3, x0: 3, x1: 4 }], 8, 8))
+    let t = transformer()
+    // Between the selected pixels.
+    draw(mut t, mut d, pt(2, 2), pt(4, 3), false)
+    assert d.pixel(3, 2) == RED && d.selection.area == box(3, 2, 6, 5)
+    assert t.press(mut d, pt(1, 1), false, false) == .Ignored && t.press(mut d, pt(4, 3), true, false) == .Ignored
+    assert d.selection.count == 2u64
+    d.set_locked(d.layers[0].id, true)
+    assert t.press(mut d, pt(4, 3), false, false) == .ReadOnly && t.grab(d, .Turn, spot(0.0, 0.0)) == .ReadOnly && !t.active()
+    d.select(Selection {})
+    assert t.grab(d, .Turn, spot(0.0, 0.0)) == .Ignored && t.frame(d, STAGE) is .None
+}
+
+// ---- The frame
+
+fn frame_of(b: Rect, s: Stage) -> Frame { Frame.around(b, 0.0, Pivot {}, true, s) }
+
+test "a press takes the grip it's on, at any scale, and the middle stays free" {
+    for scale in [1.0f64, 1.5f64, 2.0f64] {
+        for zoom in [0.25f64, 1.0f64, 4.0f64, 20.0f64] {
+            for side in [1i64, 9i64, 60i64] {
+                let s = Stage { pose: Pose { zoom, x: 700.0, y: 500.0 }, w: 3000.0, h: 2400.0, scale }
+                let f = frame_of(box(0, 0, side, side), s)
+                for (grip, at) in f.grips() { assert f.grip_at(at.x + 2.0 * scale, at.y - 2.0 * scale, scale) == .Some(grip) }
+                assert f.grip_at(f.pivot.x, f.pivot.y, scale) is .None
+            }
+        }
+    }
+}
+
+test "the grip that turns stays in view when there's no room above" {
+    let above = frame_of(box(100, 100, 200, 200), STAGE)
+    assert above.turner == spot(150.0, 76.0) && above.stem == spot(150.0, 100.0)
+    let below = frame_of(box(100, 10, 200, 200), STAGE)
+    assert below.turner == spot(150.0, 224.0) && below.stem == spot(150.0, 200.0)
+    let inside = frame_of(box(-100, -50, 300, 500), STAGE)
+    assert inside.turner == spot(150.0, 24.0)
+}
+
+test "a turned frame is drawn turned, and only its own grip shows" {
+    let d = quad(12, 12, 4, 4)
+    let t = transformer()
+    let s = Stage { pose: Pose { zoom: 20.0, x: 50.0, y: 50.0 }, ..STAGE }
+    assert t.frame(d, s) is .Some(f) && !f.lines && f.grips().len() == 5u64
+    assert t.grab(d, .Turn, spot(5.0, 0.0)) == .Started
+    t.drag(mut d, pt(0, 0), true, .Some(spot(9.0, 5.0)))
+    assert t.frame(d, s) is .Some(f) && !f.lines && f.grips().len() == 1u64 && (f.turner.x - 194.0).abs() < 0.001 && (f.corners[0].x - 170.0).abs() < 0.001
+    t.cancel(mut d)
+}
+
+test "transforming redraws all that changes" {
+    let k = Dice { n: 52u64 }
+    for pose in [Pose { zoom: 1.0, x: 30.0, y: 20.0 }, Pose { zoom: 6.0, x: -20.0, y: -11.0 }, Pose { zoom: 0.4, x: 50.4, y: 40.7 }] {
+        for scale in [1.0f64, 1.5f64, 2.0f64] {
+            let d = painting()
+            let t = transformer()
+            let c = Canvas {}
+            for turn in 0i64..30 {
+                if turn % 6 == 0 {
+                    t.cancel(mut d)
+                    d.select(k.selection(23, 17, 6u64))
+                }
+                if turn % 6 == 1 { let _ = t.grab(d, if k.roll(2u64) == 0u64 { .Turn } else { .Scale { x: k.within(-1, 2), y: 1 } }, spot(3.0, 4.0)) }
+                if turn % 6 > 1 { t.drag(mut d, pt(0, 0), false, .Some(spot(k.within(-9, 30).to_f64(), k.within(-9, 20).to_f64()))) }
+                if turn % 12 == 5 { t.release(mut d, pt(0, 0), false, .Some(spot(9.0, 9.0))) }
+                let f = t.frame(d, Stage { pose, w: 90.0, h: 70.0, scale })
+                if turn % 3 == 0 && f is .Some(g) { f = .Some(Frame { hot: .Some(.Turn), ..g }) }
+                let look = Look { pose, scale, frame: f, march: (turn.to_u32() * 40u32) % 256u32 }
+                let _ = c.draw(mut d, 90, 70, look)
+                let whole = Canvas {}
+                d.damage = .All
+                assert whole.draw(mut d, 90, 70, look)
+                assert c.bytes == whole.bytes
+                assert !c.draw(mut d, 90, 70, look) || c.bytes == whole.bytes
+            }
+        }
+    }
+}
+
+// ---- Copying and pasting
+
+test "a copy is pasted where it was, selected, and undone together with the selection" {
+    let d = quad(8, 8, 1, 1)
+    dot(mut d, 2, 2, CLEAR)
+    let .Some(p) = d.piece() else { fail std.NotFound {} }
+    d.delete_selected("Cut selection")
+    assert d.history.undo_label() == .Some("Cut selection") && d.pixel(1, 1) == CLEAR && d.selection.count == 4u64
+    select_box(mut d, pt(6, 6), pt(7, 7))
+    assert d.paste(p.clone(), 1, 1) && d.pixel(1, 1) == RED && d.pixel(1, 2) == BLUE && d.selection == p.shape
+    assert d.undo() && d.pixel(1, 1) == CLEAR && d.selection.area == box(6, 6, 8, 8)
+    // The clear pixel of the copy leaves what's under it, and what's outside the image is left out.
+    let e = Document.new(4, 4)
+    fill_layer(mut e, GREY)
+    assert e.paste(p.clone(), 3, 0) && e.pixel(3, 0) == RED && e.selection.area == box(3, 0, 4, 2)
+    assert e.paste(p.clone(), 0, 0) && e.pixel(1, 1) == GREY && e.pixel(1, 0) == GREEN
+    assert !e.paste(p.clone(), 4, 0) && !e.paste(p.clone(), 0, -2) && steps_done(e) == 3u64
+    e.set_locked(e.layers[0].id, true)
+    assert !e.paste(move p, 0, 0)
+    assert Document.new(2, 2).piece() is .None
+}
+
+test "an image from outside lands in the middle with its clear pixels, and what shows is selected" {
+    let d = Document.new(6, 5)
+    fill_layer(mut d, GREY)
+    let m = Image.new(4, 3)
+    m.px[5] = RED.bits
+    m.px[6] = GREEN.bits
+    assert d.paste_image(m) && d.pixel(2, 2) == RED && d.pixel(3, 2) == GREEN && d.selection.area == box(2, 2, 4, 3)
+    assert d.pixel(1, 1) == CLEAR && d.pixel(4, 3) == CLEAR && d.pixel(0, 0) == GREY && d.pixel(5, 3) == GREY
+    assert d.undo() && painted(d) == 30u64 && d.selection.is_empty() && steps_done(d) == 1u64
+    assert !d.paste_image(Image.new(2, 2)) && steps_done(d) == 1u64
+    // Larger than the canvas.
+    let big = Image { w: 20, h: 20, px: Vec.filled<u32>(400u64, BLUE.bits) }
+    assert d.paste_image(big) && painted(d) == 30u64 && d.pixel(5, 4) == BLUE && d.selection == Selection.whole(6, 5)
+}
+
+test "the part of a larger image that's inside comes out as if all of it had been pasted" {
+    let k = Dice { n: 77u64 }
+    for (w, h) in [(9i64, 40i64), (31i64, 5i64), (30i64, 41i64), (12i64, 9i64), (13i64, 10i64)] {
+        let d = Document.new(12, 9)
+        fill_layer(mut d, GREY)
+        let m = Image.new(w, h)
+        for i in 0u64..m.px.len() { m.px[i] = [0u32, 0xff00ff00u32, 0x80112233u32][k.roll(3u64)] }
+        assert d.paste_image(m)
+        let (ox, oy) = ((12 - w) / 2, (9 - h) / 2)
+        for y in 0i64..9 {
+            for x in 0i64..12 {
+                let inside = x >= ox && y >= oy && x < ox + w && y < oy + h
+                let want = if inside { m.at(x - ox, y - oy) } else { GREY }
+                assert d.pixel(x, y) == want && d.selection.has(x, y) == (inside && want != CLEAR)
+            }
+        }
+    }
+    // What shows is all outside.
+    let d = Document.new(4, 4)
+    let m = Image.new(40, 40)
+    m.px[0] = RED.bits
+    assert !d.paste_image(m) && steps_done(d) == 0u64 && !d.is_drawing()
+}
+
+fn little() -> Image { Image { w: 3, h: 2, px: [0xff0000ffu32, 0x8000ff00u32, 0u32, 0xffff0000u32, 0x01020304u32, 0xffffffffu32] } }
+
+test "copied images survive the trip in every form" {
+    for v5 in [false, true] {
+        let b = little().to_dib(v5)
+        assert b.len() == (if v5 { 124u64 } else { 40u64 }) + 24u64 && dib_size(b[0u64..40u64], b.len()) == .Some((3i64, 2i64))
+        assert Image.from_dib(b)?.px == little().px
+        // Clipboard memory can be longer than what's in it.
+        for _ in 0i64..9 { b.push(7u8) }
+        assert Image.from_dib(b)?.px == little().px
+    }
+    let png = Document.from_image(little()).to_png()?
+    assert png_size(png[0u64..COPIED_HEAD], png.len()) == .Some((3i64, 2i64))
+    let was = Image.from_copied_png(png)?
+    for _ in 0i64..9 { png.push(0u8) }
+    assert was.w == 3 && Image.from_copied_png(png)?.px == was.px && was.px == little().px
+}
+
+test "bitmaps of other programs: no opacity, rows from the top, repeated masks, and damage" {
+    let b = little().to_dib(false)
+    for i in 0u64..6u64 { b[43u64 + i * 4u64] = 0u8 }
+    let opaque = Image.from_dib(b)?
+    for i in 0u64..6u64 { assert opaque.px[i] == (little().px[i] | 0xff000000u32) }
+
+    let v5 = little().to_dib(true)
+    // Without a mask for the opacity, as Windows Photos has it.
+    for i in 52u64..56u64 { v5[i] = 0u8 }
+    assert Image.from_dib(v5)?.px == little().px
+    let again = v5[0u64..124u64].to_vec()
+    for i in 40u64..52u64 { again.push(v5[i]) }
+    for i in 124u64..148u64 { again.push(v5[i]) }
+    assert Image.from_dib(again)?.px == little().px
+
+    let top = little().to_dib(true)
+    for (i, x) in [(8u64, 0xfeu8), (9u64, 0xffu8), (10u64, 0xffu8), (11u64, 0xffu8)] { top[i] = x }
+    assert dib_size(top, top.len()) == .Some((3i64, 2i64)) && Image.from_dib(top)?.px[0] == little().px[3]
+
+    for n in [0u64, 11u64, 39u64, 60u64] { assert (try { Image.from_dib(b[0u64..n])?; false } catch { BadFile { .. } => true }) }
+    assert png_size(b, b.len()) is .None && dib_size([1u8, 2u8], 2u64) is .None && png_size([], 0u64) is .None
+}
+
+test "a bitmap that says where its opacity is can be clear all over, and one that doesn't can't" {
+    let clear = Image { w: 2, h: 1, px: [0x000000ffu32, 0x0000ff00u32] }
+    assert Image.from_dib(clear.to_dib(true))?.px == clear.px
+    assert Image.from_dib(clear.to_dib(false))?.px == [0xff0000ffu32, 0xff00ff00u32]
+}
+
+test "a copied image that claims more pixels than it can hold gives no size" {
+    let png = Document.from_image(Image.new(3, 2)).to_png()?
+    let v5 = little().to_dib(true)
+    for i in 0u64..4u64 {
+        png[16u64 + i] = [0u8, 0u8, 31u8, 64u8][i]
+        png[20u64 + i] = png[16u64 + i]
+    }
+    // The header's own check number is still that of the small image.
+    assert png_size(png, 900_000u64) is .None
+    seal(mut png)
+    // 8000 by 8000, which takes hundreds of thousands of bytes even when it's all one colour.
+    assert png_size(png, 240_000u64) is .None && png_size(png, 250_000u64) == .Some((8000i64, 8000i64))
+    png[25] = 5u8
+    seal(mut png)
+    assert png_size(png, 900_000u64) is .None
+    png[25] = 6u8
+    seal(mut png)
+    let bare = Vec.filled<u8>(24u64, 0u8)
+    for i in [0u64, 1u64, 2u64, 3u64, 16u64, 17u64, 18u64, 19u64, 20u64, 21u64, 22u64, 23u64] { bare[i] = png[i] }
+    assert png_size(bare, 900_000u64) is .None && png_size(png[0u64..32u64], 900_000u64) is .None
+    assert dib_size(v5, v5.len() - 1u64) is .None && dib_size(v5[0u64..40u64], 40u64) is .None
+    // 8 bits for a pixel need a palette of 256 colours too, unless the header says how many there are.
+    let small = little().to_dib(false)[0u64..40u64].to_vec()
+    small[14] = 8u8
+    assert dib_size(small, 40u64 + 1024u64 + 8u64) == .Some((3i64, 2i64)) && dib_size(small, 40u64 + 1024u64 + 7u64) is .None
+    small[32] = 2u8
+    assert dib_size(small, 40u64 + 8u64 + 8u64) == .Some((3i64, 2i64))
+    // Packed ones give no size.
+    small[16] = 1u8
+    assert dib_size(small, 9000u64) is .None
+    v5[14] = 0u8
+    assert dib_size(v5, v5.len()) is .None
+}
+
+/// Gives a PNG file's header the check number that belongs to it.
+fn seal(mut png: Vec<u8>) {
+    let n = std.hash.crc32(png[12u64..29u64])
+    for i in 0u64..4u64 { png[29u64 + i] = ((n >> (24u32 - i.to_u32() * 8u32)) & 255u32).to_u8() }
+}

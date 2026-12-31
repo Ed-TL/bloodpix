@@ -64,13 +64,15 @@ test "cancelling a stroke puts its pixels back" {
     assert !d.dirty() && steps(d) == 1u64
 }
 
-test "undo during a stroke cancels the stroke first" {
+test "undo during a stroke takes back the stroke, and nothing before it" {
     let d = Document.new(2, 1)
     dot(mut d, 0, 0, RED)
     d.begin_stroke("Stroke")
     d.paint(Run { y: 0, x0: 1, x1: 2 }, RED)
+    assert !d.redo() && d.is_drawing()
     assert d.undo()
-    assert d.pixel(0, 0) == CLEAR && d.pixel(1, 0) == CLEAR && !d.is_drawing()
+    assert d.pixel(0, 0) == RED && d.pixel(1, 0) == CLEAR && !d.is_drawing()
+    assert d.undo() && d.pixel(0, 0) == CLEAR
 }
 
 test "a new edit drops what was undone" {

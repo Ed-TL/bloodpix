@@ -2,9 +2,9 @@
 namespace pix
 
 @derive(Copy, Eq, Show)
-pub enum Tool { Pencil, Eraser, Line, Shape, Fill, Picker, Select, Lasso, Wand }
+pub enum Tool { Pencil, Eraser, Line, Shape, Fill, Picker, Select, Lasso, Wand, Transform }
 
-/// Whether the tool changes the selection. These also move what's selected.
+/// Whether the tool changes what is selected. These also move the selected pixels.
 pub fn Tool.selects(t: Tool) -> bool { t is .Select | .Lasso | .Wand }
 
 @derive(Copy, Eq, Show)
@@ -23,6 +23,10 @@ pub enum Press {
     ReadOnly
 }
 
+/// A drag of a grip: where it began, what was selected then, and what it has come to. `source` is what was lifted, once
+/// something has changed.
+struct Pull { grip: Grip, x: f64, y: f64, area: Rect, boxed: bool, box: Rect, degrees: f64, source: Option<Piece> = .None }
+
 pub struct Tools {
     tool: Tool = .Pencil
     fg: Color = Color { bits: 0xff161211u32 }
@@ -38,9 +42,14 @@ pub struct Tools {
     tolerance: i64 = 0
     /// The wand takes every pixel like the pressed one, not just the connected ones.
     wand_all: bool = false
+    /// Scaling keeps the proportions of the selection, or its middle in place.
+    keep_shape: bool = false
+    keep_middle: bool = false
+    pivot: Pivot = Pivot {}
     /// The path of a lasso being drawn, by pixel corners.
     path: Vec<Point> = []
     priv running: Option<Tool> = .None
+    priv pull: Option<Pull> = .None
     /// The gesture moves the selected pixels.
     priv moving: bool = false
     /// The gesture has left the pixel where it started.
@@ -104,15 +113,25 @@ pub fn Tools.pick(mut t: Tools, d: Document, p: Point, second: bool) -> bool {
     true
 }
 
+/// The pixel corner nearest to a place on the image, in pixels. Without one, that's the top left corner of `p`.
+fn corner_near(p: Point, exact: Option<Spot>) -> Point {
+    if exact is .Some(e) { Point { x: e.x.round().to_i64(), y: e.y.round().to_i64() } } else { p }
+}
+
 /// Starts the tool at `p`, with the background colour if `second`. `shift` joins a stroke to the end of the last one.
-/// `corner` is the pixel corner nearest the pointer, which the lasso follows. Without it, that's the top left one of `p`.
-pub fn Tools.press(mut t: Tools, mut d: Document, p: Point, second: bool, shift: bool, corner: Option<Point> = .None) -> Press {
+/// `exact` is the pointer's place on the image, in pixels. The lasso follows the pixel corners nearest to it.
+/// The transform tool moves what's selected this way, and `grab` starts the rest of what it does.
+pub fn Tools.press(mut t: Tools, mut d: Document, p: Point, second: bool, shift: bool, exact: Option<Spot> = .None) -> Press {
     if t.active() { return .Ignored }
     let inside = p.x >= 0 && p.y >= 0 && p.x < d.w && p.y < d.h
     if !inside && (t.tool == .Fill || t.tool == .Picker) { return .Ignored }
     if t.tool.selects() {
         if second { return .Ignored }
         t.moving = d.selection.has(p.x, p.y)
+    }
+    if t.tool == .Transform {
+        t.moving = !second && !Rect { x0: p.x, y0: p.y, x1: p.x + 1, y1: p.y + 1 }.common(d.selection.area).is_empty()
+        if !t.moving { return .Ignored }
     }
     if (if t.tool.selects() { t.moving } else { t.tool != .Picker }) && d.active_read_only() { return .ReadOnly }
     t.color = if t.tool == .Eraser { CLEAR } else if second { t.bg } else { t.fg }
@@ -134,11 +153,12 @@ pub fn Tools.press(mut t: Tools, mut d: Document, p: Point, second: bool, shift:
                 t.before = d.selection.clone()
                 d.select(Selection {})
                 t.path.clear()
-                if t.tool == .Lasso { t.path.push(corner ?? p) }
+                if t.tool == .Lasso { t.path.push(corner_near(p, exact)) }
                 // A click outside the selection only clears it.
                 if t.tool == .Wand && t.before.is_empty() { t.select_like(mut d, p) }
             }
         }
+        .Transform => ()
         .Pencil | .Eraser => {
             d.begin_stroke(if t.tool == .Eraser { "Eraser" } else { "Pencil" })
             let from = if shift { t.stroke_end ?? p } else { p }
@@ -157,11 +177,28 @@ pub fn Tools.press(mut t: Tools, mut d: Document, p: Point, second: bool, shift:
     .Started
 }
 
-/// Moves the gesture on to `p`. `shift` keeps lines to eight directions, and shapes square or round.
-pub fn Tools.drag(mut t: Tools, mut d: Document, p: Point, shift: bool, corner: Option<Point> = .None) {
+/// Starts dragging a grip of the transform tool's frame. `at` is the pointer's place on the image, in pixels.
+pub fn Tools.grab(mut t: Tools, d: Document, grip: Grip, at: Spot) -> Press {
+    if t.active() || d.selection.is_empty() { return .Ignored }
+    if d.active_read_only() { return .ReadOnly }
+    let area = d.selection.area
+    t.pull = .Some(Pull { grip, x: at.x, y: at.y, area, boxed: d.selection.is_box(), box: area, degrees: 0.0 })
+    t.moving = false
+    t.left = false
+    t.running = .Some(.Transform)
+    .Started
+}
+
+/// Moves the gesture on to `p`. `shift` keeps lines to eight directions, and shapes square or round. `alt` scales around the
+/// middle.
+pub fn Tools.drag(mut t: Tools, mut d: Document, p: Point, shift: bool, exact: Option<Spot> = .None, alt: bool = false) {
     let .Some(tool) = t.running else { return }
+    if tool == .Transform && !t.moving {
+        t.pull_to(mut d, exact ?? Spot { x: p.x.to_f64(), y: p.y.to_f64() }, shift, alt)
+        return
+    }
     if tool == .Lasso && !t.moving {
-        let c = corner ?? p
+        let c = corner_near(p, exact)
         if t.path.is_empty() || t.path[t.path.len() - 1u64] != c { t.path.push(c) }
         return
     }
@@ -176,7 +213,7 @@ pub fn Tools.drag(mut t: Tools, mut d: Document, p: Point, shift: bool, corner: 
         .Pencil | .Eraser => t.paint_line(mut d, from, p)
         .Line | .Shape => t.paint_shape(mut d, tool, p, shift)
         .Fill => ()
-        .Select | .Lasso | .Wand => {
+        .Select | .Lasso | .Wand | .Transform => {
             if !t.left { return }
             if t.moving {
                 // The pixels are lifted by the first move, so that a click changes nothing.
@@ -194,16 +231,71 @@ pub fn Tools.drag(mut t: Tools, mut d: Document, p: Point, shift: bool, corner: 
     }
 }
 
+/// Scales or turns the selected pixels to where the grip is dragged. They're always made from what was lifted, so a drag back
+/// and forth loses nothing.
+fn Tools.pull_to(mut t: Tools, mut d: Document, at: Spot, shift: bool, alt: bool) {
+    let .Some(k) = std.mem.replace(mut t.pull, .None) else { return }
+    let area = k.area
+    match k.grip {
+        .Scale { x, y } => {
+            let hold = Hold { square: shift, shape: t.keep_shape, middle: alt || t.keep_middle }
+            let box = pulled(area, x, y, (at.x - k.x).round().to_i64(), (at.y - k.y).round().to_i64(), hold)
+            if box != k.box {
+                k.box = box
+                if !t.left { k.source = d.pick_up("Scale selection") }
+                t.left = true
+                if k.source is .Some(p) { d.reshape(p.scaled(box, d.w, d.h)) }
+            }
+        }
+        .Turn => {
+            let (cx, cy) = t.pivot.of(area)
+            let by = ((at.y - cy).atan2(at.x - cx) - (k.y - cy).atan2(k.x - cx)) * 180.0 / std.f64.PI
+            let step = if shift { 15.0f64 } else { 0.1f64 }
+            by = (by / step).round() * step
+            // Tenths have no exact value, so this one is made the same way as when it's typed.
+            by = (by * 10.0).round() / 10.0
+            if by > 180.0 { by -= 360.0 }
+            if by <= -180.0 { by += 360.0 }
+            if by != k.degrees {
+                k.degrees = by
+                if !t.left { k.source = d.pick_up("Rotate selection") }
+                t.left = true
+                if k.source is .Some(p) { d.reshape(p.turned(by, cx, cy, d.w, d.h)) }
+            }
+        }
+    }
+    t.pull = .Some(move k)
+}
+
+/// The box of what's selected, and how far it's turned. During a drag the box can reach past the image.
+pub fn Tools.shape_now(t: Tools, d: Document) -> (Rect, f64) {
+    if t.pull is .Some(k) && d.is_drawing() { (k.box, k.degrees) } else { (d.selection.area, 0.0) }
+}
+
+/// The grip being dragged.
+pub fn Tools.grip(t: Tools) -> Option<Grip> { if t.pull is .Some(k) { .Some(k.grip) } else { .None } }
+
+/// The transform tool's frame around what's selected.
+pub fn Tools.frame(t: Tools, d: Document, s: Stage) -> Option<Frame> {
+    let (box, degrees) = t.shape_now(d)
+    if t.tool != .Transform || box.is_empty() { return .None }
+    let boxed = if t.pull is .Some(k) { k.boxed } else { d.selection.is_box() }
+    let f = Frame.around(box, degrees, t.pivot, boxed, s)
+    f.turning = t.grip() == .Some(.Turn)
+    .Some(f)
+}
+
 /// Selects what the wand takes at `p`.
 fn Tools.select_like(t: Tools, mut d: Document, p: Point) {
     let runs = matching(d.layers[d.active].image, Selection {}, p, t.tolerance, t.wand_all)
     d.select(Selection.from_runs(runs, d.w, d.h))
 }
 
-pub fn Tools.release(mut t: Tools, mut d: Document, p: Point, shift: bool, corner: Option<Point> = .None) {
+pub fn Tools.release(mut t: Tools, mut d: Document, p: Point, shift: bool, exact: Option<Spot> = .None, alt: bool = false) {
     let .Some(tool) = t.running else { return }
-    t.drag(mut d, p, shift, corner)
+    t.drag(mut d, p, shift, exact, alt)
     t.running = .None
+    t.pull = .None
     if tool == .Pencil || tool == .Eraser { t.stroke_end = .Some(p) }
     if tool == .Lasso && !t.moving {
         t.runs.clear()
@@ -219,6 +311,7 @@ pub fn Tools.release(mut t: Tools, mut d: Document, p: Point, shift: bool, corne
 pub fn Tools.cancel(mut t: Tools, mut d: Document) {
     let .Some(tool) = t.running else { return }
     t.running = .None
+    t.pull = .None
     t.path.clear()
     d.cancel_stroke()
     let before = std.mem.replace(mut t.before, Selection {})

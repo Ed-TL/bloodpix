@@ -1,0 +1,373 @@
+/// The transform tool and the clipboard, driven by the messages the window sends.
+namespace bloodpix
+
+/// What's on a clipboard that no other program can see.
+struct FakeClips { png: Vec<u8>, v5: Vec<u8>, dib: Vec<u8>, count: u32, held: bool, rival: bool }
+
+/// Tests never touch the clipboard of the computer. Copying the bitmap [1] makes another program hold this one, and [2] lets go.
+/// After [3], another program replaces the next copy at once with an image of 2 by 2.
+priv layer FakeClipboard: native.Clipboard {
+    let state: std.sync.Shared<std.sync.Mutex<FakeClips>> =
+        std.sync.Shared.new_mutex<FakeClips>(FakeClips { png: [], v5: [], dib: [], count: 7u32, held: false, rival: false })
+
+    fn count() -> u32 { std.sync.Shared.with_mutex<FakeClips, u32>(state, |mut s: FakeClips| -> u32 { s.count }) }
+
+    fn has_image() -> bool {
+        std.sync.Shared.with_mutex<FakeClips, bool>(state, |mut s: FakeClips| -> bool { !(s.png.is_empty() && s.v5.is_empty() && s.dib.is_empty()) })
+    }
+
+    fn get(what: native.Copied, mut out: [u8]) -> i64 {
+        let all = std.sync.Shared.with_mutex<FakeClips, Option<Vec<u8>>>(state, |mut s: FakeClips| -> Option<Vec<u8>> {
+            if s.held { .None } else if what == .Png { .Some(s.png.clone()) } else if s.v5.is_empty() { .Some(s.dib.clone()) } else { .Some(s.v5.clone()) }
+        })
+        let .Some(b) = all else { return -1 }
+        for i in 0u64..std.num.min(b.len(), out.len) { out[i] = b[i] }
+        b.len().to_i64()
+    }
+
+    fn put(png: [u8], v5: [u8], dib: [u8]) -> native.Put {
+        let (p, v, d) = (png.to_vec(), v5.to_vec(), dib.to_vec())
+        let theirs = pix.Image { w: 2, h: 2, px: Vec.filled<u32>(4u64, 0xff0000aau32) }.to_dib(false)
+        std.sync.Shared.with_mutex<FakeClips, native.Put>(state, |mut s: FakeClips| -> native.Put {
+            if d.len() == 1u64 {
+                if d[0] == 3u8 { s.rival = true } else { s.held = d[0] == 1u8 }
+                return .Failed
+            }
+            if s.held { return .Failed }
+            if s.rival {
+                s.rival = false
+                s.png = []
+                s.v5 = []
+                s.dib = theirs.clone()
+                s.count += 2u32
+                return .Replaced
+            }
+            s.png = p.clone()
+            s.v5 = v.clone()
+            s.dib = d.clone()
+            s.count += 1u32
+            .Done { count: s.count }
+        })
+    }
+}
+
+/// Sends a message and does what the main loop does after it.
+fn work(mut a: App, move msg: Msg) needs { native.Clipboard, native.Dialogs, std.sys.Fs } {
+    send(mut a, move msg)
+    while a.do_pending() {}
+}
+
+/// Another program copies an image of one colour.
+fn others_copy(w: i64, h: i64, bits: u32) needs { native.Clipboard } {
+    let m = pix.Image { w, h, px: Vec.filled<u32>((w * h).to_u64(), bits) }
+    let none: Vec<u8> = []
+    let _ = native.Clipboard.put(none, none, m.to_dib(false))
+}
+
+fn others_copy_text() needs { native.Clipboard } {
+    let none: Vec<u8> = []
+    let _ = native.Clipboard.put(none, none, none)
+}
+
+fn others_hold(on: bool) needs { native.Clipboard } {
+    let none: Vec<u8> = []
+    let _ = native.Clipboard.put(none, none, [if on { 1u8 } else { 2u8 }])
+}
+
+fn area(x0: i64, y0: i64, x1: i64, y1: i64) -> pix.Rect { pix.Rect { x0, y0, x1, y1 } }
+
+// ---- The clipboard
+
+test "a cut and a paste put the pixels back where they were, and other programs get an image of them" {
+    provide { FakeClipboard, native.Dialogs, std.sys.FsSys, std.sys.SystemFs } {
+        let a = selected(1.0)
+        let ink = a.tools.fg
+        work(mut a, .Cut)
+        assert a.doc.pixel(5, 6) != ink && a.doc.selection.area == area(4, 4, 10, 10)
+        assert copied_size() == .Some((6i64, 6i64))
+        let shared = copied_image()?
+        assert shared.at(1, 2) == ink && shared.at(0, 0).bits == 0u32
+        send(mut a, .Deselect)
+        work(mut a, .Paste { outside: false })
+        assert a.doc.pixel(5, 6) == ink && a.doc.selection.area == area(4, 4, 10, 10)
+        // From outside it's an image like any other, so it lands in the middle.
+        work(mut a, .Paste { outside: true })
+        assert a.doc.selection.area == area(18, 14, 19, 15) && a.doc.pixel(18, 14) == ink
+        for _ in 0i64..2 { send(mut a, .Undo) }
+        assert a.doc.pixel(5, 6) != ink && a.doc.pixel(18, 14) != ink
+        send(mut a, .Undo)
+        assert a.doc.pixel(5, 6) == ink
+    }
+}
+
+test "the newest copy is pasted, whichever program made it" {
+    provide { FakeClipboard, native.Dialogs, std.sys.FsSys, std.sys.SystemFs } {
+        let a = selected(1.0)
+        work(mut a, .Copy)
+        others_copy(3, 3, 0xff112233u32)
+        work(mut a, .Paste { outside: false })
+        assert a.doc.selection.area == area(18, 13, 21, 16) && a.doc.pixel(18, 13).bits == 0xff112233u32
+        // Text isn't an image, so the editor's own copy still counts.
+        others_copy_text()
+        work(mut a, .Paste { outside: true })
+        assert a.doc.selection.area == area(4, 4, 10, 10)
+        others_copy(60, 2, 0xff445566u32)
+        work(mut a, .Paste { outside: false })
+        assert a.doc.selection.area == area(0, 14, 40, 16)
+        assert a.notice is .Some(n) && !n.bad && n.text == "The copied image is 60 × 2, so its edges were left out."
+        others_copy(4, 4, 0x00112233u32)
+        work(mut a, .Paste { outside: false })
+        // No opacity anywhere means that the program didn't set it.
+        assert a.doc.pixel(19, 14).bits == 0xff112233u32
+    }
+}
+
+test "a clipboard that another program holds loses nothing" {
+    provide { FakeClipboard, native.Dialogs, std.sys.FsSys, std.sys.SystemFs } {
+        let a = selected(1.0)
+        others_copy(3, 3, 0xff112233u32)
+        others_hold(true)
+        work(mut a, .Paste { outside: false })
+        assert a.notice is .Some(n) && n.bad && n.text == "Another program is using the clipboard."
+        work(mut a, .Copy)
+        assert a.notice is .Some(n) && n.bad
+        others_hold(false)
+        // The older image is still there, but the editor's own copy is newer.
+        send(mut a, .Deselect)
+        work(mut a, .Paste { outside: false })
+        assert a.doc.selection.area == area(4, 4, 10, 10)
+    }
+}
+
+test "a copy that another program replaced at once isn't taken for the newest" {
+    provide { FakeClipboard, native.Dialogs, std.sys.FsSys, std.sys.SystemFs } {
+        let a = selected(1.0)
+        let none: Vec<u8> = []
+        let _ = native.Clipboard.put(none, none, [3u8])
+        work(mut a, .Copy)
+        work(mut a, .Paste { outside: false })
+        assert a.doc.selection.area == area(19, 14, 21, 16) && a.doc.pixel(19, 14).bits == 0xff0000aau32
+    }
+}
+
+test "copying and pasting explain why they can't, and leave text fields alone" {
+    provide { FakeClipboard, native.Dialogs, std.sys.FsSys, std.sys.SystemFs } {
+        let a = editor(1.0)
+        work(mut a, .Paste { outside: false })
+        assert a.notice is .Some(n) && n.text == "There's no image to paste."
+        work(mut a, .Copy)
+        assert a.notice is .Some(n) && n.text == "Select the pixels to copy first." && a.clip is .None
+        a = selected(1.0)
+        let ink = a.tools.fg
+        let id = a.doc.layers[0].id
+        send(mut a, .LockLayer { id, locked: true })
+        work(mut a, .Cut)
+        assert a.notice is .Some(n) && n.text == "Layer 1 is locked, so it can't be changed." && a.clip is .None && a.doc.pixel(5, 6) == ink
+        // A copy changes nothing, so it's fine.
+        work(mut a, .Copy)
+        assert a.clip is .Some(_)
+        work(mut a, .Paste { outside: false })
+        assert a.notice is .Some(n) && n.text == "Layer 1 is locked, so it can't be pasted on."
+        send(mut a, .LockLayer { id, locked: false })
+        let steps = a.doc.history.undo.len()
+        send(mut a, .TypeBox { part: .X, text: "1" })
+        for m in [Msg.Cut, Msg.Paste { outside: false }] { work(mut a, m.clone()) }
+        assert a.doc.history.undo.len() == steps && a.typed is .Some(_)
+        send(mut a, .BoxDrop)
+        // Nor during a drag.
+        let (x, y) = middle_of(a, 6, 6)
+        send(mut a, .Down { button: .Left, x, y, mods: NONE })
+        for m in [Msg.Cut, Msg.Paste { outside: false }] { work(mut a, m.clone()) }
+        assert a.job is .None && a.doc.pixel(5, 6) == ink
+    }
+}
+
+test "a copy from a larger image lands in the middle of a smaller one" {
+    provide { FakeClipboard, native.Dialogs, std.sys.FsSys, std.sys.SystemFs } {
+        let a = editor(1.0)
+        drag(mut a, .Left, (30, 20), (30, 20), NONE)
+        send(mut a, .SelectAll)
+        work(mut a, .Copy)
+        a.show(pix.Document.new(20, 10), .None)
+        work(mut a, .Paste { outside: false })
+        assert a.doc.pixel(20, 10) != a.tools.fg && a.doc.selection == pix.Selection.whole(20, 10)
+        let small = selected(1.0)
+        work(mut small, .Copy)
+        small.show(pix.Document.new(8, 8), .None)
+        work(mut small, .Paste { outside: false })
+        assert small.doc.selection.area == area(1, 1, 7, 7) && small.doc.pixel(2, 3) == small.tools.fg
+    }
+}
+
+test "a new image starts from the size of the copied one" {
+    provide { FakeClipboard, native.Dialogs, std.sys.FsSys, std.sys.SystemFs } {
+        let a = editor(1.0)
+        work(mut a, .Ask { next: .New })
+        assert a.dialog == .New { w: "40", h: "30" }
+        others_copy(17, 9, 0xff112233u32)
+        a.dialog = .Closed
+        work(mut a, .Ask { next: .New })
+        assert a.dialog == .New { w: "17", h: "9" }
+    }
+}
+
+// ---- The transform tool
+
+/// An editor with the transform tool, and the box from 10, 8 to 20, 16 selected. Its left half is painted.
+fn transforming(scale: f64) -> App {
+    let a = editor(scale)
+    for y in 8i64..16 { drag(mut a, .Left, (10, y), (14, y), NONE) }
+    send(mut a, .SelectWith { shape: .Rectangle })
+    drag(mut a, .Left, (10, 8), (19, 15), NONE)
+    send(mut a, .SetTool { tool: .Transform })
+    a
+}
+
+/// The place of an image coordinate in points.
+fn on_canvas(a: App, x: f64, y: f64) -> (f32, f32) {
+    (((a.view.at.x + x * a.view.at.zoom) / a.scale).to_f32(), ((a.view.at.y + y * a.view.at.zoom) / a.scale).to_f32())
+}
+
+test "the grips scale at any screen scale, and Shift and Alt count at once" {
+    for scale in [1.0f64, 1.25f64, 1.5f64, 2.0f64] {
+        let a = transforming(scale)
+        let steps = a.doc.history.undo.len()
+        // At the smallest size the frame is drawn, the grips are at the corners of the box or outside them.
+        a.view.at = pix.Pose { zoom: 8.0, x: 20.0, y: 20.0 }
+        a.view.to = a.view.at
+        let (x, y) = on_canvas(a, 20.0, 16.0)
+        send(mut a, .Move { x, y, mods: NONE })
+        assert a.grip() == .Some(.Scale { x: 1, y: 1 }) && a.pointer_shape() == .Pointer
+        send(mut a, .Down { button: .Left, x, y, mods: NONE })
+        let (x1, y1) = on_canvas(a, 24.0, 18.0)
+        send(mut a, .Move { x: x1, y: y1, mods: NONE })
+        assert a.doc.selection.area == area(10, 8, 24, 18) && a.box_text(.Width) == "14"
+        send(mut a, .Mods { mods: ui.Mods { shift: true } })
+        assert a.doc.selection.area == area(10, 8, 24, 22)
+        send(mut a, .Mods { mods: ui.Mods { opt: true } })
+        assert a.doc.selection.area == area(6, 6, 24, 18) && a.tool_now() == .Transform
+        send(mut a, .Mods { mods: NONE })
+        send(mut a, .Up { button: .Left, x: x1, y: y1, mods: NONE })
+        assert a.doc.selection.area == area(10, 8, 24, 18) && a.doc.history.undo.len() == steps + 1u64
+        assert a.doc.pixel(16, 17) == a.tools.fg && a.doc.pixel(17, 17) != a.tools.fg
+    }
+}
+
+test "Ctrl+Z during a drag takes back the drag, and nothing before it" {
+    for changes in [false, true] {
+        let a = transforming(1.0)
+        let (steps, was) = (a.doc.history.undo.len(), a.doc.layers[0].image.px.clone())
+        a.view.at = pix.Pose { zoom: 8.0, x: 20.0, y: 20.0 }
+        a.view.to = a.view.at
+        let (x, y) = on_canvas(a, 20.0, 16.0)
+        let (x1, y1) = on_canvas(a, 24.0, 18.0)
+        send(mut a, .Down { button: .Left, x, y, mods: NONE })
+        if changes { send(mut a, .Move { x: x1, y: y1, mods: NONE }) }
+        send(mut a, .Redo)
+        assert a.tools.active() && a.doc.is_drawing() == changes
+        send(mut a, .Undo)
+        assert !a.tools.active() && !a.doc.is_drawing()
+        send(mut a, .Move { x: x1, y: y1, mods: NONE })
+        send(mut a, .Up { button: .Left, x: x1, y: y1, mods: NONE })
+        assert a.doc.history.undo.len() == steps && a.doc.layers[0].image.px == was && a.doc.selection.area == area(10, 8, 20, 16)
+        send(mut a, .Undo)
+        assert a.doc.history.undo.len() == steps - 1u64
+    }
+    // The same goes for a stroke of the pencil.
+    let a = editor(1.0)
+    drag(mut a, .Left, (3, 4), (3, 4), NONE)
+    let (x, y) = middle_of(a, 9, 9)
+    send(mut a, .Down { button: .Left, x, y, mods: NONE })
+    send(mut a, .Undo)
+    assert a.doc.pixel(9, 9) != a.tools.fg && a.doc.pixel(3, 4) == a.tools.fg
+    // While the view is moved or a colour picked, the keys do nothing.
+    for (button, mods) in [(ui.Button.Middle, NONE), (ui.Button.Left, ui.Mods { opt: true })] {
+        send(mut a, .Down { button, x, y, mods })
+        send(mut a, .Undo)
+        assert a.doc.dirty()
+        send(mut a, .Up { button, x, y, mods })
+    }
+    send(mut a, .Undo)
+    assert !a.doc.dirty()
+    send(mut a, .Down { button: .Middle, x, y, mods: NONE })
+    send(mut a, .Redo)
+    assert !a.doc.dirty()
+}
+
+test "Alt with the transform tool doesn't take a colour" {
+    let a = transforming(1.0)
+    send(mut a, .TakeSwatch { index: 6u64, second: false })
+    let was = a.tools.fg
+    drag(mut a, .Left, (12, 12), (14, 12), ui.Mods { opt: true })
+    assert a.tools.fg == was && a.doc.selection.area == area(12, 8, 22, 16)
+}
+
+test "the pointer shows what a press takes hold of" {
+    let a = transforming(1.0)
+    a.view.at = pix.Pose { zoom: 12.0, x: 20.0, y: 20.0 }
+    a.view.to = a.view.at
+    for (x, y, want) in [
+        (20.0f64, 12.0f64, ui.PointerCursor.ResizeEW), (15.0f64, 8.0f64, ui.PointerCursor.ResizeNS), (10.0f64, 8.0f64, ui.PointerCursor.Pointer)
+        (17.0f64, 14.0f64, ui.PointerCursor.Pointer), (24.0f64, 20.0f64, ui.PointerCursor.Default), (15.0f64, 6.0f64, ui.PointerCursor.Pointer)
+    ] {
+        let (px, py) = on_canvas(a, x, y)
+        send(mut a, .Move { x: px, y: py, mods: NONE })
+        assert a.pointer_shape() == want
+    }
+}
+
+test "typed numbers move, scale and turn, one undo step each" {
+    let a = transforming(1.0)
+    let steps = a.doc.history.undo.len()
+    for (part, text, want) in [
+        (BoxPart.X, "12", area(12, 8, 22, 16)), (BoxPart.Y, "-2", area(12, 0, 22, 6)), (BoxPart.Y, "4", area(12, 4, 22, 10))
+        (BoxPart.Width, "5", area(12, 4, 17, 10)), (BoxPart.Height, "12,4", area(12, 4, 17, 16)), (BoxPart.Height, "0", area(12, 4, 17, 5))
+    ] {
+        send(mut a, .TypeBox { part, text: text.clone() })
+        assert a.box_text(part) == text && a.is_typing()
+        send(mut a, .BoxDone { leave: true })
+        assert a.doc.selection.area == want && a.typed is .None
+    }
+    assert a.doc.history.undo.len() == steps + 6u64
+    // What isn't a number, or says what's there already, does nothing. Escape drops what was typed.
+    for text in ["", "-", "a", "1.2.3", "12"] {
+        send(mut a, .TypeBox { part: .X, text: text.clone() })
+        send(mut a, .BoxDone { leave: false })
+    }
+    send(mut a, .TypeBox { part: .X, text: "30" })
+    send(mut a, .BoxDrop)
+    assert a.doc.history.undo.len() == steps + 6u64
+    // Another field, or a press on the canvas, ends the typing.
+    send(mut a, .TypeBox { part: .X, text: "3" })
+    send(mut a, .TypeBox { part: .Height, text: "6" })
+    drag(mut a, .Left, (35, 25), (35, 25), NONE)
+    assert a.doc.selection.area == area(3, 4, 8, 10) && a.typed is .None
+}
+
+test "typed sizes keep the proportions or the middle, and an angle turns around the chosen point" {
+    let a = transforming(1.0)
+    send(mut a, .SetKeepShape { on: true })
+    send(mut a, .TypeBox { part: .Width, text: "20" })
+    send(mut a, .BoxDone { leave: true })
+    assert a.doc.selection.area == area(10, 8, 30, 24)
+    send(mut a, .SetKeepMiddle { on: true })
+    send(mut a, .TypeBox { part: .Height, text: "8" })
+    send(mut a, .BoxDone { leave: true })
+    assert a.doc.selection.area == area(15, 12, 25, 20)
+    send(mut a, .SetPivot { pivot: pix.Pivot { x: 0, y: 0 } })
+    send(mut a, .TypeBox { part: .Angle, text: "-90" })
+    send(mut a, .BoxDone { leave: true })
+    assert a.doc.selection.area == area(15, 2, 23, 12) && a.box_text(.Angle) == "0"
+    let id = a.doc.layers[0].id
+    send(mut a, .LockLayer { id, locked: true })
+    send(mut a, .TypeBox { part: .Angle, text: "10" })
+    send(mut a, .BoxDone { leave: true })
+    assert a.notice is .Some(n) && n.text == "Layer 1 is locked, so it can't be changed."
+}
+
+test "numbers are read with a point or a comma" {
+    for (text, want) in [("12", 12.0f64), ("-7", -7.0f64), (" 22.5 ", 22.5f64), ("0,25", 0.25f64), ("-.5", -0.5f64), ("3.", 3.0f64)] {
+        assert number(text) is .Some(n) && (n - want).abs() < 0.000001
+    }
+    for text in ["", "-", ".", "1-2", "x", "123456789", "1,2,3"] { assert number(text) is .None }
+}

@@ -5,7 +5,7 @@ Package {
     caps: []
     ffi: Ffi {
         symbols: ["native_*"]
-        common: Link { c_sources: ["files.c"], c_flags: ["-std=c17", "-Wall", "-Wextra"] }
+        common: Link { c_sources: ["files.c", "clipboard.c"], c_flags: ["-std=c17", "-Wall", "-Wextra"] }
         windows: Link { libs: ["comdlg32", "ole32", "user32"] }
     }
 }

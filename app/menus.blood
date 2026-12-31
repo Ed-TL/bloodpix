@@ -55,6 +55,12 @@ fn menu_groups(a: App) -> Vec<Vec<MenuItem>> {
                 MenuItem { label: "Undo", keys: "Ctrl+Z", enabled: a.doc.history.can_undo(), msg: .Undo },
                 MenuItem { label: "Redo", keys: "Ctrl+Y", enabled: a.doc.history.can_redo(), msg: .Redo },
             ],
+            [
+                MenuItem { label: "Cut", keys: "Ctrl+X", enabled: selected, msg: .Cut },
+                MenuItem { label: "Copy", keys: "Ctrl+C", enabled: selected, msg: .Copy },
+                MenuItem { label: "Paste", keys: "Ctrl+V", msg: .Paste { outside: false } },
+                MenuItem { label: "Paste from outside", keys: "Ctrl+Shift+V", msg: .Paste { outside: true } },
+            ],
             [MenuItem { label: "Swap colours", keys: "X", msg: .SwapColors }],
         ]
         .Select => [

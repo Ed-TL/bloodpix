@@ -67,6 +67,16 @@ pub fn Image.at(m: Image, x: i64, y: i64) -> Color {
 
 pub fn Image.bounds(m: Image) -> Rect { Rect { x0: 0, y0: 0, x1: m.w, y1: m.h } }
 
+/// A copy of the pixels in `r`, which is inside the image.
+fn Image.part(m: Image, r: Rect) -> Image {
+    let px = Vec.with_capacity<u32>((r.w() * r.h()).to_u64())
+    for y in r.y0..r.y1 {
+        let from = m.index(r.x0, y)
+        for i in from..from + r.w().to_u64() { px.push(m.px[i]) }
+    }
+    Image { w: r.w(), h: r.h(), px: move px }
+}
+
 /// Clears the pixels in `r`.
 pub fn Image.erase(mut m: Image, r: Rect) {
     let c = r.clip(m.w, m.h)

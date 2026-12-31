@@ -35,8 +35,8 @@ pub fn Damage.join(a: Damage, b: Damage) -> Damage {
 /// A layer setting being dragged, such as opacity: one undo step from the first change to the last.
 struct PropEdit { layer: u64, label: str, before: LayerProps }
 
-/// Selected pixels under way to another place. `image` has the size of the selection's box, and is clear where nothing
-/// is selected. The document's selection moves along with it.
+/// Selected pixels under way to another place or form. `image` has the size of the selection's box, and is clear where
+/// nothing is selected. The document's selection always is where they are, and `from` is where it was.
 struct Lifted { image: Image, from: Selection }
 
 pub struct Document {
@@ -217,7 +217,8 @@ pub fn Document.end_stroke(mut d: Document) {
     let layer = d.layers[d.stroke_layer].id
     let label = std.mem.take(mut d.stroke_label)
     d.finish_stroke()
-    if !kept.is_empty() || moved is .Some(_) { d.history.push(move label, .Pixels { layer, changes: move kept, moved: move moved }) }
+    let same = if moved is .Some(m) { m.before == m.after } else { true }
+    if !kept.is_empty() || !same { d.history.push(move label, .Pixels { layer, changes: move kept, moved: move moved }) }
 }
 
 /// Puts back every pixel the stroke touched, and the selection if it was moved.
@@ -270,9 +271,9 @@ pub fn Document.select(mut d: Document, move s: Selection) {
 }
 
 /// Clears the selected pixels of the active layer as one undo step.
-pub fn Document.delete_selected(mut d: Document) {
+pub fn Document.delete_selected(mut d: Document, move label: str = "Delete selection") {
     if d.drawing || d.selection.is_empty() || d.active_read_only() { return }
-    d.begin_stroke("Delete selection")
+    d.begin_stroke(move label)
     d.clear_selected()
     d.end_stroke()
 }
@@ -282,10 +283,9 @@ fn Document.clear_selected(mut d: Document) {
     for y in a.y0..a.y1 { d.paint(Run { y, x0: a.x0, x1: a.x1 }, CLEAR) }
 }
 
-/// Lifts the selected pixels off the active layer, for `move_lifted` to move. `end_stroke` puts them down as one undo step,
-/// and `cancel_stroke` puts them back. False if nothing is selected or the layer can't be painted on.
-pub fn Document.lift(mut d: Document) -> bool {
-    if d.drawing || d.selection.is_empty() || d.active_read_only() { return false }
+/// A copy of the selected pixels of the active layer, if any are selected.
+pub fn Document.piece(d: Document) -> Option<Piece> {
+    if d.selection.is_empty() { return .None }
     let a = d.selection.area
     let image = Image.new(a.w(), a.h())
     let to: u64 = 0
@@ -296,10 +296,40 @@ pub fn Document.lift(mut d: Document) -> bool {
         }
         to += a.w().to_u64()
     }
-    d.begin_stroke("Move selection")
+    .Some(Piece { image: move image, shape: d.selection.clone() })
+}
+
+/// Lifts the selected pixels off the active layer, for `move_lifted` and `reshape`. `end_stroke` puts them down as one undo
+/// step, and `cancel_stroke` puts them back. False if nothing is selected or the layer can't be painted on.
+pub fn Document.lift(mut d: Document, move label: str = "Move selection") -> bool {
+    if d.drawing || d.active_read_only() { return false }
+    let .Some(p) = d.piece() else { return false }
+    d.begin_stroke(move label)
     d.clear_selected()
-    d.lifted = .Some(Lifted { image: move image, from: d.selection.clone() })
+    let Piece { image, shape } = move p
+    d.lifted = .Some(Lifted { image: move image, from: move shape })
     true
+}
+
+/// Lifts the selected pixels and hands them over, for `reshape` to bring back in another form right away.
+fn Document.pick_up(mut d: Document, move label: str) -> Option<Piece> {
+    if d.drawing || d.active_read_only() { return .None }
+    let .Some(p) = d.piece() else { return .None }
+    d.begin_stroke(move label)
+    d.clear_selected()
+    d.lifted = .Some(Lifted { image: Image { w: 0, h: 0, px: [] }, from: p.shape.clone() })
+    .Some(move p)
+}
+
+/// Gives the lifted pixels another form, and selects that.
+fn Document.reshape(mut d: Document, move p: Piece) {
+    let .Some(l) = std.mem.replace(mut d.lifted, .None) else { return }
+    let was = d.selection.area.clip(d.w, d.h)
+    let Lifted { image: _, from } = move l
+    let Piece { image, shape } = move p
+    d.lifted = .Some(Lifted { image: move image, from: move from })
+    d.put_selection(move shape)
+    d.changed(.Region { rect: was.join(d.selection.area.clip(d.w, d.h)) })
 }
 
 /// Takes the lifted pixels to `dx`, `dy` from where they came from. The selection follows, also past the image's edge.
@@ -315,7 +345,7 @@ pub fn Document.move_lifted(mut d: Document, dx: i64, dy: i64) {
 }
 
 /// Paints the lifted pixels where they are now, and keeps the part of the selection that's inside the image. Clear pixels
-/// leave what's under them. Gives the selection before and after, if it moved.
+/// leave what's under them. Gives the selection before and after, even if it's the same: undo brings it back with the pixels.
 fn Document.put_down(mut d: Document) -> Option<Moved> {
     let .Some(l) = std.mem.replace(mut d.lifted, .None) else { return .None }
     let a = d.selection.area
@@ -329,7 +359,6 @@ fn Document.put_down(mut d: Document) -> Option<Moved> {
         }
     }
     d.changed(.Region { rect: r })
-    if a == l.from.area { return .None }
     let after = d.selection.clipped(d.w, d.h)
     d.put_selection(after.clone())
     .Some(Moved { before: l.from.clone(), after: move after })
@@ -339,6 +368,63 @@ fn Document.put_down(mut d: Document) -> Option<Moved> {
 pub fn Document.move_selected(mut d: Document, dx: i64, dy: i64) {
     if !d.lift() { return }
     d.move_lifted(dx, dy)
+    d.end_stroke()
+}
+
+/// Stretches the selected pixels to `w` by `h` as one undo step. The top left of their box stays in place, or the `middle`.
+pub fn Document.scale_selected(mut d: Document, w: i64, h: i64, middle: bool) requires w > 0 && h > 0 {
+    let .Some(p) = d.pick_up("Scale selection") else { return }
+    d.reshape(p.scaled(resized(p.shape.area, w, h, 1, 1, middle), d.w, d.h))
+    d.end_stroke()
+}
+
+/// Turns the selected pixels clockwise around `pivot` as one undo step.
+pub fn Document.turn_selected(mut d: Document, degrees: f64, pivot: Pivot) {
+    let .Some(p) = d.pick_up("Rotate selection") else { return }
+    let (cx, cy) = pivot.of(p.shape.area)
+    d.reshape(p.turned(degrees, cx, cy, d.w, d.h))
+    d.end_stroke()
+}
+
+// ---- Pasting
+
+/// Puts `p` on the active layer with the corner of its box at `x`, `y`, and selects it, as one undo step. Clear pixels leave
+/// what's under them. False if none of it would be inside the image, or the layer can't be painted on.
+pub fn Document.paste(mut d: Document, move p: Piece, x: i64, y: i64) -> bool {
+    let to = Rect { x0: x, y0: y, x1: x + p.image.w, y1: y + p.image.h }
+    if d.drawing || d.active_read_only() || to.clip(d.w, d.h).is_empty() { return false }
+    d.begin_stroke("Paste")
+    d.drop_piece(move p, to)
+    true
+}
+
+/// Puts the whole of `m` in the middle of the active layer as one undo step: its clear pixels clear what's under them. Selects
+/// those that show. False if none would, or the layer can't be painted on.
+pub fn Document.paste_image(mut d: Document, m: Image) -> bool {
+    if d.drawing || d.active_read_only() { return false }
+    let x = (d.w - m.w) / 2
+    let y = (d.h - m.h) / 2
+    let r = Rect { x0: x, y0: y, x1: x + m.w, y1: y + m.h }.clip(d.w, d.h)
+    // Only the part inside, as the image can be far larger than the document.
+    let p = Piece.from_image(m.part(Rect { x0: r.x0 - x, y0: r.y0 - y, x1: r.x1 - x, y1: r.y1 - y }))
+    if p.shape.is_empty() { return false }
+    d.begin_stroke("Paste")
+    for row in r.y0..r.y1 {
+        let from = (row * d.w + r.x0).to_u64()
+        for i in from..from + r.w().to_u64() { let _ = d.put(i, 0u32) }
+    }
+    d.changed(.Region { rect: r })
+    let a = p.shape.area
+    d.drop_piece(move p, Rect { x0: r.x0 + a.x0, y0: r.y0 + a.y0, x1: r.x0 + a.x1, y1: r.y0 + a.y1 })
+    true
+}
+
+/// Ends a paste: `p` comes down at `to` as if it had been lifted there.
+fn Document.drop_piece(mut d: Document, move p: Piece, to: Rect) {
+    let Piece { image, shape } = move p
+    shape.area = to
+    d.lifted = .Some(Lifted { image: move image, from: d.selection.clone() })
+    d.put_selection(move shape)
     d.end_stroke()
 }
 
@@ -539,9 +625,12 @@ fn Document.apply(mut d: Document, move action: Action, undo: bool) -> Action {
     }
 }
 
-/// Steps back. A running stroke is cancelled first. False if there's nothing to undo.
+/// Steps back. During a stroke that takes back the stroke, and nothing before it. False if there's nothing to undo.
 pub fn Document.undo(mut d: Document) -> bool {
-    d.cancel_stroke()
+    if d.drawing {
+        d.cancel_stroke()
+        return true
+    }
     d.end_edit()
     let step = try { d.history.undo.pop()? } catch { std.NotFound {} => return false }
     d.history.redo.push(d.run_step(move step, true))
@@ -556,8 +645,9 @@ fn Document.run_step(mut d: Document, move step: Step, undo: bool) -> Step {
     Step { id, label: move label, action: move done, bytes }
 }
 
+/// Steps forward again. Does nothing during a stroke.
 pub fn Document.redo(mut d: Document) -> bool {
-    d.cancel_stroke()
+    if d.drawing { return false }
     d.end_edit()
     let step = try { d.history.redo.pop()? } catch { std.NotFound {} => return false }
     d.history.undo.push(d.run_step(move step, false))

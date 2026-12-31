@@ -1,0 +1,177 @@
+/// The transform tool's frame: its grips, where they are on the screen, and the box that dragging one gives.
+namespace pix
+
+/// What a drag of the frame does. A scaling grip is at the left or top with -1, at the right or bottom with 1, and in the
+/// middle of a side with 0.
+@derive(Copy, Eq, Show)
+pub enum Grip { Scale { x: i64, y: i64 }, Turn }
+
+/// The point of the selection's box that stays in place when it's turned: 0 is left or top, 1 the middle, 2 right or bottom.
+@derive(Copy, Eq, Show)
+pub struct Pivot { x: i64 = 1, y: i64 = 1 }
+
+/// The point in image pixels.
+pub fn Pivot.of(p: Pivot, r: Rect) -> (f64, f64) {
+    (r.x0.to_f64() + (r.x1 - r.x0).to_f64() * p.x.to_f64() * 0.5, r.y0.to_f64() + (r.y1 - r.y0).to_f64() * p.y.to_f64() * 0.5)
+}
+
+/// How a box may change while it's scaled.
+@derive(Copy, Eq, Show)
+pub struct Hold {
+    /// The sides stay equally long.
+    square: bool = false
+    /// The sides keep their proportions.
+    shape: bool = false
+    /// The middle stays in place, instead of the side across from the grip.
+    middle: bool = false
+}
+
+/// The box that `b` becomes when the grip at `gx`, `gy` is dragged by `dx`, `dy`. It never gets thinner than a pixel.
+fn pulled(b: Rect, gx: i64, gy: i64, dx: i64, dy: i64, hold: Hold) -> Rect {
+    let by: i64 = if hold.middle { 2 } else { 1 }
+    let (w0, h0) = (b.w(), b.h())
+    let w = std.num.max(w0 + gx * dx * by, 1i64)
+    let h = std.num.max(h0 + gy * dy * by, 1i64)
+    if hold.square {
+        let side = if gy == 0 { w } else if gx == 0 { h } else { std.num.max(w, h) }
+        return resized(b, side, side, gx, gy, hold.middle)
+    }
+    if hold.shape {
+        // The side that has changed more for its length decides.
+        let across = gy == 0 || (gx != 0 && (w - w0).abs() * h0 >= (h - h0).abs() * w0)
+        if across { h = in_proportion(w, w0, h0) } else { w = in_proportion(h, h0, w0) }
+    }
+    resized(b, w, h, gx, gy, hold.middle)
+}
+
+/// How long the other side is when one side of `was` becomes `now` long and the other was `other`.
+pub fn in_proportion(now: i64, was: i64, other: i64) -> i64 { std.num.max((2 * other * now + was) / (2 * was), 1i64) }
+
+/// `b` with another size. The side across from the grip at `gx`, `gy` stays in place, or the middle.
+fn resized(b: Rect, w: i64, h: i64, gx: i64, gy: i64, middle: bool) -> Rect {
+    let x0 = if middle || gx == 0 { (b.x0 + b.x1 - w + 1).div_floor(2) } else if gx > 0 { b.x0 } else { b.x1 - w }
+    let y0 = if middle || gy == 0 { (b.y0 + b.y1 - h + 1).div_floor(2) } else if gy > 0 { b.y0 } else { b.y1 - h }
+    Rect { x0, y0, x1: x0 + w, y1: y0 + h }
+}
+
+/// A place on the screen, in pixels.
+@derive(Copy, Eq, Show)
+pub struct Spot { x: f64 = 0.0, y: f64 = 0.0 }
+
+/// The canvas on the screen: its size, the pose of the image, and screen pixels per point.
+@derive(Copy)
+pub struct Stage { pose: Pose, w: f64, h: f64, scale: f64 }
+
+/// The frame as the canvas draws it.
+@derive(Copy, Eq)
+pub struct Frame {
+    /// Clockwise from the top left one, before any turning.
+    corners: [Spot; 4]
+    /// The grip that turns, and where its line starts.
+    turner: Spot
+    stem: Spot
+    pivot: Spot
+    /// The selection is being turned, so only the grip that does it shows.
+    turning: bool = false
+    /// The lines between the corners show, because the selection's own outline runs elsewhere.
+    lines: bool = false
+    /// The sides are long enough for grips of their own.
+    across: bool = false
+    down: bool = false
+    /// The grip under the pointer.
+    hot: Option<Grip> = .None
+}
+
+/// Points between the frame and the grip that turns.
+priv const STEM_PT: f64 = 24.0
+/// How far from the canvas edge that grip stays.
+priv const EDGE_PT: f64 = 10.0
+/// The frame is drawn at least this large, so that there's always room to grab the selection between the grips.
+priv const LEAST_PT: f64 = 30.0
+/// A side from this length on has a grip in its middle.
+priv const MIDDLE_PT: f64 = 46.0
+/// How near the pointer has to be.
+priv const REACH_PT: f64 = 10.0
+
+/// The frame around box `b` of the image, turned by `degrees`. `boxed` says whether the selection fills that box.
+fn Frame.around(b: Rect, degrees: f64, pivot: Pivot, boxed: bool, s: Stage) -> Frame {
+    let z = s.pose.zoom
+    let wide = b.w().to_f64() * z
+    let tall = b.h().to_f64() * z
+    let gx = std.num.max((LEAST_PT * s.scale - wide) * 0.5, 0.0f64)
+    let gy = std.num.max((LEAST_PT * s.scale - tall) * 0.5, 0.0f64)
+    let x0 = s.pose.x + b.x0.to_f64() * z - gx
+    let y0 = s.pose.y + b.y0.to_f64() * z - gy
+    let x1 = s.pose.x + b.x1.to_f64() * z + gx
+    let y1 = s.pose.y + b.y1.to_f64() * z + gy
+
+    // The grip that turns is above the part in view, or below it if there's no room, or inside if there's none there either.
+    let (left, right) = (std.num.max(x0, 0.0f64), std.num.min(x1, s.w))
+    let x = if left < right { (left + right) * 0.5 } else { (x0 + x1) * 0.5 }
+    let far = STEM_PT * s.scale
+    let edge = EDGE_PT * s.scale
+    let (stem, y) = if y0 - far >= edge {
+        (y0, y0 - far)
+    } else if y1 + far <= s.h - edge {
+        (y1, y1 + far)
+    } else {
+        (y0, std.num.max(y0, 0.0f64) + far)
+    }
+
+    let (px, py) = pivot.of(b)
+    let c = Spot { x: s.pose.x + px * z, y: s.pose.y + py * z }
+    let (sin, cos) = turn_of(degrees)
+    Frame {
+        corners: [c.around(x0, y0, sin, cos), c.around(x1, y0, sin, cos), c.around(x1, y1, sin, cos), c.around(x0, y1, sin, cos)]
+        turner: c.around(x, y, sin, cos)
+        stem: c.around(x, stem, sin, cos)
+        pivot: c
+        lines: !boxed || gx > 0.0 || gy > 0.0
+        across: x1 - x0 >= MIDDLE_PT * s.scale
+        down: y1 - y0 >= MIDDLE_PT * s.scale
+    }
+}
+
+/// Where `x`, `y` is once it's turned around `c`.
+fn Spot.around(c: Spot, x: f64, y: f64, sin: f64, cos: f64) -> Spot {
+    let (dx, dy) = (x - c.x, y - c.y)
+    Spot { x: c.x + dx * cos - dy * sin, y: c.y + dx * sin + dy * cos }
+}
+
+fn Spot.between(a: Spot, b: Spot) -> Spot { Spot { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 } }
+
+/// The grips that show, the first ones at the bottom.
+fn Frame.grips(f: Frame) -> Vec<(Grip, Spot)> {
+    let out: Vec<(Grip, Spot)> = []
+    if !f.turning {
+        let c = f.corners
+        if f.across {
+            out.push((.Scale { x: 0, y: -1 }, c[0].between(c[1])))
+            out.push((.Scale { x: 0, y: 1 }, c[3].between(c[2])))
+        }
+        if f.down {
+            out.push((.Scale { x: -1, y: 0 }, c[0].between(c[3])))
+            out.push((.Scale { x: 1, y: 0 }, c[1].between(c[2])))
+        }
+        out.push((.Scale { x: -1, y: -1 }, c[0]))
+        out.push((.Scale { x: 1, y: -1 }, c[1]))
+        out.push((.Scale { x: 1, y: 1 }, c[2]))
+        out.push((.Scale { x: -1, y: 1 }, c[3]))
+    }
+    out.push((.Turn, f.turner))
+    out
+}
+
+/// The grip that a press at `x`, `y` on the screen takes: the nearest one within reach.
+pub fn Frame.grip_at(f: Frame, x: f64, y: f64, scale: f64) -> Option<Grip> {
+    let best = REACH_PT * scale
+    let found: Option<Grip> = .None
+    for (grip, at) in f.grips() {
+        let far = (at.x - x).hypot(at.y - y)
+        if far <= best {
+            best = far
+            found = .Some(grip)
+        }
+    }
+    found
+}

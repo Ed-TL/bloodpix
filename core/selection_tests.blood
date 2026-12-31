@@ -323,11 +323,11 @@ test "a click selects nothing with the box and the lasso, and outside a selectio
 test "the lasso selects when it's let go, and follows pixel corners" {
     let d = Document.new(6, 6)
     let t = Tools { tool: .Lasso }
-    assert t.press(mut d, pt(0, 0), false, false, .Some(pt(1, 1))) == .Started
-    t.drag(mut d, pt(4, 0), false, .Some(pt(5, 1)))
-    t.drag(mut d, pt(4, 4), false, .Some(pt(5, 5)))
+    assert t.press(mut d, pt(0, 0), false, false, .Some(Spot { x: 0.9, y: 0.9 })) == .Started
+    t.drag(mut d, pt(4, 0), false, .Some(Spot { x: 4.6, y: 0.9 }))
+    t.drag(mut d, pt(4, 4), false, .Some(Spot { x: 4.9, y: 4.5 }))
     assert d.selection.is_empty() && t.path.len() == 3u64
-    t.release(mut d, pt(0, 4), false, .Some(pt(1, 5)))
+    t.release(mut d, pt(0, 4), false, .Some(Spot { x: 0.7, y: 4.8 }))
     assert d.selection == boxed(6, 6, pt(1, 1), pt(4, 4)) && t.path.is_empty()
 }
 
@@ -412,7 +412,7 @@ test "cancelling a move, or undoing during it, puts back the pixels and the sele
         assert t.press(mut d, pt(1, 0), false, false) == .Started
         t.drag(mut d, pt(3, 0), false)
         if undo {
-            assert d.undo() && d.pixel(0, 0) == CLEAR
+            assert d.undo() && d.pixel(0, 0) == BLUE && !d.dirty()
             // The rest of the drag does nothing.
             t.drag(mut d, pt(2, 0), false)
             t.release(mut d, pt(2, 0), false)

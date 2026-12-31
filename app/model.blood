@@ -17,7 +17,7 @@ pub enum Dialog {
 
 /// Work for the main loop, which has the window and the disk.
 @derive(Copy, Eq, Show)
-pub enum Job { Open, Save { ask: bool }, Export { ask: bool }, Quit }
+pub enum Job { Open, Save { ask: bool }, Export { ask: bool }, Paste { outside: bool }, SizeNew, Quit }
 
 /// A short message over the canvas.
 @derive(Eq, Show)
@@ -33,6 +33,14 @@ pub struct Carry { from: u64, to: u64 }
 
 @derive(Eq, Show)
 pub struct Rename { id: u64, text: str }
+
+/// A number that the transform tool shows and takes.
+@derive(Copy, Eq, Show)
+pub enum BoxPart { X, Y, Width, Height, Angle }
+
+/// One of those while it's being typed.
+@derive(Eq, Show)
+pub struct Typed { part: BoxPart, text: str }
 
 pub struct App {
     doc: pix.Document
@@ -68,6 +76,10 @@ pub struct App {
     /// The panel edits the background colour.
     second: bool = false
     hex: Option<str> = .None
+    typed: Option<Typed> = .None
+    clip: Option<Clip> = .None
+    /// Other programs haven't got the last copy yet.
+    share: bool = false
     menu: Menu = .Closed
     dialog: Dialog = .Closed
     rename: Option<Rename> = .None
@@ -121,6 +133,18 @@ pub enum Msg {
     Nudge { dx: i64, dy: i64 }
     /// The dashes of the selection's outline move on.
     March
+    Copy
+    Cut
+    /// `outside` takes what another program copied, even if the editor's own copy is newer.
+    Paste { outside: bool }
+
+    SetKeepShape { on: bool }
+    SetKeepMiddle { on: bool }
+    SetPivot { pivot: pix.Pivot }
+    TypeBox { part: BoxPart, text: str }
+    /// The typed number counts. `leave` gives the keys back to the canvas.
+    BoxDone { leave: bool }
+    BoxDrop
 
     SwapColors
     EditSecond { second: bool }
@@ -190,6 +214,8 @@ pub const MARCH_NS: u64 = 50_000_000u64
 priv const ACTIVE_NS: u64 = 60_000_000_000u64
 /// Screen points of smooth scrolling that make one zoom step.
 priv const WHEEL_STEP: f32 = 60.0
+/// The largest number that the transform tool takes.
+priv const MAX_TYPED: i64 = 99_999
 /// Points between a fitted image and the canvas edge.
 priv const FIT_PAD: f64 = 28.0
 
@@ -209,6 +235,7 @@ pub fn App.show(mut a: App, move doc: pix.Document, path: Option<str>) {
     a.import_name = .None
     a.edit_ms = 0u64
     a.tools.forget_stroke()
+    a.typed = .None
     a.rename = .None
     a.layer_carry = .None
     a.swatch_carry = .None
@@ -238,8 +265,36 @@ pub fn App.has_outline(a: App) -> bool { !a.doc.selection.is_empty() || a.tools.
 pub fn App.grabs(a: App) -> bool {
     if a.panning || a.space || a.tools.is_moving() { return true }
     let .Some((x, y)) = a.pointer else { return false }
+    if a.tools.active() || a.grip() is .Some(_) { return false }
     let p = a.point(x, y)
-    a.tool_now().selects() && !a.tools.active() && a.doc.selection.has(p.x, p.y)
+    let s = a.doc.selection.area
+    match a.tool_now() {
+        .Select | .Lasso | .Wand => a.doc.selection.has(p.x, p.y)
+        // This one takes hold of the whole box.
+        .Transform => p.x >= s.x0 && p.y >= s.y0 && p.x < s.x1 && p.y < s.y1
+        _ => false
+    }
+}
+
+fn App.stage(a: App) -> pix.Stage { pix.Stage { pose: a.view.at, w: a.view.w, h: a.view.h, scale: a.scale } }
+
+/// The grip of the transform tool's frame that is being dragged, or that a press would take.
+pub fn App.grip(a: App) -> Option<pix.Grip> {
+    if a.tools.grip() is .Some(g) { return .Some(g) }
+    let .Some((x, y)) = a.pointer else { return .None }
+    if a.panning || a.space || a.tools.active() { return .None }
+    let .Some(f) = a.tools.frame(a.doc, a.stage()) else { return .None }
+    f.grip_at(x, y, a.scale)
+}
+
+/// The shape of the pointer over the canvas.
+pub fn App.pointer_shape(a: App) -> ui.PointerCursor {
+    match a.grip() {
+        .Some(.Scale { x: _, y: 0 }) => .ResizeEW
+        .Some(.Scale { x: 0, y: _ }) => .ResizeNS
+        .Some(_) => .Pointer
+        .None => if a.grabs() { .Pointer } else { .Default }
+    }
 }
 
 /// How the canvas looks now. The brush shows where the pointer is, unless it pans or takes a colour.
@@ -255,10 +310,12 @@ pub fn App.look(a: App) -> pix.Look {
             .Fill | .Picker | .Wand => .Some(pix.Cursor { at, brush: one, tint: .None })
             // The outline shows where these are once they're going.
             .Select => if a.tools.active() { Option<pix.Cursor>.None } else { .Some(pix.Cursor { at, brush: one, tint: .None }) }
-            .Lasso => .None
+            .Lasso | .Transform => .None
         }
     }
-    pix.Look { pose: a.view.at, scale: a.scale, grid: a.grid, cursor, march: a.march }
+    let frame: Option<pix.Frame> = .None
+    if a.tools.frame(a.doc, a.stage()) is .Some(f) { frame = .Some(pix.Frame { hot: a.grip(), ..f }) }
+    pix.Look { pose: a.view.at, scale: a.scale, grid: a.grid, cursor, march: a.march, frame }
 }
 
 /// The colour that the colour panel edits.
@@ -284,14 +341,11 @@ fn App.point(a: App, x: f64, y: f64) -> pix.Point {
     pix.Point { x: px, y: py }
 }
 
-/// The pixel corner nearest to a place in the canvas area.
-fn App.corner(a: App, x: f64, y: f64) -> pix.Point {
-    let half = a.view.at.zoom * 0.5
-    a.point(x + half, y + half)
-}
+/// The exact place on the image, in pixels, of one in the canvas area.
+fn App.spot(a: App, x: f64, y: f64) -> pix.Spot { pix.Spot { x: (x - a.view.at.x) / a.view.at.zoom, y: (y - a.view.at.y) / a.view.at.zoom } }
 
-/// The tool that a press would use now.
-pub fn App.tool_now(a: App) -> pix.Tool { if a.alt && !a.tools.active() { .Picker } else { a.tools.tool } }
+/// The tool that a press would use now. Alt means something else to the transform tool.
+pub fn App.tool_now(a: App) -> pix.Tool { if a.alt && !a.tools.active() && a.tools.tool != .Transform { .Picker } else { a.tools.tool } }
 
 fn App.stop_gesture(mut a: App) {
     a.tools.cancel(mut a.doc)
@@ -339,7 +393,11 @@ fn App.leave_for(mut a: App, next: Next) {
 /// Does what was asked for before the question about unsaved changes.
 pub fn App.go(mut a: App, next: Next) {
     match next {
-        .New => a.dialog = .New { w: "${a.doc.w}", h: "${a.doc.h}" }
+        .New => {
+            a.dialog = .New { w: "${a.doc.w}", h: "${a.doc.h}" }
+            // An image on the clipboard gives its size instead.
+            a.job = .Some(.SizeNew)
+        }
         .Open => a.job = .Some(.Open)
         .Quit => a.job = .Some(.Quit)
     }
@@ -350,6 +408,30 @@ pub fn new_size(w: str, h: str) -> Option<(i64, i64)> {
     let nw = whole_number(w)?
     let nh = whole_number(h)?
     if pix.size_ok(nw, nh) { .Some((nw, nh)) } else { .None }
+}
+
+/// A number as it's typed, such as "-12.5". A comma does for the point too.
+fn number(text: str) -> Option<f64> {
+    let whole: i64 = 0
+    let tenths: f64 = 0.0
+    let place: f64 = 0.0
+    let digits: u64 = 0
+    let below = false
+    for i in 0u64..text.len() {
+        let b = text.byte(i)
+        if b == 45u8 && i == 0u64 { below = true; continue }
+        if (b == 46u8 || b == 44u8) && place == 0.0 { place = 0.1; continue }
+        if b == 32u8 { continue }
+        if b < 48u8 || b > 57u8 || digits >= 8u64 { return .None }
+        digits += 1u64
+        if place == 0.0 { whole = whole * 10 + (b - 48u8).to_i64() } else {
+            tenths += (b - 48u8).to_f64() * place
+            place *= 0.1
+        }
+    }
+    if digits == 0u64 { return .None }
+    let n = whole.to_f64() + tenths
+    .Some(if below { -n } else { n })
 }
 
 fn whole_number(text: str) -> Option<i64> {
@@ -372,7 +454,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Move { x, y, mods } => {
             a.follow(x.to_f64() * a.scale, y.to_f64() * a.scale, mods)
             // The canvas gets the keys back when the pointer returns to it, so that Space and Alt work.
-            if !a.keys && a.held is .None && a.rename is .None && a.hex is .None { cmds.focus(canvas_id()) }
+            if !a.keys && a.held is .None && !a.is_typing() { cmds.focus(canvas_id()) }
         }
         .Up { button, x, y, mods } => a.release(button, x.to_f64() * a.scale, y.to_f64() * a.scale, mods)
         .Stop => a.stop_gesture()
@@ -382,7 +464,11 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Wheel { x, y, steps, mods } => a.turn_wheel(x.to_f64() * a.scale, y.to_f64() * a.scale, steps, mods)
         .Space { down } => a.space = down
-        .Mods { mods } => a.alt = mods.opt
+        .Mods { mods } => {
+            a.alt = mods.opt
+            // Shift and Alt change what a drag does without the pointer moving.
+            if a.tools.active() && a.pointer is .Some((x, y)) { a.follow(x, y, mods) }
+        }
         .Focused { on } => {
             a.keys = on
             if !on { a.space = false }
@@ -410,6 +496,26 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .DeleteSelected => { if a.can_change_selected() { a.doc.delete_selected() } }
         .Nudge { dx, dy } => { if a.can_change_selected() { a.doc.move_selected(dx, dy) } }
         .March => ()
+        .Copy => { let _ = a.copy_selected() }
+        .Cut => a.cut_selected()
+        .Paste { outside } => { if !a.tools.active() && !a.is_busy() { a.job = .Some(.Paste { outside }) } }
+
+        .SetKeepShape { on } => a.tools.keep_shape = on
+        .SetKeepMiddle { on } => a.tools.keep_middle = on
+        .SetPivot { pivot } => a.tools.pivot = pivot
+        .TypeBox { part, text } => {
+            // Another number that was being typed is done.
+            if a.typed is .Some(t) && t.part != part { a.finish_typed() }
+            a.typed = .Some(Typed { part, text: move text })
+        }
+        .BoxDone { leave } => {
+            a.finish_typed()
+            if leave { cmds.focus(canvas_id()) }
+        }
+        .BoxDrop => {
+            a.typed = .None
+            cmds.focus(canvas_id())
+        }
 
         .SwapColors => a.tools.swap_colors()
         .EditSecond { second } => a.second = second
@@ -506,8 +612,9 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             cmds.focus(canvas_id())
         }
 
-        .Undo => { let _ = a.doc.undo() }
-        .Redo => { let _ = a.doc.redo() }
+        // During a gesture there's only the gesture to take back. Moving the view or picking a colour leaves nothing to undo.
+        .Undo => { if a.tools.active() { a.stop_gesture() } else if a.held is .None { let _ = a.doc.undo() } }
+        .Redo => { if !a.tools.active() && a.held is .None { let _ = a.doc.redo() } }
         .Fit => {
             a.fitted = true
             a.view.ease_fit(a.doc.w, a.doc.h, FIT_PAD * a.scale)
@@ -595,7 +702,45 @@ fn App.add_swatch(mut a: App) {
 }
 
 /// Whether a text field is in use. It passes on the keys it has no use for, and those aren't meant for the image.
-fn App.is_typing(a: App) -> bool { a.rename is .Some(_) || a.hex is .Some(_) }
+fn App.is_typing(a: App) -> bool { a.rename is .Some(_) || a.hex is .Some(_) || a.typed is .Some(_) }
+
+/// Whether the keyboard belongs to something else than the image.
+fn App.is_busy(a: App) -> bool { a.is_typing() || !(a.dialog is .Closed) }
+
+/// A number of the box around what's selected, as it's shown.
+fn App.box_text(a: App, part: BoxPart) -> str {
+    if a.typed is .Some(t) && t.part == part { return t.text.clone() }
+    let (r, degrees) = a.tools.shape_now(a.doc)
+    match part {
+        .X => "${r.x0}"
+        .Y => "${r.y0}"
+        .Width => "${r.w()}"
+        .Height => "${r.h()}"
+        .Angle => {
+            let tenths = (degrees * 10.0).round().to_i64()
+            let sign = if tenths < 0 { "-" } else { "" }
+            if tenths % 10 == 0 { "${tenths / 10}" } else { "$sign${tenths.abs() / 10}.${tenths.abs() % 10}" }
+        }
+    }
+}
+
+/// Does what the typed number says. Something that isn't a number, or changes nothing, is dropped.
+fn App.finish_typed(mut a: App) {
+    let .Some(t) = std.mem.take(mut a.typed) else { return }
+    let .Some(n) = number(t.text) else { return }
+    if t.text == a.box_text(t.part) { return }
+    if !a.can_change_selected() { return }
+    let r = a.doc.selection.area
+    let whole = n.round().to_i64()
+    let long = std.num.clamp(whole, 1i64, MAX_TYPED)
+    match t.part {
+        .X => a.doc.move_selected(std.num.clamp(whole, -MAX_TYPED, MAX_TYPED) - r.x0, 0)
+        .Y => a.doc.move_selected(0, std.num.clamp(whole, -MAX_TYPED, MAX_TYPED) - r.y0)
+        .Width => a.doc.scale_selected(long, if a.tools.keep_shape { pix.in_proportion(long, r.w(), r.h()) } else { r.h() }, a.tools.keep_middle)
+        .Height => a.doc.scale_selected(if a.tools.keep_shape { pix.in_proportion(long, r.h(), r.w()) } else { r.w() }, long, a.tools.keep_middle)
+        .Angle => a.doc.turn_selected(n, a.tools.pivot)
+    }
+}
 
 /// Whether the selected pixels can be moved or deleted now. Says why if it's the layer that prevents it.
 fn App.can_change_selected(mut a: App) -> bool {
@@ -619,6 +764,7 @@ fn App.zoom_center(a: App) -> (f64, f64) { a.pointer ?? (a.view.w * 0.5, a.view.
 
 fn App.press(mut a: App, button: ui.Button, x: f64, y: f64, mods: ui.Mods) {
     a.finish_rename()
+    a.finish_typed()
     a.tip = .None
     a.hex = .None
     a.pointer = .Some((x, y))
@@ -632,15 +778,14 @@ fn App.press(mut a: App, button: ui.Button, x: f64, y: f64, mods: ui.Mods) {
     a.view.settle()
     let p = a.point(x, y)
     let second = button == .Right
-    if mods.opt {
+    if mods.opt && a.tools.tool != .Transform {
         a.picking = true
         let _ = a.tools.pick(a.doc, p, second)
         return
     }
-    let corner = a.corner(x, y)
-    if a.tools.press(mut a.doc, p, second, mods.shift, .Some(corner)) == .ReadOnly {
-        a.refuse(if a.tools.tool.selects() { "changed" } else { "painted on" })
-    }
+    let spot = a.spot(x, y)
+    let done = if !second && a.grip() is .Some(grip) { a.tools.grab(a.doc, grip, spot) } else { a.tools.press(mut a.doc, p, second, mods.shift, .Some(spot)) }
+    if done == .ReadOnly { a.refuse(if a.tools.tool.selects() || a.tools.tool == .Transform { "changed" } else { "painted on" }) }
 }
 
 fn App.follow(mut a: App, x: f64, y: f64, mods: ui.Mods) {
@@ -659,16 +804,16 @@ fn App.follow(mut a: App, x: f64, y: f64, mods: ui.Mods) {
         let _ = a.tools.pick(a.doc, p, a.held == .Some(.Right))
         return
     }
-    let corner = a.corner(x, y)
-    a.tools.drag(mut a.doc, p, mods.shift, .Some(corner))
+    let spot = a.spot(x, y)
+    a.tools.drag(mut a.doc, p, mods.shift, .Some(spot), mods.opt)
 }
 
 fn App.release(mut a: App, button: ui.Button, x: f64, y: f64, mods: ui.Mods) {
     if a.held != .Some(button) { return }
     a.follow(x, y, mods)
     let p = a.point(x, y)
-    let corner = a.corner(x, y)
-    a.tools.release(mut a.doc, p, mods.shift, .Some(corner))
+    let spot = a.spot(x, y)
+    a.tools.release(mut a.doc, p, mods.shift, .Some(spot), mods.opt)
     a.held = .None
     a.panning = false
     a.picking = false

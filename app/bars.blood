@@ -26,6 +26,7 @@ fn tool_items(a: App) -> Vec<ToolItem> {
         ToolItem { tool: .Select, icon: .Dashed { round: a.tools.select_shape == .Ellipse }, name: "Select", keys: "M" },
         ToolItem { tool: .Lasso, icon: .Lasso, name: "Lasso", keys: "Q" },
         ToolItem { tool: .Wand, icon: .Wand, name: "Magic wand", keys: "W" },
+        ToolItem { tool: .Transform, icon: .Transform, name: "Transform", keys: "T" },
     ]
 }
 
@@ -123,6 +124,7 @@ fn tool_options(mut v: ui.View<Msg>, a: App) {
             tool_help(mut v, move_help(a, "Shift keeps the sides equal."))
         }
         .Lasso => tool_help(mut v, move_help(a, "Draw around the pixels to select."))
+        .Transform => transform_options(mut v, a)
         .Wand => {
             ui.kit.segments(mut v, "wand_reach", ["Connected", "Whole layer"], if a.tools.wand_all { 1u64 } else { 0u64 }, 188.0, DARK) { i => Msg.SetWandAll { all: i == 1u64 } }
             v.row("tolerance", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
@@ -134,6 +136,63 @@ fn tool_options(mut v: ui.View<Msg>, a: App) {
             }
         }
     }
+}
+
+/// The numbers of the box around the selection, and how the grips change it.
+fn transform_options(mut v: ui.View<Msg>, a: App) {
+    if a.doc.selection.is_empty() && !a.tools.active() { return tool_help(mut v, "Select pixels first, for example all of them with Ctrl+A.") }
+    v.row("box", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+        box_field(mut v, a, "X", "Left edge", .X, 44.0)
+        box_field(mut v, a, "Y", "Top edge", .Y, 44.0)
+        box_field(mut v, a, "W", "Width", .Width, 44.0)
+        box_field(mut v, a, "H", "Height", .Height, 44.0)
+    }
+    v.row("holds", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
+        let (shape, middle) = (a.tools.keep_shape, a.tools.keep_middle)
+        icon_button(mut v, a, "shape", 28.0, .Chain, shape, true, Hint { text: "Keep the proportions" }, Msg.SetKeepShape { on: !shape })
+        icon_button(mut v, a, "middle", 28.0, .Middle, middle, true, Hint { text: "Scale around the middle", keys: "Alt" }, Msg.SetKeepMiddle { on: !middle })
+    }
+    box_field(mut v, a, "Angle", "Angle", .Angle, 48.0)
+    pivot_picker(mut v, a)
+}
+
+/// A number with its sign before it.
+fn box_field(mut v: ui.View<Msg>, a: App, sign: str, name: str, part: BoxPart, width: f32) {
+    let text = a.box_text(part)
+    let good = number(text) is .Some(_)
+    v.row(name, ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 5.0 }) { mut v =>
+        v.text("sign", sign, text_style(mut v, 12.0, ui.FACE_REGULAR, ink().muted))
+        v.field("value", name, text, ui.FieldSpec { w: .Fixed { pt: width }, h: .Fixed { pt: 26.0 }, style: field_style(mut v, "value", 12.0, good) }) { move text => Msg.TypeBox { part, text } }
+        v.on_input_masked(ui.InputMask.of(.Blur)) { move _e => .Send(Msg.BoxDone { leave: false }) }
+        v.on_key(.Enter, ui.Mods {}, Msg.BoxDone { leave: true })
+        v.on_key(.Escape, ui.Mods {}, Msg.BoxDrop)
+    }
+}
+
+const PIVOT_NAMES: [str; 9] = ["top left", "top", "top right", "left", "middle", "right", "bottom left", "bottom", "bottom right"]
+
+/// Nine dots, one for each point of the box that it can turn around.
+fn pivot_picker(mut v: ui.View<Msg>, a: App) {
+    let frame = v.style(ui.Style { radius: 6.0, border_w: 1.0, border: .Some(edge_ink()), bg: .Some(ink().bg), pad: ui.Insets.all(2.0) })
+    v.col("pivot", ui.Box { style: frame, w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 } }) { mut v =>
+        for y in 0i64..3 {
+            v.row_ix(y.to_u64(), ui.Box { w: .Fill, h: .Fixed { pt: 8.0 } }) { mut v =>
+                for x in 0i64..3 {
+                    let pivot = pix.Pivot { x, y }
+                    let on = a.tools.pivot == pivot
+                    v.stack_ix(x.to_u64(), ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, align: .Center, justify: .Center }) { mut v =>
+                        let side: f32 = if on { 6.0 } else { 3.0 }
+                        v.rect("dot", ui.Box { style: v.style(ui.Style { corners: .Circle, bg: .Some(if on { ink().accent } else { ink().muted }) }), w: .Fixed { pt: side }, h: .Fixed { pt: side } })
+                        v.decorative()
+                        let hit = v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: 2.0, focus_for: v.scope_id().child("hit") })
+                        v.button_box("hit", "", .Fill, .Fill, hit, Msg.SetPivot { pivot })
+                        v.describe_label("Turn around the ${PIVOT_NAMES[(y * 3 + x).to_u64()]}")
+                    }
+                }
+            }
+        }
+    }
+    hint(mut v, a, Hint { text: "The point it turns around" })
 }
 
 /// What to do with a selection once there is one, or else `first`.

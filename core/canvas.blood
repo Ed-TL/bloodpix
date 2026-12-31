@@ -1,5 +1,5 @@
 /// Draws the canvas area: the blended image at any zoom, the checkerboard behind it, the pixel grid, the selection's
-/// outline and the brush.
+/// outline, the transform tool's frame and the brush.
 /// Keeps its pixels between frames and redraws only what changed.
 namespace pix
 
@@ -10,7 +10,7 @@ pub struct Cursor { at: Point, brush: Brush, tint: Option<Color> }
 /// Everything besides the document that the canvas's look depends on. `scale` is screen pixels per point. `march` is how
 /// far the outline's dashes have moved, in 256ths of the way from one dash to the next.
 @derive(Copy, Eq)
-pub struct Look { pose: Pose, scale: f64 = 1.0, grid: bool = false, cursor: Option<Cursor> = .None, march: u32 = 0u32 }
+pub struct Look { pose: Pose, scale: f64 = 1.0, grid: bool = false, cursor: Option<Cursor> = .None, march: u32 = 0u32, frame: Option<Frame> = .None }
 
 /// A screen pixel of the outline: its place in the picture, and how far along its loop it is, in the same 256ths.
 @derive(Copy)
@@ -37,6 +37,9 @@ pub struct Canvas {
     /// The revision of the selection and the length of the path that `ants` shows.
     priv ants_rev: u64 = 0u64
     priv ants_path: u64 = 0u64
+    /// The lines of the frame as they're on the screen, and the area they're in.
+    priv wire: Vec<u32> = []
+    priv wire_area: Rect = Rect {}
     /// The colours from one dash to the next.
     priv dash: Vec<u32> = []
     priv dash_px: f64 = 0.0
@@ -223,7 +226,8 @@ pub fn Canvas.draw(mut c: Canvas, mut d: Document, w: i64, h: i64, look: Look, p
     }
     let moved = d.selection_rev != c.ants_rev || path.len != c.ants_path
     let marched = look.march != c.look.march && !c.ants.is_empty()
-    if !all && !moved && !marched && changed.is_empty() && look.cursor == c.look.cursor { return false }
+    let framed = look.frame != c.look.frame
+    if !all && !moved && !marched && !framed && changed.is_empty() && look.cursor == c.look.cursor { return false }
 
     if w != c.w || h != c.h {
         c.w = w
@@ -236,7 +240,9 @@ pub fn Canvas.draw(mut c: Canvas, mut d: Document, w: i64, h: i64, look: Look, p
     }
     c.make_shade((SHADOW_PT * look.scale).round().to_i64())
     let old = cursor_area(c.look)
+    let old_knobs = c.look.knobs()
     c.look = look
+    let knobs = look.knobs()
     let level = c.level_for(look.pose.zoom)
     if all {
         c.redraw(d, level, Rect { x0: 0, y0: 0, x1: w, y1: h })
@@ -254,7 +260,11 @@ pub fn Canvas.draw(mut c: Canvas, mut d: Document, w: i64, h: i64, look: Look, p
         }
         // The old outline goes. It's mostly where pixels have moved from, so the two are drawn as one.
         if moved { dirty = dirty.join(c.ants_area) }
+        if framed { dirty = dirty.join(c.wire_area) }
         c.redraw(d, level, dirty)
+        // The grips have soft edges, so there mustn't be older ones under them.
+        if framed { for k in old_knobs { c.redraw(d, level, k.area()) } }
+        for k in knobs { c.redraw(d, level, k.area()) }
         // The old brush goes, and the area under the new one must be clean before it's tinted.
         c.redraw(d, level, old)
         c.redraw(d, level, cursor_area(look))
@@ -264,7 +274,9 @@ pub fn Canvas.draw(mut c: Canvas, mut d: Document, w: i64, h: i64, look: Look, p
         c.ants_path = path.len
         c.lay_ants(d.selection, path)
     }
+    if all || framed { c.lay_wire() }
     c.draw_ants()
+    c.draw_frame(knobs)
     c.draw_cursor()
     true
 }
@@ -391,6 +403,115 @@ fn Canvas.draw_ants(mut c: Canvas) {
         c.bytes[at + 1u64] = ((p >> 8u32) & 255u32).to_u8()
         c.bytes[at + 2u64] = ((p >> 16u32) & 255u32).to_u8()
         c.bytes[at + 3u64] = 255u8
+    }
+}
+
+// ---- The transform tool's frame
+
+priv const FRAME_INK: u32 = 0xff2626dcu32
+priv const KNOB_LIGHT: u32 = 0xffffffffu32
+priv const KNOB_PT: f64 = 9.0
+priv const TURNER_PT: f64 = 11.0
+priv const PIVOT_PT: f64 = 7.0
+
+/// A grip or the pivot as it's drawn: its middle, how wide it is, and its colours.
+@derive(Copy)
+struct Knob { x: f64, y: f64, side: f64, round: bool, fill: u32, edge: u32 }
+
+/// `side` is a whole number of pixels, and the middle is moved a little so that straight edges are sharp.
+fn Knob.new(at: Spot, side: f64, round: bool, fill: u32, edge: u32) -> Knob {
+    let half = side * 0.5
+    Knob { x: (at.x - half).round() + half, y: (at.y - half).round() + half, side, round, fill, edge }
+}
+
+fn Knob.area(k: Knob) -> Rect {
+    let r = k.side * 0.5 + 1.0
+    Rect { x0: (k.x - r).floor().to_i64(), y0: (k.y - r).floor().to_i64(), x1: (k.x + r).ceil().to_i64(), y1: (k.y + r).ceil().to_i64() }
+}
+
+/// The grips and the pivot, the last ones on top.
+fn Look.knobs(look: Look) -> Vec<Knob> {
+    let out: Vec<Knob> = []
+    let .Some(f) = look.frame else { return out }
+    for (grip, at) in f.grips() {
+        let hot = f.hot == .Some(grip)
+        let turn = grip == .Turn
+        let side = ((if turn { TURNER_PT } else { KNOB_PT }) * look.scale).round()
+        out.push(Knob.new(at, side, turn, if hot { FRAME_INK } else { KNOB_LIGHT }, if hot { KNOB_LIGHT } else { FRAME_INK }))
+    }
+    out.push(Knob.new(f.pivot, (PIVOT_PT * look.scale).round(), true, KNOB_LIGHT, DASH_DARK))
+    out
+}
+
+/// Finds the screen pixels of the frame's lines.
+fn Canvas.lay_wire(mut c: Canvas) {
+    c.wire.clear()
+    c.wire_area = Rect {}
+    let .Some(f) = c.look.frame else { return }
+    if f.lines { for i in 0u64..4u64 { c.add_wire(f.corners[i], f.corners[(i + 1u64) % 4u64]) } }
+    c.add_wire(f.stem, f.turner)
+}
+
+fn Canvas.add_wire(mut c: Canvas, a: Spot, b: Spot) {
+    let (dx, dy) = (b.x - a.x, b.y - a.y)
+    let n = std.num.max(dx.abs(), dy.abs()).ceil()
+    if n < 1.0 { return }
+    let flat = dx.abs() >= dy.abs()
+    let thick = std.num.max(c.look.scale.round().to_i64(), 1i64)
+    // Only the part on the screen, as the line can be much longer.
+    let (at, step, room) = if flat { (a.x, dx / n, c.w.to_f64()) } else { (a.y, dy / n, c.h.to_f64()) }
+    let (t0, t1) = if step > 0.0 { (-at / step, (room - at) / step) } else { ((room - at) / step, -at / step) }
+    let from = std.num.max(t0.floor(), 0.0f64).to_i64()
+    let to = std.num.min(t1.ceil(), n).to_i64()
+    for k in from..to {
+        let t = (k.to_f64() + 0.5) / n
+        let x = (a.x + dx * t).floor().to_i64()
+        let y = (a.y + dy * t).floor().to_i64()
+        for i in 0i64..thick {
+            let (px, py) = if flat { (x, y + i - thick / 2) } else { (x + i - thick / 2, y) }
+            if px < 0 || py < 0 || px >= c.w || py >= c.h { continue }
+            c.wire.push((py * c.w + px).to_u32())
+            c.wire_area = c.wire_area.join(Rect { x0: px, y0: py, x1: px + 1, y1: py + 1 })
+        }
+    }
+}
+
+@inline
+fn Canvas.pixel(c: Canvas, at: u64) -> u32 {
+    c.bytes[at].to_u32() | (c.bytes[at + 1u64].to_u32() << 8u32) | (c.bytes[at + 2u64].to_u32() << 16u32) | 0xff000000u32
+}
+
+@inline
+fn Canvas.set_pixel(mut c: Canvas, at: u64, p: u32) {
+    c.bytes[at] = (p & 255u32).to_u8()
+    c.bytes[at + 1u64] = ((p >> 8u32) & 255u32).to_u8()
+    c.bytes[at + 2u64] = ((p >> 16u32) & 255u32).to_u8()
+    c.bytes[at + 3u64] = 255u8
+}
+
+/// Draws the lines over what's there, and the grips over them.
+fn Canvas.draw_frame(mut c: Canvas, knobs: [Knob]) {
+    if c.look.frame is .None { return }
+    for i in 0u64..c.wire.len() { c.set_pixel(c.wire[i].to_u64() * 4u64, FRAME_INK) }
+    let rim = 1.5 * c.look.scale
+    for k in knobs {
+        let r = k.area().clip(c.w, c.h)
+        // Square ones have slightly round corners.
+        let bend = if k.round { k.side * 0.5 } else { 2.0 * c.look.scale }
+        let flat = k.side * 0.5 - bend
+        for y in r.y0..r.y1 {
+            for x in r.x0..r.x1 {
+                let dx = std.num.max((x.to_f64() + 0.5 - k.x).abs() - flat, 0.0f64)
+                let dy = std.num.max((y.to_f64() + 0.5 - k.y).abs() - flat, 0.0f64)
+                // How far outside the edge the middle of the pixel is.
+                let far = dx.hypot(dy) - bend
+                if far >= 0.5 { continue }
+                let at = ((y * c.w + x) * 4).to_u64()
+                let p = mix(c.pixel(at), k.edge, (std.num.min(0.5 - far, 1.0f64) * 256.0).round().to_u32())
+                if far + rim < 0.5 { p = mix(p, k.fill, (std.num.min(0.5 - far - rim, 1.0f64) * 256.0).round().to_u32()) }
+                c.set_pixel(at, p)
+            }
+        }
     }
 }
 

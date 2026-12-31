@@ -33,10 +33,10 @@ fn show_canvas(mut a: App, mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.Wi
     // A frame that still waits for the screen keeps its picture. The change is drawn on the next turn, which mustn't
     // wait for input: the end of a stroke or a resize would stay undrawn until the pointer moves.
     let busy = false
-    let hand = a.grabs()
+    let shape = a.pointer_shape()
     let _ = r.with_window(WIN) { mut sh =>
         busy = sh.has_pending_submit()
-        let _ = sh.set_cursor(if hand { ui.PointerCursor.Pointer } else { ui.PointerCursor.Default })
+        let _ = sh.set_cursor(shape)
     }
     if busy {
         r.wake_now()
@@ -66,18 +66,19 @@ fn send_picture(mut r: ui.app.Runner<ui.app.Main, Msg>, slot: ui.ExternalSlot, p
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let a = App.new(pix.Document.new(320, 240))
-    provide { ui.WindowHost, native.Dialogs } {
-        if std.sys.Env.arg(0u64) is .Some(path) { a.open(path) }
+    provide { ui.WindowHost, native.Dialogs, native.ClipboardCalls, native.Clipboard.System } {
+        if std.sys.Env.arg(0u64) is .Some(path) {
+            a.open(path)
+        } else if copied_size() is .Some((w, h)) {
+            a.show(pix.Document.new(w, h), .None)
+            a.say("The canvas has the size of the copied image.", false)
+        }
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
         defer r.close()
         while r.next(mut a, shell, draw, update) {
             a.tick(r.now_ns())
-            // A file made during a gesture would miss the pixels being moved, so files wait for its end.
-            if !a.tools.active() && std.mem.take(mut a.job) is .Some(job) {
-                if job is .Quit { r.request_quit() } else { a.run(job) }
-                if std.mem.take(mut a.quit) { r.request_quit() }
-                r.invalidate(WIN)
-            }
+            if a.do_pending() { r.invalidate(WIN) }
+            if std.mem.replace(mut a.quit, false) { r.request_quit() }
             show_canvas(mut a, mut r)
         }
     }

@@ -474,7 +474,7 @@ test "a message from before the window opened stays its whole time" {
 }
 
 test "projects and images open, and a file that can't leaves everything as it was" {
-    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, native.Dialogs } {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, native.Dialogs, FakeClipboard } {
         let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
         defer dir.close_quiet()
         let (project, png, broken) = (dir.join("cat.vkpx")?, dir.join("Dog.PNG")?, dir.join("broken.vkpx")?)

@@ -1,0 +1,97 @@
+/// Copying and pasting. The editor keeps what it copied itself, with its place and shape, and gives other programs an image of it.
+namespace bloodpix
+
+/// What was copied last. `count` is the clipboard's own count of changes after that, once other programs have it too.
+pub struct Clip { piece: pix.Piece, count: Option<u32> }
+
+/// Keeps a copy of the selected pixels. The main loop gives it to other programs.
+fn App.copy_selected(mut a: App) -> bool {
+    if a.tools.active() || a.is_busy() { return false }
+    let .Some(piece) = a.doc.piece() else {
+        a.say("Select the pixels to copy first.", false)
+        return false
+    }
+    a.clip = .Some(Clip { piece: move piece, count: .None })
+    a.share = true
+    true
+}
+
+fn App.cut_selected(mut a: App) {
+    if a.tools.active() || a.is_busy() { return }
+    // On a hidden or locked layer nothing is copied either, so that a cut never turns into a copy unnoticed.
+    if !a.doc.selection.is_empty() && !a.can_change_selected() { return }
+    if a.copy_selected() { a.doc.delete_selected("Cut selection") }
+}
+
+/// Whether to paste what another program copied. The editor's own copy is better as long as nothing newer is on the clipboard.
+fn App.wants_theirs(a: App, outside: bool, there: bool, count: u32) -> bool {
+    let .Some(c) = a.clip else { return true }
+    there && (outside || c.count != .Some(count))
+}
+
+/// Pastes the editor's own copy: where it came from if it fits there, or else in the middle.
+fn App.paste_own(mut a: App) {
+    let .Some(c) = a.clip else { return }
+    let piece = c.piece.clone()
+    let r = piece.shape.area
+    let fits = r.x1 <= a.doc.w && r.y1 <= a.doc.h
+    let (x, y) = if fits { (r.x0, r.y0) } else { ((a.doc.w - r.w()) / 2, (a.doc.h - r.h()) / 2) }
+    let _ = a.doc.paste(move piece, x, y)
+}
+
+/// Pastes an image from another program in the middle.
+fn App.paste_theirs(mut a: App, m: pix.Image) {
+    if !a.doc.paste_image(m) { return a.say("Nothing of the copied image would show here.", true) }
+    if m.w > a.doc.w || m.h > a.doc.h { a.say("The copied image is ${m.w} × ${m.h}, so its edges were left out.", false) }
+}
+
+/// Gives the last copy to other programs.
+pub fn App.share_clip(mut a: App) needs { native.Clipboard } {
+    let .Some(c) = std.mem.take(mut a.clip) else { return }
+    let one = pix.Document.from_image(c.piece.image.clone())
+    let png = one.to_png() ?? Vec.with_capacity<u8>(1u64)
+    let was = native.Clipboard.count()
+    c.count = match native.Clipboard.put(png, c.piece.image.to_dib(true), c.piece.image.to_dib(false)) {
+        .Done { count } => .Some(count)
+        // What another program copied since is newer.
+        .Replaced => .None
+        .Failed => {
+            a.say("Other programs didn't get the copy, because the clipboard is in use.", true)
+            // What was there before is older, and mustn't be pasted in place of this copy.
+            .Some(was)
+        }
+    }
+    a.clip = .Some(move c)
+}
+
+/// `outside` prefers what another program copied.
+fn App.paste(mut a: App, outside: bool) needs { native.Clipboard } {
+    if a.doc.active_read_only() { return a.refuse("pasted on") }
+    let there = native.Clipboard.has_image()
+    if !a.wants_theirs(outside, there, native.Clipboard.count()) { return a.paste_own() }
+    if !there { return a.say("There's no image to paste.", false) }
+    let m = try { copied_image()? } catch { e => return a.say(e.why, true) }
+    a.paste_theirs(m)
+}
+
+/// The image on the clipboard. A PNG file is the first choice, as it always has the opacity.
+fn copied_image() -> pix.Image needs { native.Clipboard } fails { pix.BadFile } {
+    let most = pix.MAX_PIXELS.to_u64() * 4u64 + 4096u64
+    let png = try { native.copied(.Png, most)? } catch { _ => fail pix.BadFile { why: "Another program is using the clipboard." } }
+    if !png.is_empty() {
+        let read = try { Option<pix.Image>.Some(pix.Image.from_copied_png(png)?) } catch { _ => .None }
+        if move read is .Some(m) { return m }
+    }
+    let dib = try { native.copied(.Bitmap, most)? } catch { _ => fail pix.BadFile { why: "Another program is using the clipboard." } }
+    if dib.is_empty() { fail pix.BadFile { why: "The copied image can't be read." } }
+    pix.Image.from_dib(dib)?
+}
+
+/// The size of the image on the clipboard, from its first bytes.
+pub fn copied_size() -> Option<(i64, i64)> needs { native.Clipboard } {
+    if !native.Clipboard.has_image() { return .None }
+    let (png, png_long) = try { native.copied_start(.Png, pix.COPIED_HEAD)? } catch { _ => return .None }
+    if pix.png_size(png, png_long) is .Some(size) { return .Some(size) }
+    let (dib, dib_long) = try { native.copied_start(.Bitmap, pix.COPIED_HEAD)? } catch { _ => return .None }
+    pix.dib_size(dib, dib_long)
+}

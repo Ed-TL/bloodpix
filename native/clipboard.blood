@@ -1,0 +1,79 @@
+/// Images on the clipboard, which all programs share.
+namespace native
+
+pub extern service ClipboardCalls {
+    fn count() -> u32 = "native_clipboard_count"
+    fn has_image() -> i32 = "native_clipboard_has_image"
+    fn get(what: i32, mut out: [u8]) -> i64 = "native_clipboard_get"
+    fn put(png: [u8], v5: [u8], dib: [u8]) -> i64 = "native_clipboard_put"
+}
+
+/// How putting an image on the clipboard went.
+@derive(Copy, Eq, Show)
+pub enum Put {
+    /// `count` is the clipboard's count of changes with the image on it.
+    Done { count: u32 }
+    /// Another program has put something else there since.
+    Replaced
+    Failed
+}
+
+pub service Clipboard {
+    /// Goes up whenever a program changes the clipboard.
+    fn count() -> u32
+    fn has_image() -> bool
+    /// Copies the start of the image, as much as there's room for. Returns how long all of it is, 0 if there's none in this
+    /// form, or less than 0 if another program holds the clipboard.
+    fn get(what: Copied, mut out: [u8]) -> i64
+    /// Puts the forms of one image there: a PNG file, a bitmap that says where its opacity is, and one that doesn't.
+    fn put(png: [u8], v5: [u8], dib: [u8]) -> Put
+}
+
+/// The clipboard of the computer.
+pub layer Clipboard.System: Clipboard needs { ClipboardCalls } {
+    fn count() -> u32 { ClipboardCalls.count() }
+    fn has_image() -> bool { ClipboardCalls.has_image() != 0 }
+    fn get(what: Copied, mut out: [u8]) -> i64 { ClipboardCalls.get(what.code(), mut out) }
+    fn put(png: [u8], v5: [u8], dib: [u8]) -> Put {
+        let n = ClipboardCalls.put(png, v5, dib)
+        if n >= 0 { .Done { count: n.to_u32() } } else if n == -2 { .Replaced } else { .Failed }
+    }
+}
+
+/// The forms an image is read in: a PNG file, or a bitmap without a file header.
+@derive(Copy, Eq, Show)
+pub enum Copied { Png, Bitmap }
+
+fn Copied.code(c: Copied) -> i32 { match c { .Png => 0, .Bitmap => 1 } }
+
+/// Another program holds the clipboard.
+@derive(Eq, Show)
+pub struct Busy {}
+
+/// The first `most` bytes of the image on the clipboard, and how long all of it is. Empty if there's none in this form.
+pub fn copied_start(what: Copied, most: u64) -> (Vec<u8>, u64) needs { Clipboard } fails { Busy } {
+    let out = Vec.filled<u8>(most, 0u8)
+    let size = Clipboard.get(what, mut out)
+    if size < 0 { fail Busy {} }
+    out.truncate(size.to_u64())
+    (move out, size.to_u64())
+}
+
+/// The image on the clipboard. Empty if there's none in this form, or if it's longer than `most` bytes.
+pub fn copied(what: Copied, most: u64) -> Vec<u8> needs { Clipboard } fails { Busy } {
+    // It can change between the two looks.
+    for _ in 0u64..4u64 {
+        let none: Vec<u8> = []
+        let size = Clipboard.get(what, mut none)
+        if size < 0 { fail Busy {} }
+        if size == 0 || size.to_u64() > most { return [] }
+        let out = Vec.filled<u8>(size.to_u64(), 0u8)
+        let now = Clipboard.get(what, mut out)
+        if now < 0 { fail Busy {} }
+        if now > 0 && now <= size {
+            out.truncate(now.to_u64())
+            return out
+        }
+    }
+    []
+}

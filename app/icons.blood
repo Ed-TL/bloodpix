@@ -9,7 +9,8 @@ pub enum Icon {
     Rectangle { filled: bool }
     Ellipse { filled: bool }
     Dashed { round: bool }
-    Lasso, Wand
+    Lasso, Wand, Transform
+    Chain, Middle
     Round, Square
     Undo, Redo, Swap
     Plus, Minus, Trash, Copy, Reset
@@ -91,6 +92,27 @@ fn draw_icon(mut v: ui.View<Msg>, icon: Icon, ink: ui.Color) {
                 p.path(mut c, [(17.2, 6.4), (14.8, 6.4)], false)
                 p.path(mut c, [(9.6, 6.4), (11.6, 6.4)], false)
                 p.path(mut c, [(13.6, 10.4), (13.6, 8.4)], false)
+            }
+            .Transform => {
+                p.path(mut c, [(6.6, 4.4), (13.4, 4.4)], false)
+                p.path(mut c, [(15.6, 6.6), (15.6, 13.4)], false)
+                p.path(mut c, [(13.4, 15.6), (6.6, 15.6)], false)
+                p.path(mut c, [(4.4, 13.4), (4.4, 6.6)], false)
+                for x in [4.4f32, 15.6f32] { for y in [4.4f32, 15.6f32] { p.path(mut c, [(x - 1.6, y - 1.6), (x + 1.6, y - 1.6), (x + 1.6, y + 1.6), (x - 1.6, y + 1.6)], true) } }
+            }
+            .Chain => {
+                c.arc(at(6.6, 10.0), 3.0, motion.TAU * 0.25, motion.TAU * 0.75, p.st)
+                c.arc(at(13.4, 10.0), 3.0, -motion.TAU * 0.25, motion.TAU * 0.25, p.st)
+                p.path(mut c, [(6.6, 7.0), (8.4, 7.0)], false)
+                p.path(mut c, [(6.6, 13.0), (8.4, 13.0)], false)
+                p.path(mut c, [(11.6, 7.0), (13.4, 7.0)], false)
+                p.path(mut c, [(11.6, 13.0), (13.4, 13.0)], false)
+                p.path(mut c, [(7.6, 10.0), (12.4, 10.0)], false)
+            }
+            .Middle => {
+                p.path(mut c, [(4.0, 4.0), (16.0, 4.0), (16.0, 16.0), (4.0, 16.0)], true)
+                p.path(mut c, [(10.0, 7.6), (10.0, 12.4)], false)
+                p.path(mut c, [(7.6, 10.0), (12.4, 10.0)], false)
             }
             .Fill => {
                 p.path(mut c, [(3.2, 10.8), (9.4, 4.6), (15.2, 10.4), (9.0, 16.6)], true)

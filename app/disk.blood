@@ -28,8 +28,20 @@ fn with_ext(path: str, ext: str) -> str {
 /// The project's file name, or the name of the image it started from.
 pub fn App.file_name(a: App) -> str { if a.path is .Some(p) { base_name(p) } else { a.import_name.clone() ?? "Untitled" } }
 
-/// Does a file job. A dialog blocks the window meanwhile, as Windows programs do.
-fn App.run(mut a: App, job: Job) needs { native.Dialogs, std.sys.Fs } {
+/// Does what the last messages left for the main loop. False if there was nothing.
+fn App.do_pending(mut a: App) -> bool needs { native.Dialogs, native.Clipboard, std.sys.Fs } {
+    let done = std.mem.replace(mut a.share, false)
+    if done { a.share_clip() }
+    // A file made during a gesture would miss the pixels being moved, so jobs wait for its end.
+    if !a.tools.active() && std.mem.take(mut a.job) is .Some(job) {
+        a.run(job)
+        done = true
+    }
+    done
+}
+
+/// Does a job. A file dialog blocks the window meanwhile, as Windows programs do.
+fn App.run(mut a: App, job: Job) needs { native.Dialogs, native.Clipboard, std.sys.Fs } {
     match job {
         .Open => {
             let near = if a.path is .Some(p) { folder(p) } else { "" }
@@ -42,6 +54,8 @@ fn App.run(mut a: App, job: Job) needs { native.Dialogs, std.sys.Fs } {
             if done && next is .Some(n) { if n is .Quit { a.quit = true } else { a.go(n) } }
         }
         .Export { ask } => a.export(ask)
+        .Paste { outside } => a.paste(outside)
+        .SizeNew => { if a.dialog is .New { w: _, h: _ } && copied_size() is .Some((w, h)) { a.dialog = .New { w: "$w", h: "$h" } } }
         .Quit => a.quit = true
     }
 }

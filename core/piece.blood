@@ -1,0 +1,150 @@
+/// Pixels taken out of a layer in the shape of a selection. Moves, copies and transforms work on these.
+namespace pix
+
+/// `image` has the size of the shape's box, and is clear where nothing is selected.
+pub struct Piece { image: Image, shape: Selection }
+
+fn Piece.nothing() -> Piece { Piece { image: Image { w: 0, h: 0, px: [] }, shape: Selection {} } }
+
+/// The pixels of `m` that show, in the places they have there.
+pub fn Piece.from_image(move m: Image) -> Piece {
+    let runs: Vec<Run> = []
+    for y in 0i64..m.h {
+        let row = (y * m.w).to_u64()
+        add_runs(mut runs, y, 0, m.w) { x => m.px[row + x.to_u64()] >> 24u32 != 0u32 }
+    }
+    let (r, w, h) = (m.bounds(), m.w, m.h)
+    Piece.from_part(std.mem.take(mut m.px), r, runs, w, h)
+}
+
+/// Adds the runs of row `y` where `on` holds.
+@inline
+fn add_runs(mut out: Vec<Run>, y: i64, x0: i64, x1: i64, on: i64 -> bool) {
+    let from = x0
+    let was = false
+    for x in x0..x1 {
+        let now = on(x)
+        if now && !was { from = x }
+        if was && !now { out.push(Run { y, x0: from, x1: x }) }
+        was = now
+    }
+    if was { out.push(Run { y, x0: from, x1 }) }
+}
+
+/// Makes a piece of the pixels in `runs`, whose colours are in `px`. That holds part `r` of a `w` by `h` image.
+fn Piece.from_part(move px: Vec<u32>, r: Rect, runs: [Run], w: i64, h: i64) -> Piece {
+    let shape = Selection.from_runs(runs, w, h)
+    if shape.is_empty() { return Piece.nothing() }
+    let a = shape.area
+    if a == r { return Piece { image: Image { w: r.w(), h: r.h(), px: move px }, shape: move shape } }
+    let image = Image.new(a.w(), a.h())
+    for y in a.y0..a.y1 {
+        let from = ((y - r.y0) * r.w() + a.x0 - r.x0).to_u64()
+        let to = image.index(0, y - a.y0)
+        for k in 0u64..a.w().to_u64() { image.px[to + k] = px[from + k] }
+    }
+    Piece { image: move image, shape: move shape }
+}
+
+/// The piece with its box stretched to `to`, which takes the nearest pixels. Only what's inside a `w` by `h` image is made.
+pub fn Piece.scaled(p: Piece, to: Rect, w: i64, h: i64) -> Piece {
+    let r = to.clip(w, h)
+    if r.is_empty() || p.shape.is_empty() { return Piece.nothing() }
+    let cols: Vec<u64> = []
+    for x in r.x0..r.x1 { cols.push(nearest(x - to.x0, p.image.w, to.w())) }
+    let px = Vec.filled<u32>((r.w() * r.h()).to_u64(), 0u32)
+    let runs: Vec<Run> = []
+    let at: u64 = 0
+    for y in r.y0..r.y1 {
+        let row = nearest(y - to.y0, p.image.h, to.h()) * p.image.w.to_u64()
+        for k in 0u64..cols.len() { px[at + k] = p.image.px[row + cols[k]] }
+        at += cols.len()
+        add_runs(mut runs, y, r.x0, r.x1) { x => p.shape.mask[row + cols[(x - r.x0).to_u64()]] != 0u8 }
+    }
+    Piece.from_part(move px, r, runs, w, h)
+}
+
+/// Which of `n` pixels the middle of pixel `k` is over when they're stretched to `long`.
+@inline
+fn nearest(k: i64, n: i64, long: i64) -> u64 { ((2 * k + 1) * n / (2 * long)).to_u64() }
+
+/// The sine and cosine of an angle, exact for quarter turns so that no pixel is lost in them.
+fn turn_of(degrees: f64) -> (f64, f64) {
+    let d = degrees.rem_euclid(360.0)
+    if d == 0.0 { return (0.0, 1.0) }
+    if d == 90.0 { return (1.0, 0.0) }
+    if d == 180.0 { return (0.0, -1.0) }
+    if d == 270.0 { return (-1.0, 0.0) }
+    (d / 180.0 * std.f64.PI).sin_cos()
+}
+
+/// Where the point that a turn goes around ends up, which is nearly always the same place. But a quarter turn around the
+/// middle of 2 by 1 pixels would leave each pixel between two places. That one goes half a pixel to one side from a whole
+/// column, and to the other side from half a column, so that four of them end where they began. At an edge of the `w` by `h`
+/// image it goes to the side where more of box `a` stays inside.
+fn landing(a: Rect, sin: f64, cos: f64, cx: f64, cy: f64, w: i64, h: i64) -> (f64, f64) {
+    let across = cx != cx.floor()
+    if cos != 0.0 || across == (cy != cy.floor()) { return (cx, cy) }
+    let left = (cx - 0.5, cy + 0.5)
+    let right = (cx + 0.5, cy - 0.5)
+    let (first, other) = if across { (left, right) } else { (right, left) }
+    let inside = turned_box(a, sin, cos, (cx, cy), first).clip(w, h)
+    let could = turned_box(a, sin, cos, (cx, cy), other).clip(w, h)
+    if could.w() * could.h() > inside.w() * inside.h() { other } else { first }
+}
+
+/// The piece turned clockwise around the point `cx`, `cy` of the image, by taking the nearest pixels. Only what's inside a
+/// `w` by `h` image is made.
+pub fn Piece.turned(p: Piece, degrees: f64, cx: f64, cy: f64, w: i64, h: i64) -> Piece {
+    if p.shape.is_empty() { return Piece.nothing() }
+    let (sin, cos) = turn_of(degrees)
+    let a = p.shape.area
+    let (tx, ty) = landing(a, sin, cos, cx, cy, w, h)
+    let r = turned_box(a, sin, cos, (cx, cy), (tx, ty)).clip(w, h)
+    if r.is_empty() { return Piece.nothing() }
+    // The middle of each pixel turned back, from the corner of the piece. The bit more decides ties, as vkpix does.
+    let ox = cx - a.x0.to_f64() + 0.0000001
+    let oy = cy - a.y0.to_f64() + 0.0000001
+    let (pw, ph) = (p.image.w.to_f64(), p.image.h.to_f64())
+    let px = Vec.filled<u32>((r.w() * r.h()).to_u64(), 0u32)
+    let runs: Vec<Run> = []
+    let at: u64 = 0
+    for y in r.y0..r.y1 {
+        let dy = y.to_f64() + 0.5 - ty
+        let from = r.x0
+        let was = false
+        for x in r.x0..r.x1 {
+            let dx = x.to_f64() + 0.5 - tx
+            let sx = ox + dx * cos + dy * sin
+            let sy = oy - dx * sin + dy * cos
+            let on = false
+            if sx >= 0.0 && sy >= 0.0 && sx < pw && sy < ph {
+                let k = sy.to_u64() * p.image.w.to_u64() + sx.to_u64()
+                on = p.shape.mask[k] != 0u8
+                px[at] = p.image.px[k]
+            }
+            at += 1u64
+            if on && !was { from = x }
+            if was && !on { runs.push(Run { y, x0: from, x1: x }) }
+            was = on
+        }
+        if was { runs.push(Run { y, x0: from, x1: r.x1 }) }
+    }
+    Piece.from_part(move px, r, runs, w, h)
+}
+
+/// The box around `a` once it's turned around `c`, which ends up at `t`.
+fn turned_box(a: Rect, sin: f64, cos: f64, c: (f64, f64), t: (f64, f64)) -> Rect {
+    let (x0, y0, x1, y1) = (std.f64.INFINITY, std.f64.INFINITY, -std.f64.INFINITY, -std.f64.INFINITY)
+    for x in [a.x0, a.x1] {
+        for y in [a.y0, a.y1] {
+            let (dx, dy) = (x.to_f64() - c.0, y.to_f64() - c.1)
+            let (tx, ty) = (t.0 + dx * cos - dy * sin, t.1 + dx * sin + dy * cos)
+            x0 = std.num.min(x0, tx)
+            y0 = std.num.min(y0, ty)
+            x1 = std.num.max(x1, tx)
+            y1 = std.num.max(y1, ty)
+        }
+    }
+    Rect { x0: x0.floor().to_i64(), y0: y0.floor().to_i64(), x1: x1.ceil().to_i64(), y1: y1.ceil().to_i64() }
+}
