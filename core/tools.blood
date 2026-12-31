@@ -10,6 +10,9 @@ pub fn Tool.selects(t: Tool) -> bool { t is .Select | .Lasso | .Wand }
 /// Whether the tool paints along the way that the pointer goes.
 fn Tool.strokes(t: Tool) -> bool { t is .Pencil | .Eraser | .Line | .Shape }
 
+/// Whether the tool paints, so that symmetry matters to it.
+pub fn Tool.paints(t: Tool) -> bool { t.strokes() || t is .Fill }
+
 @derive(Copy, Eq, Show)
 pub enum ShapeKind { Rectangle, Ellipse }
 
@@ -52,6 +55,8 @@ pub struct Tools {
     /// How the image repeats. Strokes, shapes, fills, the wand and moves go over its edges then. All but strokes and shapes work
     /// on the copy where they start.
     tiling: Tiling = Tiling {}
+    /// Strokes, shapes and fills are repeated on the other side of an axis.
+    symmetry: Symmetry = Symmetry {}
     /// The copy where the selection was last worked on: how many images it's to the right of the original, and below it.
     home: Point = Point {}
     /// The path of a lasso being drawn, by pixel corners.
@@ -169,7 +174,12 @@ fn Tools.start_at(mut t: Tools, mut d: Document, p: Point, second: bool, shift: 
         .Picker => { let _ = t.pick(d, p, second) }
         .Fill => {
             d.begin_stroke(if t.fill_all { "Fill all regions" } else { "Flood fill" })
-            for r in matching(d.layers[d.active].image, d.selection, p, 0, t.fill_all, t.tiling) { d.paint(r, t.color) }
+            // Each side by the colour that it has there, as the sides can differ.
+            for r in t.symmetry.mirrored(Rect { x0: p.x, y0: p.y, x1: p.x + 1, y1: p.y + 1 }, d.w, d.h) {
+                if r.is_empty() { continue }
+                let at = t.tiling.wrap(Point { x: r.x0, y: r.y0 }, d.w, d.h)
+                for run in matching(d.layers[d.active].image, d.selection, at, 0, t.fill_all, t.tiling) { d.paint(run, t.color) }
+            }
             d.end_stroke()
             return .Done
         }
@@ -350,10 +360,17 @@ pub fn Tools.cancel(mut t: Tools, mut d: Document) {
     if tool.selects() && !t.moving { d.select(move before) }
 }
 
+/// Paints a run on every side that the symmetry has, and on the copies that show it.
+fn Tools.put(t: Tools, mut d: Document, r: Run) {
+    for m in t.symmetry.mirrored(Rect { x0: r.x0, y0: r.y, x1: r.x1, y1: r.y + 1 }, d.w, d.h) {
+        if !m.is_empty() { t.tiling.paint(mut d, Run { y: m.y0, x0: m.x0, x1: m.x1 }, t.color) }
+    }
+}
+
 fn Tools.paint_line(mut t: Tools, mut d: Document, a: Point, b: Point) {
     t.runs.clear()
     add_line(mut t.runs, a, b, t.brush)
-    for r in t.runs { t.tiling.paint(mut d, r, t.color) }
+    for r in t.runs { t.put(mut d, r) }
 }
 
 /// Paints the line or shape from the start to `p`, in place of the one before.
@@ -372,5 +389,5 @@ fn Tools.paint_shape(mut t: Tools, mut d: Document, tool: Tool, p: Point, shift:
         }
     }
     d.restart_stroke()
-    for r in t.runs { t.tiling.paint(mut d, r, t.color) }
+    for r in t.runs { t.put(mut d, r) }
 }

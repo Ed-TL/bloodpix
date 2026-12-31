@@ -12,6 +12,7 @@ pub enum Icon {
     Lasso, Wand, Transform
     Chain, Middle
     Flip { across: bool }
+    Mirror { across: bool }
     Merge
     Round, Square
     Undo, Redo, Swap
@@ -28,6 +29,8 @@ const ICON_WIDTH: f32 = 1.5
 struct Pen { st: ui.canvas.StrokeStyle }
 
 fn at(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
+/// The same, turned on its side unless `across`.
+fn at_side(x: f32, y: f32, across: bool) -> ui.canvas.Pt { if across { at(x, y) } else { at(y, x) } }
 
 /// Joins the points, and the last one to the first if `closed`.
 fn Pen.path(p: Pen, mut c: ui.canvas.Ctx, pts: [(f32, f32)], closed: bool) {
@@ -117,6 +120,14 @@ fn draw_icon(mut v: ui.View<Msg>, icon: Icon, ink: ui.Color) {
                 for side in [-1.0f32, 1.0f32] {
                     let (a, b) = (10.0 + side * 2.0, 10.0 + side * 7.0)
                     if across { p.path(mut c, [(a, 4.0), (a, 15.5), (b, 15.5)], true) } else { p.path(mut c, [(4.5, a), (16.0, a), (4.5, b)], true) }
+                }
+            }
+            .Mirror { across } => {
+                // An axis with a stroke on each side.
+                for k in 0u64..3u64 { c.line(at_side(10.0, 3.4 + k.to_f32() * 5.2, across), at_side(10.0, 6.2 + k.to_f32() * 5.2, across), p.st) }
+                for side in [-1.0f32, 1.0f32] {
+                    let far = 10.0 + side * 6.4
+                    c.quad_bezier(at_side(far, 4.4, across), at_side(10.0 + side * 0.4, 10.0, across), at_side(far, 15.6, across), p.st)
                 }
             }
             .Merge => {

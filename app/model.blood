@@ -55,6 +55,10 @@ pub struct Carry { from: u64, to: u64 }
 @derive(Eq, Show)
 pub struct Rename { id: u64, text: str }
 
+/// A drag of an axis of symmetry, the upright one if `across`: where the pointer was on the image, and the symmetry then.
+@derive(Copy, Eq, Show)
+pub struct AxisDrag { across: bool, from: pix.Spot, was: pix.Symmetry }
+
 /// A number that the transform tool shows and takes.
 @derive(Copy, Eq, Show)
 pub enum BoxPart { X, Y, Width, Height, Angle }
@@ -103,6 +107,8 @@ pub struct App {
     /// The button that runs the gesture on the canvas.
     held: Option<ui.Button> = .None
     panning: bool = false
+    /// The axis of symmetry that is being dragged.
+    axis: Option<AxisDrag> = .None
     /// Alt takes colours with any tool.
     picking: bool = false
     /// The view moves with the pointer. Space does that while it's held, or on Linux until it's pressed again.
@@ -278,6 +284,8 @@ pub enum Msg {
     ToggleTiles
     /// Repeats the image sideways if `across`, or else up and down, or stops that.
     ToggleTiling { across: bool }
+    /// Mirrors left and right if `across`, or else top and bottom, or stops that.
+    ToggleSymmetry { across: bool }
 
     Ask { next: Next }
     ForgetRecent
@@ -397,6 +405,8 @@ pub fn App.show(mut a: App, move doc: pix.Document, path: Option<str>) {
     a.rescue.revision = .None
     a.rescue.since_ns = .None
     a.tools.forget_stroke()
+    // An axis that was put somewhere belongs to the picture that was there.
+    a.tools.symmetry = pix.Symmetry { x2: .None, y2: .None, ..a.tools.symmetry }
     a.typed = .None
     a.rename = .None
     a.chosen.clear()
@@ -452,8 +462,20 @@ pub fn App.grip(a: App) -> Option<pix.Grip> {
     f.grip_at(x, y, a.scale)
 }
 
+/// Whether the axes of symmetry show. Only tools that paint follow them.
+fn App.shows_axes(a: App) -> bool { a.tools.tool.paints() && !a.has_card() && !a.sheet.open }
+
+/// The axis of symmetry that is being dragged, or whose handle a press would take: the upright one if true.
+pub fn App.hot_axis(a: App) -> Option<bool> {
+    if a.axis is .Some(k) { return .Some(k.across) }
+    let .Some((x, y)) = a.pointer else { return .None }
+    if a.panning || a.space || a.alt || a.held is .Some(_) || !a.shows_axes() { return .None }
+    a.tools.symmetry.handle_at(x, y, a.doc.w, a.doc.h, a.view.at, a.scale)
+}
+
 /// The shape of the pointer over the canvas.
 pub fn App.pointer_shape(a: App) -> ui.PointerCursor {
+    if a.hot_axis() is .Some(across) { return if across { .ResizeEW } else { .ResizeNS } }
     match a.grip() {
         .Some(.Scale { x: _, y: 0 }) => .ResizeEW
         .Some(.Scale { x: 0, y: _ }) => .ResizeNS
@@ -465,14 +487,15 @@ pub fn App.pointer_shape(a: App) -> ui.PointerCursor {
 /// How the canvas looks now. The brush shows where the pointer is, unless it pans or takes a colour.
 pub fn App.look(a: App) -> pix.Look {
     let cursor: Option<pix.Cursor> = .None
-    if a.pointer is .Some((x, y)) && !a.grabs() {
+    if a.pointer is .Some((x, y)) && !a.grabs() && a.hot_axis() is .None {
         let at = a.point(x, y)
         let one = pix.Brush { size: 1 }
         cursor = match a.tool_now() {
-            .Pencil | .Line => .Some(pix.Cursor { at, brush: a.tools.brush, tint: .Some(a.tools.fg) })
-            .Shape => .Some(pix.Cursor { at, brush: if a.tools.filled { one } else { a.tools.brush }, tint: .Some(a.tools.fg) })
-            .Eraser => .Some(pix.Cursor { at, brush: a.tools.brush, tint: .None })
-            .Fill | .Picker | .Wand => .Some(pix.Cursor { at, brush: one, tint: .None })
+            .Pencil | .Line => .Some(pix.Cursor { at, brush: a.tools.brush, tint: .Some(a.tools.fg), mirrored: true })
+            .Shape => .Some(pix.Cursor { at, brush: if a.tools.filled { one } else { a.tools.brush }, tint: .Some(a.tools.fg), mirrored: true })
+            .Eraser => .Some(pix.Cursor { at, brush: a.tools.brush, tint: .None, mirrored: true })
+            .Fill => .Some(pix.Cursor { at, brush: one, tint: .None, mirrored: true })
+            .Picker | .Wand => .Some(pix.Cursor { at, brush: one, tint: .None })
             // The outline shows where these are once they're going.
             .Select => if a.tools.active() { Option<pix.Cursor>.None } else { .Some(pix.Cursor { at, brush: one, tint: .None }) }
             .Lasso | .Transform => .None
@@ -481,7 +504,8 @@ pub fn App.look(a: App) -> pix.Look {
     let frame: Option<pix.Frame> = .None
     // While something is tried out, its handles would only cover colours that are being looked at.
     if !a.has_card() && a.tools.frame(a.doc, a.stage()) is .Some(f) { frame = .Some(pix.Frame { hot: a.grip(), ..f }) }
-    pix.Look { pose: a.view.at, scale: a.scale, grid: a.grid, tiles: if a.show_tiles { .Some(a.tiles) } else { .None }, cursor, march: a.march, frame, tiling: a.tools.tiling, home: a.tools.home }
+    let axes: Option<pix.Axes> = if a.shows_axes() { .Some(pix.Axes { symmetry: a.tools.symmetry, hot: a.hot_axis() }) } else { .None }
+    pix.Look { pose: a.view.at, scale: a.scale, grid: a.grid, tiles: if a.show_tiles { .Some(a.tiles) } else { .None }, cursor, march: a.march, frame, axes, tiling: a.tools.tiling, home: a.tools.home }
 }
 
 /// The colour that the colour panel edits.
@@ -529,6 +553,7 @@ fn key_ups() -> bool { !(std.os.target() is .Linux) }
 
 fn App.stop_gesture(mut a: App) {
     a.tools.cancel(mut a.doc)
+    if std.mem.take(mut a.axis) is .Some(k) { a.tools.symmetry = k.was }
     a.held = .None
     a.panning = false
     a.picking = false
@@ -892,6 +917,10 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let now = a.tools.tiling
             if !a.tools.active() { a.tools.tiling = if across { pix.Tiling { across: !now.across, ..now } } else { pix.Tiling { down: !now.down, ..now } } }
         }
+        .ToggleSymmetry { across } => {
+            let now = a.tools.symmetry
+            if !a.tools.active() && a.axis is .None { a.tools.symmetry = if across { pix.Symmetry { across: !now.across, ..now } } else { pix.Symmetry { down: !now.down, ..now } } }
+        }
 
         .Ask { next } => a.leave_for(move next)
         .ForgetRecent => a.job = .Some(.ForgetRecent)
@@ -1237,6 +1266,7 @@ fn App.crop(mut a: App) {
 /// Keeps the picture in place on the screen when the document gets another size, and shows all of it again if it did before.
 fn App.follow_size(mut a: App, s: pix.Shift) {
     a.view.follow(s, a.doc.w, a.doc.h)
+    a.tools.symmetry = a.tools.symmetry.follow(s, a.doc.w, a.doc.h)
     // What's left can be somewhere else than where the user was looking.
     if !a.view.shows(a.doc.w, a.doc.h) { a.fitted = true }
     if a.fitted {
@@ -1394,6 +1424,9 @@ fn App.refuse_layer(mut a: App, l: u64, done: str) {
 /// Keyboard zoom goes to the pointer when it's over the canvas, else to the middle.
 fn App.zoom_center(a: App) -> (f64, f64) { a.pointer ?? (a.view.w * 0.5, a.view.h * 0.5) }
 
+/// How near the middle of the image an axis of symmetry stops at it, in points.
+const AXIS_SNAP: f64 = 4.0
+
 fn App.press(mut a: App, button: ui.Button, x: f64, y: f64, mods: ui.Mods) {
     a.finish_rename()
     a.finish_typed()
@@ -1401,6 +1434,7 @@ fn App.press(mut a: App, button: ui.Button, x: f64, y: f64, mods: ui.Mods) {
     a.hex = .None
     a.pointer = .Some((x, y))
     if a.held is .Some(_) { return }
+    let axis = if button == .Left { a.hot_axis() } else { Option<bool>.None }
     a.held = .Some(button)
     if a.space || button == .Middle {
         a.panning = true
@@ -1416,6 +1450,10 @@ fn App.press(mut a: App, button: ui.Button, x: f64, y: f64, mods: ui.Mods) {
         return
     }
     let spot = a.spot(x, y)
+    if axis is .Some(across) {
+        a.axis = .Some(AxisDrag { across, from: spot, was: a.tools.symmetry })
+        return
+    }
     let done = if !second && a.grip() is .Some(grip) { a.tools.grab(a.doc, grip, spot) } else { a.tools.press(mut a.doc, p, second, mods.shift, .Some(spot)) }
     if done == .ReadOnly { a.refuse(if a.tools.tool.selects() || a.tools.tool == .Transform { "changed" } else { "painted on" }) }
 }
@@ -1437,6 +1475,11 @@ fn App.follow(mut a: App, x: f64, y: f64, mods: ui.Mods) {
         return
     }
     let spot = a.spot(x, y)
+    if a.axis is .Some(k) {
+        let by = if k.across { spot.x - k.from.x } else { spot.y - k.from.y }
+        a.tools.symmetry = k.was.dragged(k.across, by, AXIS_SNAP * a.scale / a.view.at.zoom, a.doc.w, a.doc.h)
+        return
+    }
     a.tools.drag(mut a.doc, p, mods.shift, .Some(spot), mods.opt)
 }
 
@@ -1446,6 +1489,7 @@ fn App.release(mut a: App, button: ui.Button, x: f64, y: f64, mods: ui.Mods) {
     let p = a.point(x, y)
     let spot = a.spot(x, y)
     a.tools.release(mut a.doc, p, mods.shift, .Some(spot), mods.opt)
+    a.axis = .None
     a.held = .None
     a.panning = false
     a.picking = false

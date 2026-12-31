@@ -1,0 +1,183 @@
+namespace pix
+
+const ALL_SIDES: Symmetry = Symmetry { across: true, down: true }
+
+/// Every pixel that a pixel is mirrored to, itself included, found one axis at a time.
+fn sides_of(s: Symmetry, x: i64, y: i64, w: i64, h: i64) -> Vec<Point> {
+    let out = [pt(x, y)]
+    if s.across { out.push(pt((s.x2 ?? w) - 1 - x, y)) }
+    if s.down { for i in 0u64..out.len() { out.push(pt(out[i].x, (s.y2 ?? h) - 1 - out[i].y)) } }
+    out
+}
+
+/// A symmetry with its axes anywhere, or in the middle.
+fn Dice.symmetry(mut k: Dice, w: i64, h: i64) -> Symmetry {
+    let s = Symmetry { across: k.roll(2u64) == 0u64, down: k.roll(2u64) == 0u64 }
+    if k.roll(2u64) == 0u64 { s = s.with_axis(true, k.within(0, w * 2 + 1), w, h) }
+    if k.roll(2u64) == 0u64 { s = s.with_axis(false, k.within(0, h * 2 + 1), w, h) }
+    s
+}
+
+test "a pixel's other side is as far from the axis" {
+    let d = Document.new(6, 4)
+    let t = Tools { symmetry: Symmetry { across: true } }
+    draw(mut t, mut d, pt(1, 0), pt(1, 0), false)
+    assert marks(d)[0..6] == [false, true, false, false, true, false] && painted(d) == 2u64 && steps(d) == 1u64
+    // Three pixels and a half from the left, so the fourth one is its own other side.
+    t.symmetry = t.symmetry.with_axis(true, 7, 6, 4)
+    draw(mut t, mut d, pt(5, 1), pt(3, 1), false)
+    assert marks(d)[6..12] == [false, true, true, true, true, true]
+    // What would be outside the image is left out.
+    draw(mut t, mut d, pt(0, 2), pt(0, 2), false)
+    assert marks(d)[12..18] == [true, false, false, false, false, false]
+    let four = Document.new(6, 4)
+    t.symmetry = ALL_SIDES
+    draw(mut t, mut four, pt(0, 1), pt(0, 1), false)
+    assert painted(four) == 4u64 && four.pixel(5, 1) == t.fg && four.pixel(0, 2) == t.fg && four.pixel(5, 2) == t.fg
+    assert four.undo() && painted(four) == 0u64
+}
+
+test "strokes, shapes and the eraser are mirrored exactly, also on copies" {
+    let k = Dice { n: 23u64 }
+    for tiling in TILINGS { for tool in [Tool.Pencil, Tool.Eraser, Tool.Line, Tool.Shape] { for i in 0u64..40u64 {
+        let (w, h) = (k.within(1, 12), k.within(1, 10))
+        let symmetry = k.symmetry(w, h)
+        let t = Tools { tool, tiling, symmetry, shape: if i % 2u64 == 0u64 { .Rectangle } else { .Ellipse }, filled: i % 3u64 == 0u64 }
+        t.set_brush_size(k.within(1, 7))
+        t.brush.round = i % 4u64 < 2u64
+        let (a, b) = (pt(k.within(-w, w * 2), k.within(-h, h * 2)), pt(k.within(-w, w * 2), k.within(-h, h * 2)))
+        // Without symmetry on a sheet that is large enough for all of it, and mirrored pixel by pixel afterwards.
+        let sheet = Document.new(w * 9 + 20, h * 9 + 20)
+        let (dx, dy) = (w * 4 + 10, h * 4 + 10)
+        let plain = Tools { tool: if tool == .Eraser { .Pencil } else { tool }, tiling: Tiling {}, symmetry: Symmetry {}, ..t.clone() }
+        draw(mut plain, mut sheet, pt(a.x + dx, a.y + dy), pt(b.x + dx, b.y + dy), i % 5u64 == 0u64)
+        let want = Vec.filled<bool>((w * h).to_u64(), false)
+        for y in 0i64..sheet.h { for x in 0i64..sheet.w {
+            if sheet.pixel(x, y) == CLEAR { continue }
+            for s in sides_of(symmetry, x - dx, y - dy, w, h) {
+                let p = tiling.wrap(s, w, h)
+                if p.x >= 0 && p.y >= 0 && p.x < w && p.y < h { want[(p.y * w + p.x).to_u64()] = true }
+            }
+        } }
+        let d = Document.new(w, h)
+        if tool == .Eraser {
+            fill_layer(mut d, RED)
+            for i in 0u64..want.len() { want[i] = !want[i] }
+        }
+        draw(mut t, mut d, a, b, i % 5u64 == 0u64)
+        assert marks(d) == want
+    } } }
+}
+
+test "a fill goes to each side, by the colour that's there" {
+    let d = Document.new(8, 2)
+    for (x, c) in [(0i64, RED), (1, RED), (3, INK), (4, INK), (6, BLUE), (7, BLUE)] { dot(mut d, x, 0, c) }
+    let before = all_of(d)
+    let t = Tools { tool: .Fill, fg: WHITE, symmetry: Symmetry { across: true } }
+    let n = steps(d)
+    assert t.press(mut d, pt(0, 0), false, false) == .Done
+    for (x, c) in [(0i64, WHITE), (1, WHITE), (2, CLEAR), (3, INK), (4, INK), (6, WHITE), (7, WHITE)] { assert d.pixel(x, 0) == c }
+    assert steps(d) == n + 1u64 && d.undo() && all_of(d) == before
+    // One area that reaches over the axis is filled once, and only what's selected is.
+    assert t.press(mut d, pt(3, 0), false, false) == .Done && d.pixel(4, 0) == WHITE && d.undo()
+    select_box(mut d, pt(0, 0), pt(3, 1))
+    assert t.press(mut d, pt(0, 0), false, false) == .Done && d.pixel(0, 0) == WHITE && d.pixel(7, 0) == BLUE
+    // The other side can be outside the image.
+    d.select(Selection {})
+    t.symmetry = t.symmetry.with_axis(true, 3, 8, 2)
+    assert t.press(mut d, pt(7, 0), false, false) == .Done && d.pixel(7, 0) == WHITE && d.pixel(6, 0) == WHITE
+}
+
+test "tools that don't paint have no other side" {
+    let d = Document.new(8, 8)
+    dot(mut d, 1, 1, RED)
+    dot(mut d, 6, 1, BLUE)
+    let t = Tools { tool: .Select, symmetry: ALL_SIDES }
+    draw(mut t, mut d, pt(0, 0), pt(2, 2), false)
+    assert d.selection.area == box(0, 0, 3, 3) && d.selection.count == 9u64
+    draw(mut t, mut d, pt(1, 1), pt(2, 1), false)
+    assert d.pixel(2, 1) == RED && d.pixel(6, 1) == BLUE && painted(d) == 2u64
+    t.tool = .Picker
+    draw(mut t, mut d, pt(6, 1), pt(6, 1), false)
+    assert t.fg == BLUE
+    for tool in [Tool.Pencil, Tool.Eraser, Tool.Line, Tool.Shape, Tool.Fill] { assert tool.paints() }
+    for tool in [Tool.Picker, Tool.Select, Tool.Lasso, Tool.Wand, Tool.Transform] { assert !tool.paints() }
+}
+
+test "an axis stays on the image, stops at the middle and goes along with the picture" {
+    let s = Symmetry { across: true }
+    assert s.axis(true, 10, 7) == 10 && s.axis(false, 10, 7) == 7
+    assert s.with_axis(true, -5, 10, 7).x2 == .Some(1) && s.with_axis(true, 99, 10, 7).x2 == .Some(19) && s.with_axis(true, 10, 10, 7).x2 is .None
+    assert s.with_axis(false, 3, 10, 7) == Symmetry { across: true, y2: .Some(3) } && s.with_axis(true, 0, 1, 1).x2 is .None
+    // By half pixels, and the middle draws it from nearby.
+    assert s.dragged(true, 1.3, 0.2, 10, 7).x2 == .Some(13) && s.dragged(true, 0.6, 0.5, 10, 7).x2 is .None && s.dragged(true, 0.6, 0.4, 10, 7).x2 == .Some(11)
+    let moved = s.with_axis(true, 4, 10, 7)
+    assert moved.dragged(true, 2.8, 0.5, 10, 7).x2 is .None && moved.dragged(true, -20.0, 0.5, 10, 7).x2 == .Some(1)
+
+    // Three pixels more at the left, and then twice the size. An axis in the middle finds the new middle.
+    assert moved.follow(Shift { x: 3.0 }, 13, 7).x2 == .Some(10) && moved.follow(Shift { across: 2.0, down: 2.0 }, 20, 14).x2 == .Some(8)
+    assert s.follow(Shift { x: 3.0 }, 13, 7).x2 is .None && moved.follow(Shift { x: -9.0 }, 4, 7).x2 == .Some(1)
+}
+
+test "a handle is beside the image, or at the edge of the canvas" {
+    let s = Symmetry { across: true, down: true }
+    let pose = Pose { zoom: 4.0, x: 100.0, y: 50.0 }
+    assert s.handle(true, 20, 10, pose, 1.0) == Spot { x: 140.0, y: 36.0 } && s.handle(false, 20, 10, pose, 1.0) == Spot { x: 86.0, y: 70.0 }
+    assert s.handle_at(143.0, 30.0, 20, 10, pose, 1.0) == .Some(true) && s.handle_at(80.0, 72.0, 20, 10, pose, 1.0) == .Some(false)
+    assert s.handle_at(140.0, 47.0, 20, 10, pose, 1.0) is .None
+    let near = Pose { zoom: 40.0, x: -300.0, y: -90.0 }
+    assert s.handle(true, 20, 10, near, 2.0) == Spot { x: 100.0, y: 20.0 }
+    // One that's off can't be taken.
+    assert (Symmetry { down: true }).handle_at(140.0, 36.0, 20, 10, pose, 1.0) is .None
+}
+
+test "with symmetry too, redrawing the changed part gives the same picture as drawing it all" {
+    let k = Dice { n: 77u64 }
+    let poses = [Pose { zoom: 5.0, x: 14.0, y: 17.0 }, Pose { zoom: 3.37, x: 4.6, y: -9.2 }, Pose { zoom: 0.31, x: 39.4, y: 32.7 }]
+    for scale in [1.0f64, 0.25f64] { for tiling in TILINGS { for pose in poses { for turn in 0i64..2 {
+        let d = painting()
+        let c = Canvas {}
+        let symmetry = if turn == 0 { ALL_SIDES } else { k.symmetry(d.w, d.h) }
+        let t = Tools { fg: RED, tiling, symmetry }
+        t.set_brush_size(3)
+        let look = Look { pose, scale, grid: true, tiling, axes: .Some(Axes { symmetry }), cursor: .Some(Cursor { at: pt(3, 3), brush: t.brush, tint: .Some(RED), mirrored: true }) }
+        assert c.draw(mut d, 90, 70, look)
+        for step in 0i64..12 {
+            if step == 7 { d.select(Selection {}) }
+            if step % 4 == 3 { assert d.undo() } else { draw(mut t, mut d, pt(step * 2 - 4, step), pt(14 - step, 16 - step), false) }
+            if step == 4 { select_box(mut d, pt(2, 2), pt(17, 11)) }
+            look.cursor = if step == 9 { .None } else { .Some(Cursor { at: pt(step * 3 - 9, 18 - step * 2), brush: Brush { size: 1 + step }, tint: if step % 3 == 0 { .None } else { .Some(INK) }, mirrored: step != 5 }) }
+            // The handles light up, the axes move, and they go when another tool is chosen.
+            look.axes = if step == 10 { .None } else { .Some(Axes { symmetry: if step > 7 { symmetry.with_axis(true, step, d.w, d.h) } else { symmetry }, hot: if step == 2 { .Some(true) } else if step == 6 { .Some(false) } else { .None } }) }
+            let _ = c.draw(mut d, 90, 70, look)
+            assert c.bytes == fresh(mut d, 90, 70, look)
+        }
+    } } } }
+}
+
+test "the brush shows the same from every side, and never twice" {
+    let k = Dice { n: 5u64 }
+    for tiling in TILINGS { for _ in 0u64..60u64 {
+        let d = Document.new(12, 9)
+        let symmetry = k.symmetry(12, 9)
+        let look = Look { pose: Pose { zoom: 4.0, x: 10.0, y: 12.0 }, scale: 0.25, tiling, axes: .Some(Axes { symmetry }) }
+        let brush = Brush { size: k.within(1, 5), round: k.roll(2u64) == 0u64 }
+        let at = pt(k.within(0, 12), k.within(0, 9))
+        look.cursor = .Some(Cursor { at, brush, tint: .Some(RED), mirrored: true })
+        let all = look.cursors(12, 9)
+        for i in 0u64..all.len() { for j in 0u64..i { assert tiling.wrap(all[i].at, 12, 9) != tiling.wrap(all[j].at, 12, 9) } }
+        // Each of them painted is what the tool paints.
+        let t = Tools { brush, symmetry, tiling }
+        draw(mut t, mut d, at, at, false)
+        let each = Document.new(12, 9)
+        let one = Tools { brush, tiling }
+        for c in all { draw(mut one, mut each, c.at, c.at, false) }
+        assert marks(d) == marks(each) && all.len() <= 4u64
+        let c = Canvas {}
+        assert c.draw(mut d, 70, 60, look)
+        for other in all {
+            look.cursor = .Some(other)
+            assert c.bytes == fresh(mut d, 70, 60, look)
+        }
+    } }
+}

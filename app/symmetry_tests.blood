@@ -1,0 +1,137 @@
+/// Symmetry in the window: its buttons, keys and menu, and moving an axis with the mouse.
+namespace bloodpix
+
+/// An editor with a 40 by 30 image at a known place, mirrored left and right.
+fn mirrored(scale: f64) -> App {
+    let a = editor(scale)
+    send(mut a, .ToggleSymmetry { across: true })
+    a.view.at = pix.Pose { zoom: 8.0, x: 100.0, y: 80.0 }
+    a.view.to = a.view.at
+    a
+}
+
+/// Where a screen pixel is in the window's points, relative to the canvas.
+fn at_px(a: App, x: f64, y: f64) -> (f32, f32) { ((x / a.scale).to_f32(), (y / a.scale).to_f32()) }
+
+fn pull(mut a: App, from: (f64, f64), to: (f64, f64)) {
+    let (x, y) = at_px(a, from.0, from.1)
+    let (tx, ty) = at_px(a, to.0, to.1)
+    send(mut a, .Move { x, y, mods: NONE })
+    send(mut a, .Down { button: .Left, x, y, mods: NONE })
+    send(mut a, .Move { x: tx, y: ty, mods: NONE })
+    send(mut a, .Up { button: .Left, x: tx, y: ty, mods: NONE })
+}
+
+test "a stroke is painted on both sides as one undo step, with both buttons and the eraser" {
+    for scale in [1.0f64, 1.5f64] {
+        let a = mirrored(scale)
+        drag(mut a, .Left, (3, 4), (5, 4), NONE)
+        for x in [3i64, 4, 5, 34, 35, 36] { assert a.doc.pixel(x, 4) == a.tools.fg }
+        assert a.doc.pixel(6, 4) == pix.CLEAR && a.doc.pixel(33, 4) == pix.CLEAR && a.doc.history.undo.len() == 1u64
+        send(mut a, .ToggleSymmetry { across: false })
+        drag(mut a, .Right, (3, 4), (3, 4), NONE)
+        for (x, y) in [(3i64, 4i64), (36, 4), (3, 25), (36, 25)] { assert a.doc.pixel(x, y) == a.tools.bg }
+        send(mut a, .SetTool { tool: .Eraser })
+        drag(mut a, .Left, (36, 25), (36, 25), NONE)
+        for (x, y) in [(3i64, 4i64), (36, 4), (3, 25), (36, 25)] { assert a.doc.pixel(x, y) == pix.CLEAR }
+        for _ in 0u64..3u64 { send(mut a, .Undo) }
+        assert !a.doc.dirty()
+    }
+}
+
+test "the axis is moved by its handle, and comes back to the middle nearby" {
+    for scale in [1.0f64, 1.5f64] {
+        let a = mirrored(scale)
+        let handle: (f64, f64) = (260.0, 80.0 - 14.0 * scale)
+        let (x, y) = at_px(a, handle.0, handle.1)
+        send(mut a, .Move { x, y, mods: NONE })
+        // The handle shows that it can be taken, and nothing would be painted.
+        assert a.hot_axis() == .Some(true) && a.pointer_shape() == .ResizeEW && a.look().cursor is .None
+        assert a.look().axes is .Some(k) && k.hot == .Some(true)
+        pull(mut a, handle, (handle.0 - 44.0, handle.1 + 30.0))
+        assert a.tools.symmetry.x2 == .Some(29) && a.axis is .None && !a.doc.dirty()
+        drag(mut a, .Left, (3, 4), (3, 4), NONE)
+        assert a.doc.pixel(25, 4) == a.tools.fg && a.doc.pixel(36, 4) == pix.CLEAR
+        // Escape gives back where it was.
+        let moved: (f64, f64) = (handle.0 - 44.0, handle.1)
+        let (mx, my) = at_px(a, moved.0, moved.1)
+        send(mut a, .Down { button: .Left, x: mx, y: my, mods: NONE })
+        send(mut a, .Move { x: mx + 60.0, y: my, mods: NONE })
+        assert a.tools.symmetry.x2 != .Some(29)
+        send(mut a, .Escape)
+        assert a.tools.symmetry.x2 == .Some(29) && a.axis is .None && a.tools.symmetry.across
+        send(mut a, .Up { button: .Left, x: mx + 60.0, y: my, mods: NONE })
+        pull(mut a, moved, (handle.0 - 3.0, handle.1))
+        assert a.tools.symmetry.x2 is .None
+        // The right button paints as usual, here beside the image.
+        send(mut a, .Down { button: .Right, x, y, mods: NONE })
+        assert a.axis is .None
+        send(mut a, .Up { button: .Right, x, y, mods: NONE })
+    }
+}
+
+test "the axes show only with tools that paint, and not over a card or the sheet" {
+    let a = mirrored(1.0)
+    for (tool, want) in [(pix.Tool.Pencil, true), (pix.Tool.Fill, true), (pix.Tool.Select, false), (pix.Tool.Transform, false), (pix.Tool.Picker, false), (pix.Tool.Shape, true)] {
+        send(mut a, .SetTool { tool })
+        assert a.look().axes is .Some(_) == want
+        // Where there's no handle, none is taken.
+        send(mut a, .Move { x: 260.0, y: 66.0, mods: NONE })
+        assert a.hot_axis() is .Some(_) == want
+    }
+    over(mut a, 3, 4)
+    assert a.look().cursor is .Some(k) && k.mirrored
+    // Alt takes a colour from under the pointer only.
+    let (x, y) = middle_of(a, 3, 4)
+    send(mut a, .Move { x, y, mods: ui.Mods { opt: true } })
+    assert a.look().cursor is .Some(k) && !k.mirrored
+    send(mut a, .Move { x, y, mods: NONE })
+    assert !a.has_card() && a.look().axes is .Some(_)
+    drag(mut a, .Left, (3, 4), (5, 4), NONE)
+    send(mut a, .OpenTune { tune: .Light { brightness: 10, contrast: 0 } })
+    assert a.has_card() && a.look().axes is .None && a.hot_axis() is .None
+}
+
+test "an axis that was moved goes along with the picture, and a new image starts from the middle" {
+    let a = mirrored(1.0)
+    a.tools.symmetry = a.tools.symmetry.with_axis(true, 20, 40, 30)
+    assert a.doc.resize_canvas(50, 30, pix.Pivot { x: 2, y: 1 })
+    if a.doc.take_shift() is .Some(s) { a.follow_size(s) }
+    assert a.tools.symmetry.x2 == .Some(40)
+    // Not in the middle of a stroke.
+    let (x, y) = middle_of(a, 3, 4)
+    send(mut a, .Down { button: .Left, x, y, mods: NONE })
+    send(mut a, .ToggleSymmetry { across: false })
+    assert !a.tools.symmetry.down
+    send(mut a, .Up { button: .Left, x, y, mods: NONE })
+    a.show(pix.Document.new(8, 8), .None)
+    assert a.tools.symmetry == pix.Symmetry { across: true }
+}
+
+test "the buttons, the keys and the View menu switch symmetry" {
+    let a = editor(1.0)
+    let scene = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    let tools = ui.key("window").child("frame").child("middle").child("tools").child("items")
+    // Both buttons fit in the smallest window.
+    for key in ["across", "down"] { assert scene.rect_of(tools.child(key)) is .Some(r) && r.y + r.h <= 640.0 - STATUS_H }
+    click(mut scene, mut a, mut sh, tools.child("across").child("hit"))
+    assert a.tools.symmetry == pix.Symmetry { across: true }
+    click(mut scene, mut a, mut sh, tools.child("down").child("hit"))
+    assert a.tools.symmetry == pix.Symmetry { across: true, down: true }
+
+    scene.input_with(mut a, .Move { x: 300.0, y: 300.0 }, paint, act)
+    for (key, shift, want) in [(115u32, false, pix.Symmetry { down: true }), (83u32, true, pix.Symmetry {}), (83u32, false, pix.Symmetry { across: true })] {
+        scene.input_with(mut a, .Key { key: letter(key), mods: ui.Mods { shift } }, paint, act)
+        assert a.tools.symmetry == want
+    }
+    for (item, want) in [(48u64, pix.Symmetry {}), (49u64, pix.Symmetry { down: true })] {
+        click(mut scene, mut a, mut sh, ui.key("window").child("frame").child("top").child("menus").child("View"))
+        let groups = menu_groups(a)
+        assert groups[3][0].ticked == a.tools.symmetry.across && groups[3][1].ticked == a.tools.symmetry.down
+        click(mut scene, mut a, mut sh, ui.key("window").child("menu").child("frame").child("list").child("item").index(item).child("hit"))
+        assert a.tools.symmetry == want && a.menu is .Closed
+    }
+    scene.close()
+}

@@ -47,14 +47,21 @@ fn tool_bar(mut v: ui.View<Msg>, a: App) {
         }
         v.col("items", ui.Box { w: .Fill, h: .Fill, gap: TOOL_GAP }) { mut v =>
             for i in 0..items.len() {
-                if i == PAINT_TOOLS {
-                    let around = v.style(ui.Style { pad: ui.Insets.xy(8.0, (TOOL_BREAK - TOOL_GAP - 1.0) * 0.5) })
-                    v.col("break", ui.Box { style: around, w: .Fill, h: .Fixed { pt: TOOL_BREAK - TOOL_GAP } }) { mut v => line_h(mut v, "line") }
-                }
+                if i == PAINT_TOOLS { tool_break(mut v, "break") }
                 tool_button(mut v, a, items[i], i == chosen)
             }
+            tool_break(mut v, "end")
+            let s = a.tools.symmetry
+            icon_button(mut v, a, "across", TOOL_PT, .Mirror { across: true }, s.across, true, Hint { text: a.tr("Left-right symmetry"), keys: "S", below: false }, Msg.ToggleSymmetry { across: true })
+            icon_button(mut v, a, "down", TOOL_PT, .Mirror { across: false }, s.down, true, Hint { text: a.tr("Top-bottom symmetry"), keys: "Shift+S", below: false }, Msg.ToggleSymmetry { across: false })
         }
     }
+}
+
+/// A line between groups of tools.
+fn tool_break(mut v: ui.View<Msg>, key: str) {
+    let around = v.style(ui.Style { pad: ui.Insets.xy(8.0, (TOOL_BREAK - TOOL_GAP - 1.0) * 0.5) })
+    v.col(key, ui.Box { style: around, w: .Fill, h: .Fixed { pt: TOOL_BREAK - TOOL_GAP } }) { mut v => line_h(mut v, "line") }
 }
 
 fn tool_button(mut v: ui.View<Msg>, a: App, item: ToolItem, on: bool) {

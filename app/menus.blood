@@ -161,6 +161,10 @@ fn english_groups(a: App) -> Vec<Vec<MenuItem>> {
                 MenuItem { label: "Tile horizontally", ticked: a.tools.tiling.across, msg: .ToggleTiling { across: true } },
                 MenuItem { label: "Tile vertically", ticked: a.tools.tiling.down, msg: .ToggleTiling { across: false } },
             ],
+            [
+                MenuItem { label: "Left-right symmetry", keys: "S", ticked: a.tools.symmetry.across, msg: .ToggleSymmetry { across: true } },
+                MenuItem { label: "Top-bottom symmetry", keys: "Shift+S", ticked: a.tools.symmetry.down, msg: .ToggleSymmetry { across: false } },
+            ],
             // Each language has its own name, so that it's found by those who don't know the other one.
             [
                 MenuItem { label: "Language of the system", ticked: a.language == .System, msg: .SetLanguage { language: .System } },

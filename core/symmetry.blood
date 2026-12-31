@@ -1,0 +1,82 @@
+/// Symmetry: what's painted on one side of an axis is painted on the other side too, mirrored.
+namespace pix
+
+/// Which sides mirror each other, and where the axes between them are.
+@derive(Copy, Eq, Show)
+pub struct Symmetry {
+    /// Left and right mirror each other, so the axis is upright.
+    across: bool = false
+    /// Top and bottom do.
+    down: bool = false
+    /// The axes in half pixels from the left and from the top edge of the image, or none for its middle.
+    x2: Option<i64> = .None
+    y2: Option<i64> = .None
+}
+
+/// The upright axis if `across`, or else the level one, in half pixels. Also when it's not in use.
+pub fn Symmetry.axis(s: Symmetry, across: bool, w: i64, h: i64) -> i64 { if across { s.x2 ?? w } else { s.y2 ?? h } }
+
+/// `r` and its mirror images, on an image of `w` by `h`. The ones that there aren't are empty.
+fn Symmetry.mirrored(s: Symmetry, r: Rect, w: i64, h: i64) -> [Rect; 4] {
+    let none = Rect {}
+    if r.is_empty() { return [none, none, none, none] }
+    let (a, b) = (s.axis(true, w, h), s.axis(false, w, h))
+    let beside = Rect { x0: a - r.x1, x1: a - r.x0, ..r }
+    let below = Rect { y0: b - r.y1, y1: b - r.y0, ..r }
+    let across = Rect { y0: below.y0, y1: below.y1, ..beside }
+    [r, if s.across { beside } else { none }, if s.down { below } else { none }, if s.across && s.down { across } else { none }]
+}
+
+/// Puts an axis `at` half pixels from the edge. There's always something on both of its sides.
+pub fn Symmetry.with_axis(s: Symmetry, across: bool, at: i64, w: i64, h: i64) -> Symmetry {
+    let side = if across { w } else { h }
+    let on = std.num.clamp(at, 1i64, side * 2 - 1)
+    let kept: Option<i64> = if on == side { .None } else { .Some(on) }
+    if across { Symmetry { x2: kept, ..s } } else { Symmetry { y2: kept, ..s } }
+}
+
+/// The same with an axis dragged by `by` pixels. It stops at the middle when it's within `near` pixels of that.
+pub fn Symmetry.dragged(s: Symmetry, across: bool, by: f64, near: f64, w: i64, h: i64) -> Symmetry {
+    let side = if across { w } else { h }
+    let at = s.axis(across, w, h) + (by * 2.0).round().to_i64()
+    s.with_axis(across, if (at - side).abs().to_f64() * 0.5 <= near { side } else { at }, w, h)
+}
+
+/// The same after the picture has moved as `k` says and the image has become `w` by `h`. An axis that was put somewhere stays
+/// there on the picture, and one in the middle stays in the middle.
+pub fn Symmetry.follow(s: Symmetry, k: Shift, w: i64, h: i64) -> Symmetry {
+    let out = s
+    if s.x2 is .Some(x) { out = out.with_axis(true, (k.x * 2.0 + x.to_f64() * k.across).round().to_i64(), w, h) }
+    if s.y2 is .Some(y) { out = out.with_axis(false, (k.y * 2.0 + y.to_f64() * k.down).round().to_i64(), w, h) }
+    out
+}
+
+// ---- On the screen
+
+/// Points between the image and an axis's handle.
+priv const HANDLE_PT: f64 = 14.0
+
+/// The axes as the canvas shows them. `hot` is the one whose handle is under the pointer, as `across`.
+@derive(Copy, Eq)
+pub struct Axes { symmetry: Symmetry, hot: Option<bool> = .None }
+
+/// Where an axis runs on the screen: from the left edge if `across`, or else from the top.
+fn Symmetry.place(s: Symmetry, across: bool, w: i64, h: i64, pose: Pose) -> f64 {
+    (if across { pose.x } else { pose.y }) + s.axis(across, w, h).to_f64() * 0.5 * pose.zoom
+}
+
+/// The middle of an axis's handle. It's above the image or to the left of it, or at the edge of the canvas if there's no room.
+fn Symmetry.handle(s: Symmetry, across: bool, w: i64, h: i64, pose: Pose, scale: f64) -> Spot {
+    let at = s.place(across, w, h, pose)
+    let beside = std.num.max((if across { pose.y } else { pose.x }) - HANDLE_PT * scale, EDGE_PT * scale)
+    if across { Spot { x: at, y: beside } } else { Spot { x: beside, y: at } }
+}
+
+/// The axis whose handle a press at `x`, `y` on the screen takes, as `across`.
+pub fn Symmetry.handle_at(s: Symmetry, x: f64, y: f64, w: i64, h: i64, pose: Pose, scale: f64) -> Option<bool> {
+    for (on, across) in [(s.across, true), (s.down, false)] {
+        let at = s.handle(across, w, h, pose, scale)
+        if on && (at.x - x).hypot(at.y - y) <= REACH_PT * scale { return .Some(across) }
+    }
+    .None
+}

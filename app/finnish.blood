@@ -62,6 +62,8 @@ Tile grid | Ruutuverkko
 Tile grid size… | Ruutuverkon koko…
 Tile horizontally | Toista vaakasuunnassa
 Tile vertically | Toista pystysuunnassa
+Left-right symmetry | Symmetria vasen–oikea
+Top-bottom symmetry | Symmetria ylä–ala
 Language of the system | Järjestelmän kieli
 
 # Tools and their options

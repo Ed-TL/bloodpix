@@ -91,6 +91,8 @@ fn shortcuts(mut v: ui.View<Msg>) {
     tool_key(mut v, 120u32, false, Msg.SwapColors)
     tool_key(mut v, 104u32, true, Msg.Flip { across: true })
     tool_key(mut v, 118u32, true, Msg.Flip { across: false })
+    tool_key(mut v, 115u32, false, Msg.ToggleSymmetry { across: true })
+    tool_key(mut v, 115u32, true, Msg.ToggleSymmetry { across: false })
     v.key(letter(109u32), ctrl, Msg.MergeLayers)
     v.key(letter(120u32), ctrl, Msg.Cut)
     v.key(letter(99u32), ctrl, Msg.Copy)
