@@ -1,0 +1,8 @@
+/// `pix`: the editing engine. No window, clock or files: bytes and gestures in, pixels and bytes out.
+Package {
+    name: "pix"
+    src: "."
+    deps: [Dep { name: "image", source: .Blood, caps: [] }]
+    caps: []
+    test_caps: [.Fs]
+}

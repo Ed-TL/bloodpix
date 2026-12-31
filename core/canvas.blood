@@ -1,0 +1,427 @@
+/// Draws the canvas area: the blended image at any zoom, the checkerboard behind it, the pixel grid and the brush.
+/// Keeps its pixels between frames and redraws only what changed.
+namespace pix
+
+/// The brush under the pointer. `tint` is the colour it would paint, or none for tools that don't paint.
+@derive(Copy, Eq)
+pub struct Cursor { at: Point, brush: Brush, tint: Option<Color> }
+
+/// Everything besides the document that the canvas's look depends on. `scale` is screen pixels per point.
+@derive(Copy, Eq)
+pub struct Look { pose: Pose, scale: f64 = 1.0, grid: bool = false, cursor: Option<Cursor> = .None }
+
+pub struct Canvas {
+    w: i64 = 0
+    h: i64 = 0
+    /// `w` by `h` RGBA pixels, ready to upload.
+    bytes: Vec<u8> = []
+    priv look: Look = Look { pose: Pose {} }
+    /// The blended image, then halved copies of it for zooming out. Those are made when first needed.
+    priv levels: Vec<Image> = []
+    priv shade: Vec<u32> = []
+    priv shade_px: i64 = 0
+    priv line: Vec<u32> = []
+    priv columns: Vec<u64> = []
+    priv checks: Vec<u32> = []
+    priv rules: Vec<bool> = []
+}
+
+/// An empty canvas. The first `draw` gives it its size.
+pub fn Canvas.new() -> Canvas { Canvas {} }
+
+/// Around the image. The window's own fill behind the canvas is the same.
+pub const BACKDROP: u32 = 0xff181413u32
+priv const CHECK_DARK: u32 = 0xff3d3633u32
+priv const CHECK_LIGHT: u32 = 0xff544a47u32
+priv const CHECK_PT: f64 = 8.0
+priv const SHADOW_PT: f64 = 14.0
+priv const SHADOW_ALPHA: f64 = 0.45
+/// The zoom from which the grid shows. Below it, lines would cover too much of each pixel.
+priv const GRID_ZOOM: f64 = 5.0
+
+/// `a` moved towards `b` by `t` of 256, channel by channel. The result is opaque.
+@inline
+fn mix(a: u32, b: u32, t: u32) -> u32 {
+    let rb = ((a & 0xff00ffu32) * (256u32 - t) + (b & 0xff00ffu32) * t) >> 8u32
+    let g = ((a & 0xff00u32) * (256u32 - t) + (b & 0xff00u32) * t) >> 8u32
+    (rb & 0xff00ffu32) | (g & 0xff00u32) | 0xff000000u32
+}
+
+/// `p` over an opaque colour.
+@inline
+fn over(under: u32, p: u32) -> u32 {
+    let a = p >> 24u32
+    mix(under, p, a + (a >> 7u32))
+}
+
+/// Black or white, whichever stands out from `c`.
+@inline
+fn contrast(c: u32) -> u32 {
+    let light = (c & 255u32) * 77u32 + ((c >> 8u32) & 255u32) * 151u32 + ((c >> 16u32) & 255u32) * 28u32
+    if light >= 32768u32 { 0xff000000u32 } else { 0xffffffffu32 }
+}
+
+/// Blends the visible layers of `r` into `out`.
+fn flatten(d: Document, r: Rect, mut out: Image) {
+    out.erase(r)
+    let first = true
+    for l in d.layers {
+        if !l.visible || l.opacity == 0u8 { continue }
+        let opacity = l.opacity.to_u32()
+        for y in r.y0..r.y1 {
+            let from = out.index(r.x0, y)
+            let to = out.index(r.x1, y)
+            if first && opacity == 255u32 {
+                for i in from..to {
+                    let p = l.image.px[i]
+                    out.px[i] = if p >> 24u32 == 0u32 { 0u32 } else { p }
+                }
+            } else {
+                for i in from..to {
+                    let p = l.image.px[i]
+                    if p >> 24u32 != 0u32 { out.px[i] = blend_over(out.px[i], p, opacity) }
+                }
+            }
+        }
+        first = false
+    }
+}
+
+/// The average of four pixels, where clear ones add no colour.
+fn average(p: [u32; 4]) -> u32 {
+    if p[0] == p[1] && p[0] == p[2] && p[0] == p[3] { return p[0] }
+    let a: u32 = 0
+    let r: u32 = 0
+    let g: u32 = 0
+    let b: u32 = 0
+    for c in p {
+        let w = c >> 24u32
+        a += w
+        r += (c & 255u32) * w
+        g += ((c >> 8u32) & 255u32) * w
+        b += ((c >> 16u32) & 255u32) * w
+    }
+    if a == 0u32 { return 0u32 }
+    let half = a / 2u32
+    ((r + half) / a) | (((g + half) / a) << 8u32) | (((b + half) / a) << 16u32) | (((a + 2u32) / 4u32) << 24u32)
+}
+
+/// Redraws part `r` of `half` from the level twice its size.
+fn halve(full: Image, r: Rect, mut half: Image) {
+    for y in r.y0..r.y1 {
+        let y0 = y * 2
+        let y1 = std.num.min(y0 + 1, full.h - 1)
+        for x in r.x0..r.x1 {
+            let x0 = x * 2
+            let x1 = std.num.min(x0 + 1, full.w - 1)
+            let four: [u32; 4] = [
+                full.px[full.index(x0, y0)], full.px[full.index(x1, y0)]
+                full.px[full.index(x0, y1)], full.px[full.index(x1, y1)]
+            ]
+            let at = half.index(x, y)
+            half.px[at] = average(four)
+        }
+    }
+}
+
+/// Brings the blended image up to date in `r`, and the halved copies that exist with it.
+fn Canvas.refresh(mut c: Canvas, d: Document, r: Rect) {
+    flatten(d, r, mut c.levels[0])
+    let part = r
+    for i in 1u64..c.levels.len() {
+        part = Rect { x0: part.x0 / 2, y0: part.y0 / 2, x1: (part.x1 + 1) / 2, y1: (part.y1 + 1) / 2 }
+        let half = std.mem.replace(mut c.levels[i], Image { w: 0, h: 0, px: [] })
+        halve(c.levels[i - 1u64], part, mut half)
+        c.levels[i] = move half
+    }
+}
+
+/// The halved copy to draw from at `zoom`, made now if it doesn't exist.
+fn Canvas.level_for(mut c: Canvas, zoom: f64) -> u64 {
+    let level: u64 = 0
+    let z = zoom
+    while z <= 0.5 && c.levels[level].w > 1 && c.levels[level].h > 1 {
+        if level + 1u64 == c.levels.len() {
+            let half = Image.new((c.levels[level].w + 1) / 2, (c.levels[level].h + 1) / 2)
+            halve(c.levels[level], half.bounds(), mut half)
+            c.levels.push(move half)
+        }
+        level += 1u64
+        z *= 2.0
+    }
+    level
+}
+
+/// The first screen pixel of image column or row `i`: the first whose middle is past the image pixel's edge.
+@inline
+fn edge(origin: f64, zoom: f64, i: i64) -> i64 { (origin + i.to_f64() * zoom - 0.5).ceil().to_i64() }
+
+/// The screen pixels that show part `r` of the image.
+fn on_screen(p: Pose, r: Rect) -> Rect {
+    Rect { x0: edge(p.x, p.zoom, r.x0), y0: edge(p.y, p.zoom, r.y0), x1: edge(p.x, p.zoom, r.x1), y1: edge(p.y, p.zoom, r.y1) }
+}
+
+/// Where the brush shows. One pixel wider than the brush, which is at least a pixel however far out the zoom is.
+fn cursor_area(look: Look) -> Rect {
+    let .Some(k) = look.cursor else { return Rect {} }
+    let low = k.brush.low()
+    let r = on_screen(look.pose, Rect { x0: k.at.x + low, y0: k.at.y + low, x1: k.at.x + low + k.brush.size, y1: k.at.y + low + k.brush.size })
+    Rect { x0: r.x0 - 1, y0: r.y0 - 1, x1: r.x1 + 1, y1: r.y1 + 1 }
+}
+
+/// Brings the canvas up to date. False if nothing changed, so there's nothing to upload.
+pub fn Canvas.draw(mut c: Canvas, mut d: Document, w: i64, h: i64, look: Look) -> bool requires w > 0 && h > 0 {
+    let all = w != c.w || h != c.h || c.levels.is_empty()
+        || look.pose != c.look.pose || look.scale != c.look.scale || look.grid != c.look.grid
+    let damage = d.take_damage()
+    let changed = Rect {}
+    if c.levels.is_empty() || c.levels[0].w != d.w || c.levels[0].h != d.h { damage = .All }
+    match damage {
+        .None => ()
+        .Region { rect } => {
+            c.refresh(d, rect)
+            changed = rect
+        }
+        .All => {
+            c.levels.clear()
+            c.levels.push(Image.new(d.w, d.h))
+            c.refresh(d, Rect { x0: 0, y0: 0, x1: d.w, y1: d.h })
+            all = true
+        }
+    }
+    if !all && changed.is_empty() && look.cursor == c.look.cursor { return false }
+
+    if w != c.w || h != c.h {
+        c.w = w
+        c.h = h
+        c.bytes = Vec.filled<u8>((w * h * 4).to_u64(), 0u8)
+        c.line = Vec.filled<u32>(w.to_u64(), 0u32)
+        c.columns = Vec.filled<u64>(w.to_u64(), 0u64)
+        c.checks = Vec.filled<u32>(w.to_u64(), 0u32)
+        c.rules = Vec.filled<bool>(w.to_u64(), false)
+    }
+    c.make_shade((SHADOW_PT * look.scale).round().to_i64())
+    let old = cursor_area(c.look)
+    c.look = look
+    let level = c.level_for(look.pose.zoom)
+    if all {
+        c.redraw(d, level, Rect { x0: 0, y0: 0, x1: w, y1: h })
+    } else {
+        // Halved copies spread a change to whole blocks.
+        let block = 1i64 << level.to_i64()
+        let spread = Rect {
+            x0: changed.x0 / block * block, y0: changed.y0 / block * block
+            x1: (changed.x1 + block - 1) / block * block, y1: (changed.y1 + block - 1) / block * block
+        }
+        if !changed.is_empty() {
+            let r = on_screen(look.pose, spread)
+            c.redraw(d, level, Rect { x0: r.x0 - 1, y0: r.y0 - 1, x1: r.x1 + 1, y1: r.y1 + 1 })
+        }
+        // The old brush goes, and the area under the new one must be clean before it's tinted.
+        c.redraw(d, level, old)
+        c.redraw(d, level, cursor_area(look))
+    }
+    c.draw_cursor()
+    true
+}
+
+/// The shadow's colours by distance from the image across and down, up to `size` pixels.
+fn Canvas.make_shade(mut c: Canvas, size: i64) {
+    let px = std.num.max(size, 1i64)
+    if c.shade_px == px { return }
+    c.shade_px = px
+    c.shade = []
+    for dy in 0i64..px + 1 {
+        for dx in 0i64..px + 1 {
+            let far = dx.to_f64().hypot(dy.to_f64()) / px.to_f64()
+            let t = std.num.clamp(1.0 - far, 0.0f64, 1.0f64)
+            let dark = t * t * (3.0 - 2.0 * t) * SHADOW_ALPHA * 256.0
+            c.shade.push(mix(BACKDROP, 0xff000000u32, dark.to_u32()))
+        }
+    }
+}
+
+/// How far screen position `at` is outside `from..to`, up to `most`.
+@inline
+fn outside(at: i64, from: i64, to: i64, most: i64) -> i64 {
+    let far = if at < from { from - at } else if at >= to { at - to + 1 } else { 0i64 }
+    std.num.min(far, most)
+}
+
+/// Copies `line[from..to]` to where `bytes` holds that part of a row starting at `row`.
+fn put_line(mut bytes: Vec<u8>, line: Vec<u32>, row: u64, from: u64, to: u64) {
+    let x = from
+    let dst = bytes.view_of_mut()
+    let src = line.view_of()
+    while x + 8u64 <= to {
+        std.simd.u32x8.store(std.simd.u32x8.load_slice(src, x), mut dst, row + x * 4u64)
+        x += 8u64
+    }
+    while x < to {
+        let p = src[x]
+        let at = row + x * 4u64
+        dst[at] = (p & 255u32).to_u8()
+        dst[at + 1u64] = ((p >> 8u32) & 255u32).to_u8()
+        dst[at + 2u64] = ((p >> 16u32) & 255u32).to_u8()
+        dst[at + 3u64] = (p >> 24u32).to_u8()
+        x += 1u64
+    }
+}
+
+/// The side of a checker on the screen: about `CHECK_PT` points, but always image pixels doubled or halved, so that
+/// the edges of the two never cross.
+fn checker(zoom: f64, scale: f64) -> f64 {
+    let want = CHECK_PT * scale
+    let side = zoom
+    while side > want * 1.4 { side *= 0.5 }
+    while side <= want * 0.7 { side *= 2.0 }
+    side
+}
+
+/// Draws part `area` of the screen from one level of the image, without the brush.
+fn Canvas.redraw(mut c: Canvas, d: Document, level: u64, area: Rect) {
+    let r = area.clip(c.w, c.h)
+    if r.is_empty() { return }
+    let pose = c.look.pose
+    let img = on_screen(pose, Rect { x0: 0, y0: 0, x1: d.w, y1: d.h })
+    let zoom = pose.zoom * (1i64 << level.to_i64()).to_f64()
+    let lw = c.levels[level].w
+    let lh = c.levels[level].h
+    let grid = c.look.grid && pose.zoom >= GRID_ZOOM
+    let check = checker(pose.zoom, c.look.scale)
+    let from = r.x0.to_u64()
+    let to = r.x1.to_u64()
+
+    // Which image column and which checker each screen column shows.
+    let in0 = std.num.max(r.x0, img.x0)
+    let in1 = std.num.max(in0, std.num.min(r.x1, img.x1))
+    let before: i64 = if in0 > img.x0 { ((in0.to_f64() - 0.5 - pose.x) / zoom).floor().to_i64() } else { -1 }
+    for x in in0..in1 {
+        let i = std.num.clamp(((x.to_f64() + 0.5 - pose.x) / zoom).floor().to_i64(), 0i64, lw - 1)
+        c.columns[x.to_u64()] = i.to_u64()
+        c.rules[x.to_u64()] = i != before
+        before = i
+        c.checks[x.to_u64()] = if ((x.to_f64() + 0.5 - pose.x) / check).floor().to_i64() % 2 == 0 { 0u32 } else { 0xffffffffu32 }
+    }
+
+    // Rows that show the same image row look the same, apart from the checkers. Each kind is drawn once and copied.
+    let drawn: [i64; 2] = [-1, -1]
+    let drawn_row: [i64; 2] = [-1, -1]
+    let last_row: i64 = -1
+    if r.y0 > img.y0 { last_row = std.num.clamp(((r.y0.to_f64() - 0.5 - pose.y) / zoom).floor().to_i64(), 0i64, lh - 1) }
+    for y in r.y0..r.y1 {
+        let at = (y * c.w * 4).to_u64()
+        let dy = outside(y, img.y0, img.y1, c.shade_px)
+        let shades = (dy * (c.shade_px + 1)).to_u64()
+        if dy > 0 {
+            for x in r.x0..r.x1 {
+                c.line[x.to_u64()] = c.shade[shades + outside(x, img.x0, img.x1, c.shade_px).to_u64()]
+            }
+            put_line(mut c.bytes, c.line, at, from, to)
+            continue
+        }
+        let row = std.num.clamp(((y.to_f64() + 0.5 - pose.y) / zoom).floor().to_i64(), 0i64, lh - 1)
+        let kind = (std.num.max(((y.to_f64() + 0.5 - pose.y) / check).floor().to_i64(), 0i64) % 2).to_u64()
+        let ruled = grid && row != last_row
+        last_row = row
+        if !ruled && drawn_row[kind] == row {
+            c.bytes.copy_within(at + from * 4u64, (drawn[kind] * c.w * 4).to_u64() + from * 4u64, (to - from) * 4u64)
+            continue
+        }
+        for x in r.x0..in0 { c.line[x.to_u64()] = c.shade[outside(x, img.x0, img.x1, c.shade_px).to_u64()] }
+        for x in in1..r.x1 { c.line[x.to_u64()] = c.shade[outside(x, img.x0, img.x1, c.shade_px).to_u64()] }
+        let base = (row * lw).to_u64()
+        let flip: u32 = if kind == 0u64 { 0u32 } else { 0xffffffffu32 }
+        let seen: u32 = 0
+        let dark = CHECK_DARK
+        let light = CHECK_LIGHT
+        for i in in0.to_u64()..in1.to_u64() {
+            let p = c.levels[level].px[base + c.columns[i]]
+            if p != seen {
+                seen = p
+                let solid = p >= 0xff000000u32
+                dark = if solid { p } else { over(CHECK_DARK, p) }
+                light = if solid { p } else { over(CHECK_LIGHT, p) }
+            }
+            let m = c.checks[i] ^ flip
+            c.line[i] = (dark & m) | (light & (m ^ 0xffffffffu32))
+        }
+        if grid {
+            for i in in0.to_u64()..in1.to_u64() {
+                if ruled || c.rules[i] { c.line[i] = rule(c.line[i]) }
+            }
+        }
+        c.tint_line(y, in0, in1)
+        put_line(mut c.bytes, c.line, at, from, to)
+        if !ruled {
+            drawn[kind] = y
+            drawn_row[kind] = row
+        }
+    }
+}
+
+/// Tints the part of the line under the brush, where it's over the image.
+fn Canvas.tint_line(mut c: Canvas, y: i64, in0: i64, in1: i64) {
+    let .Some(k) = c.look.cursor else { return }
+    let .Some(tint) = k.tint else { return }
+    let r = ((y.to_f64() + 0.5 - c.look.pose.y) / c.look.pose.zoom).floor().to_i64() - k.at.y - k.brush.low()
+    if r < 0 || r >= k.brush.size { return }
+    let s = brush_row(c.look, k, r)
+    for x in std.num.max(s.x0, in0)..std.num.min(s.x1, in1) {
+        c.line[x.to_u64()] = mix(c.line[x.to_u64()], tint.bits, 128u32)
+    }
+}
+
+/// A grid line over `c`: lighter on dark pixels and darker on light ones, so that it always shows.
+@inline
+fn rule(c: u32) -> u32 { mix(c, contrast(c), 46u32) }
+
+/// Where brush row `r` shows. At least one pixel, however far out the zoom is.
+fn brush_row(look: Look, k: Cursor, r: i64) -> Rect {
+    let inset = k.brush.inset(r)
+    let x = k.at.x + k.brush.low()
+    let y = k.at.y + k.brush.low() + r
+    let s = on_screen(look.pose, Rect { x0: x + inset, y0: y, x1: x + k.brush.size - inset, y1: y + 1 })
+    Rect { x0: s.x0, y0: s.y0, x1: std.num.max(s.x1, s.x0 + 1), y1: std.num.max(s.y1, s.y0 + 1) }
+}
+
+/// Makes the pixels of `r` on the screen stand out from what's there.
+fn Canvas.mark(mut c: Canvas, r: Rect) {
+    let on = r.clip(c.w, c.h)
+    for y in on.y0..on.y1 {
+        for x in on.x0..on.x1 {
+            let at = ((y * c.w + x) * 4).to_u64()
+            let p = c.bytes[at].to_u32() | (c.bytes[at + 1u64].to_u32() << 8u32) | (c.bytes[at + 2u64].to_u32() << 16u32)
+            p = mix(p, contrast(p), 190u32)
+            c.bytes[at] = (p & 255u32).to_u8()
+            c.bytes[at + 1u64] = ((p >> 8u32) & 255u32).to_u8()
+            c.bytes[at + 2u64] = ((p >> 16u32) & 255u32).to_u8()
+        }
+    }
+}
+
+/// Outlines the brush, just inside its edge. Its rows differ in width, so each marks only what its neighbours leave open.
+fn Canvas.draw_cursor(mut c: Canvas) {
+    let .Some(k) = c.look.cursor else { return }
+    let above = Rect {}
+    for r in 0i64..k.brush.size {
+        let now = brush_row(c.look, k, r)
+        let below = if r + 1 < k.brush.size { brush_row(c.look, k, r + 1) } else { Rect {} }
+        c.mark(Rect { x1: now.x0 + 1, ..now })
+        if now.x1 - 1 > now.x0 { c.mark(Rect { x0: now.x1 - 1, ..now }) }
+        let inner = Rect { x0: now.x0 + 1, y0: now.y0, x1: now.x1 - 1, y1: now.y0 + 1 }
+        c.mark_open(inner, above)
+        if now.y1 - 1 > now.y0 { c.mark_open(Rect { y0: now.y1 - 1, y1: now.y1, ..inner }, below) }
+        above = now
+    }
+}
+
+/// Marks the part of a one pixel high strip that `cover` doesn't span.
+fn Canvas.mark_open(mut c: Canvas, strip: Rect, cover: Rect) {
+    if cover.is_empty() {
+        c.mark(strip)
+        return
+    }
+    c.mark(Rect { x1: std.num.min(strip.x1, cover.x0), ..strip })
+    c.mark(Rect { x0: std.num.max(strip.x0, cover.x1), ..strip })
+}

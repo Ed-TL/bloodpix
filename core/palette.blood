@@ -1,0 +1,38 @@
+/// The starting palette, and the edits the palette panel makes.
+namespace pix
+
+/// vkpix's 24 colours, in its order.
+pub fn default_palette() -> Vec<Color> {
+    let rgb: [u32; 24] = [
+        0x111216u32, 0x2d3038u32, 0x525660u32, 0x80848eu32, 0xb4b8c0u32, 0xf5f5f7u32,
+        0xd63031u32, 0xeb5e28u32, 0xf59120u32, 0xfcbf49u32, 0xffde59u32, 0xa6d14au32,
+        0x58b054u32, 0x27ae60u32, 0x20b2aau32, 0x2d9cdbu32, 0x2e86deu32, 0x4f5dd6u32,
+        0x7e57c2u32, 0xab47bcu32, 0xe056a2u32, 0x8b5e3cu32, 0xc49468u32, 0xf0c4a0u32,
+    ]
+    let out: Vec<Color> = []
+    for c in rgb {
+        out.push(Color.rgba((c >> 16u32).to_u8(), ((c >> 8u32) & 255u32).to_u8(), (c & 255u32).to_u8(), 255u8))
+    }
+    out
+}
+
+/// Where `c` is in the palette.
+pub fn palette_find(palette: [Color], c: Color) -> Option<u64> {
+    for i in 0u64..palette.len { if palette[i] == c { return .Some(i) } }
+    .None
+}
+
+/// The palette with the colour at `from` taken out and put back at `to`.
+pub fn palette_moved(palette: [Color], from: u64, to: u64) -> Vec<Color>
+    requires from < palette.len && to < palette.len
+{
+    let out = Vec.with_capacity<Color>(palette.len)
+    let moved = palette[from]
+    for i in 0u64..palette.len {
+        if i == from { continue }
+        if out.len() == to { out.push(moved) }
+        out.push(palette[i])
+    }
+    if out.len() < palette.len { out.push(moved) }
+    out
+}

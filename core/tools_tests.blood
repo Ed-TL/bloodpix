@@ -1,0 +1,294 @@
+namespace pix
+
+const INK: Color = Color { bits: 0xff1ec8c8u32 }
+
+fn pt(x: i64, y: i64) -> Point { Point { x, y } }
+
+/// Presses at `a`, drags to `b` and lets go.
+fn draw(mut t: Tools, mut d: Document, a: Point, b: Point, shift: bool) {
+    assert t.press(mut d, a, false, shift) == .Started
+    t.drag(mut d, b, shift)
+    t.release(mut d, b, shift)
+    assert !t.active()
+}
+
+fn painted(d: Document) -> u64 {
+    let n: u64 = 0
+    for p in d.layers[d.active].image.px { if p != 0u32 { n += 1u64 } }
+    n
+}
+
+test "the default foreground is the first palette colour" {
+    assert Tools {}.fg == default_palette()[0] && default_palette().len() == 24u64
+}
+
+test "a pencil drag has no gaps and is one undo step" {
+    let d = Document.new(12, 12)
+    let t = Tools { fg: INK }
+    draw(mut t, mut d, pt(0, 0), pt(11, 11), false)
+    for i in 0i64..12 { assert d.pixel(i, i) == INK }
+    assert painted(d) == 12u64 && d.history.undo.len() == 1u64
+    assert d.undo() && painted(d) == 0u64
+}
+
+test "Shift joins a stroke to the last one, also from pencil to eraser" {
+    let d = Document.new(12, 12)
+    let t = Tools { fg: INK }
+    draw(mut t, mut d, pt(0, 0), pt(0, 0), true)
+    assert painted(d) == 1u64
+    draw(mut t, mut d, pt(11, 11), pt(11, 11), true)
+    assert painted(d) == 12u64 && d.history.undo.len() == 2u64
+    t.tool = .Eraser
+    draw(mut t, mut d, pt(2, 2), pt(2, 2), false)
+    draw(mut t, mut d, pt(9, 9), pt(9, 9), true)
+    for i in 2i64..10 { assert d.pixel(i, i) == CLEAR }
+    assert d.pixel(1, 1) == INK && d.pixel(10, 10) == INK
+    assert d.undo() && d.pixel(5, 5) == INK
+}
+
+test "a cancelled stroke is not joined to" {
+    let d = Document.new(8, 1)
+    let t = Tools { fg: INK }
+    draw(mut t, mut d, pt(0, 0), pt(0, 0), false)
+    assert t.press(mut d, pt(7, 0), false, false) == .Started
+    t.cancel(mut d)
+    assert painted(d) == 1u64 && !t.active()
+    draw(mut t, mut d, pt(3, 0), pt(3, 0), true)
+    assert painted(d) == 4u64
+}
+
+test "round and square brushes" {
+    let d = Document.new(8, 8)
+    let t = Tools { fg: INK }
+    t.set_brush_size(3)
+    draw(mut t, mut d, pt(4, 4), pt(4, 4), false)
+    assert painted(d) == 5u64 && d.pixel(3, 4) == INK && d.pixel(3, 3) == CLEAR
+    t.brush.round = false
+    draw(mut t, mut d, pt(4, 4), pt(4, 4), false)
+    assert painted(d) == 9u64 && d.pixel(5, 5) == INK
+    t.set_brush_size(99)
+    assert t.brush.size == 32
+}
+
+test "the second button paints with the background colour" {
+    let d = Document.new(4, 4)
+    let t = Tools { fg: INK, bg: WHITE }
+    assert t.press(mut d, pt(2, 1), true, false) == .Started
+    t.release(mut d, pt(2, 1), false)
+    assert d.pixel(2, 1) == WHITE
+    t.swap_colors()
+    assert t.fg == WHITE && t.bg == INK
+}
+
+test "a line follows the drag, and only its last shape stays" {
+    let d = Document.new(10, 10)
+    let t = Tools { fg: INK, tool: .Line }
+    dot(mut d, 9, 0, RED)
+    assert t.press(mut d, pt(0, 0), false, false) == .Started
+    t.drag(mut d, pt(9, 0), false)
+    assert d.pixel(9, 0) == INK
+    t.drag(mut d, pt(0, 9), false)
+    assert d.pixel(9, 0) == RED && d.pixel(5, 0) == CLEAR && d.pixel(0, 9) == INK
+    t.release(mut d, pt(0, 9), false)
+    assert painted(d) == 11u64 && d.history.undo.len() == 2u64
+    assert d.undo() && painted(d) == 1u64 && d.pixel(9, 0) == RED
+}
+
+test "Shift keeps lines straight and shapes square" {
+    let d = Document.new(12, 12)
+    let t = Tools { fg: INK, tool: .Line }
+    draw(mut t, mut d, pt(0, 0), pt(10, 1), true)
+    assert d.pixel(10, 0) == INK && d.pixel(10, 1) == CLEAR
+    assert snap_direction(pt(5, 5), pt(9, 2)) == pt(9, 1)
+    assert snap_square(pt(5, 5), pt(2, 6)) == pt(2, 8)
+
+    let e = Document.new(10, 10)
+    t.tool = .Shape
+    draw(mut t, mut e, pt(1, 1), pt(6, 3), true)
+    assert e.pixel(6, 6) == INK && e.pixel(1, 6) == INK && e.pixel(5, 5) == CLEAR && painted(e) == 20u64
+}
+
+test "ellipses, outlined and filled" {
+    let d = Document.new(9, 9)
+    let t = Tools { fg: INK, tool: .Shape, shape: .Ellipse }
+    draw(mut t, mut d, pt(1, 1), pt(7, 7), false)
+    assert d.pixel(4, 1) == INK && d.pixel(1, 4) == INK && d.pixel(7, 4) == INK && d.pixel(4, 7) == INK
+    assert d.pixel(1, 1) == CLEAR && d.pixel(4, 4) == CLEAR
+    t.filled = true
+    draw(mut t, mut d, pt(1, 1), pt(7, 7), false)
+    assert d.pixel(4, 4) == INK && d.pixel(1, 1) == CLEAR
+}
+
+test "the shape keys switch shape, then fill" {
+    let t = Tools {}
+    t.cycle_shape(.Rectangle)
+    assert t.tool == .Shape && !t.filled
+    t.cycle_shape(.Rectangle)
+    assert t.filled
+    t.cycle_shape(.Ellipse)
+    assert t.shape == .Ellipse && !t.filled
+    t.cycle_shape(.Ellipse)
+    assert t.filled
+}
+
+test "strokes may start outside the image, fills and picks may not" {
+    for tool in [Tool.Pencil, Tool.Eraser, Tool.Line] {
+        let d = Document.new(6, 6)
+        fill_layer(mut d, WHITE)
+        let t = Tools { fg: INK, tool }
+        draw(mut t, mut d, pt(-2, 2), pt(3, 2), false)
+        assert d.pixel(0, 2) != WHITE && d.pixel(3, 2) != WHITE && d.pixel(4, 2) == WHITE
+    }
+    let d = Document.new(4, 4)
+    let t = Tools { tool: .Fill }
+    assert t.press(mut d, pt(-1, 0), false, false) == .Ignored
+    t.tool = .Picker
+    assert t.press(mut d, pt(0, 4), false, false) == .Ignored
+}
+
+test "a flood fill stops at other colours, corners included" {
+    let d = Document.new(5, 5)
+    // A diagonal wall: its two sides touch only at corners.
+    d.begin_stroke("Wall")
+    for i in 0i64..5 { d.paint(Run { y: i, x0: i, x1: i + 1 }, BLACK) }
+    d.end_stroke()
+    let t = Tools { fg: INK, tool: .Fill }
+    assert t.press(mut d, pt(4, 0), false, false) == .Done
+    assert d.pixel(1, 0) == INK && d.pixel(4, 3) == INK && d.pixel(0, 1) == CLEAR && d.pixel(2, 2) == BLACK
+    assert painted(d) == 15u64 && d.history.undo.len() == 2u64
+    t.fill_all = true
+    assert t.press(mut d, pt(0, 0), false, false) == .Done
+    assert d.pixel(4, 4) == INK && d.pixel(0, 1) == CLEAR
+    assert t.press(mut d, pt(0, 0), false, false) == .Done && d.history.undo.len() == 3u64
+}
+
+test "picking takes the blended colour and edits nothing" {
+    let d = Document.new(2, 2)
+    dot(mut d, 0, 0, RED)
+    assert d.add_layer()
+    dot(mut d, 0, 0, BLUE)
+    d.mark_saved()
+    let t = Tools { tool: .Picker }
+    assert t.press(mut d, pt(0, 0), false, false) == .Started && t.fg == BLUE
+    t.drag(mut d, pt(1, 1), false)
+    assert t.fg == CLEAR
+    t.release(mut d, pt(0, 0), false)
+    assert t.fg == BLUE && !d.dirty()
+    d.set_visible(d.layers[1].id, false)
+    assert t.pick(d, pt(0, 0), true) && t.bg == RED && !t.pick(d, pt(2, 0), false)
+}
+
+test "hidden and locked layers refuse painting but not picking" {
+    let d = Document.new(8, 8)
+    dot(mut d, 1, 1, RED)
+    let id = d.layers[0].id
+    for locked in [true, false] {
+        if locked { d.set_locked(id, true) } else {
+            d.set_locked(id, false)
+            d.set_visible(id, false)
+        }
+        let before = d.history.undo.len()
+        let t = Tools { fg: INK }
+        for tool in [Tool.Pencil, Tool.Eraser, Tool.Line, Tool.Shape, Tool.Fill] {
+            t.tool = tool
+            assert t.press(mut d, pt(1, 1), false, false) == .ReadOnly && !t.active()
+        }
+        t.tool = .Picker
+        assert t.press(mut d, pt(1, 1), false, false) == .Started
+        assert painted(d) == 1u64 && d.history.undo.len() == before
+    }
+}
+
+// ---- Against the slow, obvious way of drawing the same
+
+/// Every pixel of `runs` in a 64 by 64 square around the origin.
+fn covered(runs: Vec<Run>) -> Vec<bool> {
+    let out = Vec.filled<bool>(4096u64, false)
+    for r in runs {
+        for x in r.x0..r.x1 { out[((r.y + 32) * 64 + x + 32).to_u64()] = true }
+    }
+    out
+}
+
+fn stamp(mut out: Vec<bool>, x: i64, y: i64, b: Brush) {
+    let mid = (b.low() * 2 + b.size - 1).to_f64() * 0.5
+    let radius = std.num.max(0.5f64, b.size.to_f64() * 0.5 - 0.25)
+    for dy in b.low()..b.low() + b.size {
+        for dx in b.low()..b.low() + b.size {
+            let fx = dx.to_f64() - mid
+            let fy = dy.to_f64() - mid
+            if !b.round || fx * fx + fy * fy <= radius * radius { out[((y + dy + 32) * 64 + x + dx + 32).to_u64()] = true }
+        }
+    }
+}
+
+fn slow_line(a: Point, b: Point, brush: Brush) -> Vec<bool> {
+    let out = Vec.filled<bool>(4096u64, false)
+    let dx = (b.x - a.x).abs()
+    let dy = -(b.y - a.y).abs()
+    let error = dx + dy
+    let p = a
+    loop {
+        stamp(mut out, p.x, p.y, brush)
+        if p == b { return out }
+        let twice = 2 * error
+        if twice >= dy {
+            error += dy
+            p.x += if a.x < b.x { 1i64 } else { -1i64 }
+        }
+        if twice <= dx {
+            error += dx
+            p.y += if a.y < b.y { 1i64 } else { -1i64 }
+        }
+    }
+}
+
+fn in_ellipse(a: Point, b: Point, x: i64, y: i64) -> bool {
+    let left = std.num.min(a.x, b.x).to_f64()
+    let top = std.num.min(a.y, b.y).to_f64()
+    let right = (std.num.max(a.x, b.x) + 1).to_f64()
+    let bottom = (std.num.max(a.y, b.y) + 1).to_f64()
+    let dx = (x.to_f64() + 0.5 - (left + right) * 0.5) / ((right - left) * 0.5)
+    let dy = (y.to_f64() + 0.5 - (top + bottom) * 0.5) / ((bottom - top) * 0.5)
+    dx * dx + dy * dy <= 1.0
+}
+
+test "lines cover what pressing the brush at every step covers" {
+    let brushes = [Brush {}, Brush { size: 2 }, Brush { size: 3 }, Brush { size: 7 }, Brush { size: 12 }, Brush { size: 5, round: false }]
+    for brush in brushes {
+        for x in -9i64..10 {
+            for y in -9i64..10 {
+                let runs: Vec<Run> = []
+                add_line(mut runs, pt(2, -3), pt(x, y), brush)
+                assert covered(runs) == slow_line(pt(2, -3), pt(x, y), brush)
+            }
+        }
+    }
+}
+
+test "ellipses cover what testing every pixel covers" {
+    let brush = Brush { size: 3 }
+    for x in -12i64..13 {
+        for y in -12i64..13 {
+            let a = pt(1, -2)
+            let b = pt(x, y)
+            let solid = Vec.filled<bool>(4096u64, false)
+            let ring = Vec.filled<bool>(4096u64, false)
+            for py in -14i64..15 {
+                for px in -14i64..15 {
+                    if !in_ellipse(a, b, px, py) { continue }
+                    stamp(mut solid, px, py, Brush {})
+                    if !in_ellipse(a, b, px - 1, py) || !in_ellipse(a, b, px + 1, py) || !in_ellipse(a, b, px, py - 1) || !in_ellipse(a, b, px, py + 1) {
+                        stamp(mut ring, px, py, brush)
+                    }
+                }
+            }
+            let runs: Vec<Run> = []
+            add_filled_ellipse(mut runs, a, b)
+            assert covered(runs) == solid
+            runs.clear()
+            add_ellipse(mut runs, a, b, brush)
+            assert covered(runs) == ring
+        }
+    }
+}

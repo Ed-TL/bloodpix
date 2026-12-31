@@ -1,0 +1,75 @@
+/// The program: opens the window and keeps the canvas picture, the files and the clock going around the editor's state.
+namespace bloodpix
+
+const WIN: ui.app.Main = ui.app.MAIN
+
+fn shell(a: App, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    let mark = if a.doc.dirty() { "● " } else { "" }
+    sh.window_with(WIN, "$mark${a.file_name()} – bloodpix", ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.Size { w: 1280.0, h: 800.0 }, min: .Some(ui.Size { w: 900.0, h: 640.0 }) }
+        capacity: 1024u64
+    })
+    sh.on_close(Msg.Ask { next: .Quit })
+    if a.view.moving() { sh.frame() }
+    if a.sized_ns != 0u64 { sh.at("sized", a.sized_ns + SIZE_CHECK_NS, Msg.Sized) }
+    if a.tip is .Some(t) && !t.open { sh.at("tip", t.since_ns + TIP_DELAY_NS, Msg.TipDue) }
+    // Before the first tick a message has no time yet.
+    if a.now_ns != 0u64 && a.notice is .Some(n) { sh.at("notice", n.until_ns, Msg.NoticeOver) }
+}
+
+/// Draws what changed on the canvas and hands it to the window. It's on screen with the next frame.
+fn show_canvas(mut a: App, mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost } {
+    let .Some(win) = r.window(WIN) else { return }
+    let scale = win.scale.to_f64()
+    let w = ((win.w - TOOLS_W - PANEL_W).to_f64() * scale).round()
+    let h = ((win.h - TOP_H - STATUS_H).to_f64() * scale).round()
+    if w < 1.0 || h < 1.0 { return }
+    a.resize(w, h, scale)
+    // A frame that still waits for the screen keeps its picture. The change is drawn on the next turn, which mustn't
+    // wait for input: the end of a stroke or a resize would stay undrawn until the pointer moves.
+    let busy = false
+    let _ = r.with_window(WIN) { mut sh => busy = sh.has_pending_submit() }
+    if busy {
+        r.wake_now()
+        return
+    }
+    show_picker(mut a, mut r)
+    let look = a.look()
+    if !a.canvas.draw(mut a.doc, w.to_i64(), h.to_i64(), look) { return }
+    let bytes = a.canvas.bytes
+    let (cw, ch) = (a.canvas.w.to_u64(), a.canvas.h.to_u64())
+    let _ = r.with_window(WIN) { mut sh => let _ = sh.upload_external(CANVAS_SLOT, bytes, cw, ch, .Rgba8) }
+    r.invalidate(WIN)
+}
+
+/// Draws the colour panel's pictures again when their colours change.
+fn show_picker(mut a: App, mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost } {
+    let (hue, scale, c) = (a.hsv.h, a.scale, a.color())
+    if a.picker.draw_shades(hue, scale) { send_picture(mut r, SHADES_SLOT, a.picker.shades) }
+    if a.picker.draw_hues(scale) { send_picture(mut r, HUES_SLOT, a.picker.hues) }
+    if a.picker.draw_alphas(c, scale) { send_picture(mut r, ALPHAS_SLOT, a.picker.alphas) }
+}
+
+fn send_picture(mut r: ui.app.Runner<ui.app.Main, Msg>, slot: ui.ExternalSlot, p: Picture) needs { ui.WindowHost } {
+    let _ = r.with_window(WIN) { mut sh => let _ = sh.upload_external(slot, p.bytes, p.w, p.h, .Rgba8) }
+    r.invalidate(WIN)
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let a = App.new(pix.Document.new(320, 240))
+    provide { ui.WindowHost, native.Dialogs } {
+        if std.sys.Env.arg(0u64) is .Some(path) { a.open(path) }
+        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        defer r.close()
+        while r.next(mut a, shell, draw, update) {
+            a.tick(r.now_ns())
+            if std.mem.take(mut a.job) is .Some(job) {
+                if job is .Quit { r.request_quit() } else { a.run(job) }
+                if std.mem.take(mut a.quit) { r.request_quit() }
+                r.invalidate(WIN)
+            }
+            show_canvas(mut a, mut r)
+        }
+    }
+    0u8
+}

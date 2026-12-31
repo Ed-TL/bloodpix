@@ -1,0 +1,125 @@
+/// The tool bar at the left, and the top bar with the menus and the options of the chosen tool.
+namespace bloodpix
+
+const TOOL_PT: f32 = 36.0
+const TOOL_GAP: f32 = 4.0
+
+/// A tool as the tool bar lists it.
+struct ToolItem { tool: pix.Tool, icon: Icon, name: str, keys: str }
+
+fn tool_items(a: App) -> Vec<ToolItem> {
+    let shape: Icon = match a.tools.shape {
+        .Rectangle => .Rectangle { filled: a.tools.filled }
+        .Ellipse => .Ellipse { filled: a.tools.filled }
+    }
+    [
+        ToolItem { tool: .Pencil, icon: .Pencil, name: "Pencil", keys: "B" },
+        ToolItem { tool: .Eraser, icon: .Eraser, name: "Eraser", keys: "E" },
+        ToolItem { tool: .Line, icon: .Line, name: "Line", keys: "L" },
+        ToolItem { tool: .Shape, icon: shape, name: "Shape", keys: "R" },
+        ToolItem { tool: .Fill, icon: .Fill, name: "Fill", keys: "G" },
+        ToolItem { tool: .Picker, icon: .Picker, name: "Eyedropper", keys: "I" },
+    ]
+}
+
+fn tool_bar(mut v: ui.View<Msg>, a: App) {
+    let t = ink()
+    let items = tool_items(a)
+    let now = a.tool_now()
+    let chosen: u64 = 0u64
+    for i in 0..items.len() { if items[i].tool == now { chosen = i } }
+    let st = v.style(ui.Style { pad: ui.Insets.xy((TOOLS_W - TOOL_PT) * 0.5, 8.0) })
+    v.stack("tools", ui.Box { style: st, w: .Fixed { pt: TOOLS_W }, h: .Fill }) { mut v =>
+        // One plate slides behind the icons to the chosen tool.
+        let y = v.spring("plate", chosen.to_f32() * (TOOL_PT + TOOL_GAP), motion.SWIFT)
+        v.col("rail", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.decorative()
+            v.spacer("above", .Fill, .Fixed { pt: y })
+            v.rect("plate", ui.Box { style: v.style(ui.Style { bg: .Some(t.accent), radius: 8.0 }), w: .Fill, h: .Fixed { pt: TOOL_PT } })
+        }
+        v.col("items", ui.Box { w: .Fill, h: .Fill, gap: TOOL_GAP }) { mut v =>
+            for i in 0..items.len() {
+                tool_button(mut v, a, items[i], i == chosen)
+            }
+        }
+    }
+}
+
+fn tool_button(mut v: ui.View<Msg>, a: App, item: ToolItem, on: bool) {
+    let t = ink()
+    v.stack(item.name, ui.Box { w: .Fixed { pt: TOOL_PT }, h: .Fixed { pt: TOOL_PT } }) { mut v =>
+        let id = v.scope_id().child("hit")
+        let st = v.style(ui.Style {
+            radius: 8.0
+            bg: .Some(ui.Color.clear())
+            hover_bg: .Some(if on { ui.Color.clear() } else { hover_ink() })
+            pressed_bg: .Some(press_ink())
+            focus_for: id
+        })
+        v.button_box("hit", "", .Fill, .Fill, st, Msg.SetTool { tool: item.tool })
+        v.describe_label(item.name)
+        let inset = v.style(ui.Style { pad: ui.Insets.all((TOOL_PT - ICON_PT) * 0.5) })
+        v.col("icon", ui.Box { style: inset, w: .Fill, h: .Fill }) { mut v =>
+            v.decorative()
+            draw_icon(mut v, item.icon, if on { ui.Color.srgb(255u8, 255u8, 255u8, 1.0) } else { t.muted })
+        }
+    }
+    hint(mut v, a, Hint { text: item.name.clone(), keys: item.keys.clone(), below: false })
+}
+
+fn top_bar(mut v: ui.View<Msg>, a: App) {
+    let st = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0) })
+    v.row("top", ui.Box { style: st, w: .Fill, h: .Fixed { pt: TOP_H - 1.0 }, align: .Center, gap: 12.0 }) { mut v =>
+        v.row("menus", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
+            menu_button(mut v, a, "File", .File)
+            menu_button(mut v, a, "Edit", .Edit)
+            menu_button(mut v, a, "Layer", .Layer)
+            menu_button(mut v, a, "View", .View)
+        }
+        line_v(mut v, "line", .Fixed { pt: 20.0 })
+        v.row("options", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 14.0 }) { mut v =>
+            tool_options(mut v, a)
+        }
+        v.row("history", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
+            let undo = if a.doc.history.undo_label() is .Some(s) { "Undo ${s.lower()}" } else { "Undo" }
+            let redo = if a.doc.history.redo_label() is .Some(s) { "Redo ${s.lower()}" } else { "Redo" }
+            icon_button(mut v, a, "undo", 30.0, .Undo, false, a.doc.history.can_undo(), Hint { text: undo, keys: "Ctrl+Z" }, Msg.Undo)
+            icon_button(mut v, a, "redo", 30.0, .Redo, false, a.doc.history.can_redo(), Hint { text: redo, keys: "Ctrl+Y" }, Msg.Redo)
+        }
+    }
+    line_h(mut v, "top_line")
+}
+
+/// What the chosen tool can be told.
+fn tool_options(mut v: ui.View<Msg>, a: App) {
+    let t = ink()
+    match a.tool_now() {
+        .Pencil | .Eraser | .Line => brush_options(mut v, a, true)
+        .Shape => {
+            ui.kit.segments(mut v, "shape", ["Rectangle", "Ellipse"], if a.tools.shape == .Rectangle { 0u64 } else { 1u64 }, 156.0, DARK) { i =>
+                Msg.SetShape { kind: if i == 0u64 { .Rectangle } else { .Ellipse } }
+            }
+            ui.kit.segments(mut v, "filled", ["Outline", "Filled"], if a.tools.filled { 1u64 } else { 0u64 }, 132.0, DARK) { i => Msg.SetFilled { filled: i == 1u64 } }
+            if !a.tools.filled { brush_options(mut v, a, false) }
+        }
+        .Fill => ui.kit.segments(mut v, "reach", ["Connected", "Whole layer"], if a.tools.fill_all { 1u64 } else { 0u64 }, 188.0, DARK) { i => Msg.SetFillAll { all: i == 1u64 } }
+        .Picker => v.text("help", "Click takes the foreground colour, right click the background colour.", text_style(mut v, 12.0, ui.FACE_REGULAR, t.muted))
+    }
+}
+
+fn brush_options(mut v: ui.View<Msg>, a: App, tips: bool) {
+    let t = ink()
+    let last = (pix.MAX_BRUSH - 1).to_f32()
+    v.row("size", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+        v.text("label", "Size", text_style(mut v, 12.0, ui.FACE_REGULAR, t.muted))
+        slider(mut v, "track", "Brush size", (a.tools.brush.size - 1).to_f32() / last, 1.0 / last, 128.0) { at, _done =>
+            Msg.SetBrush { size: (at * last).round().to_i64() + 1 }
+        }
+        v.text_box("value", "${a.tools.brush.size} px", .Fixed { pt: 36.0 }, .Hug, number_style(mut v, 12.0, t.text, .Left))
+    }
+    if !tips { return }
+    v.row("tips", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
+        icon_button(mut v, a, "round", 28.0, .Round, a.tools.brush.round, true, Hint { text: "Round brush" }, Msg.SetRound { round: true })
+        icon_button(mut v, a, "square", 28.0, .Square, !a.tools.brush.round, true, Hint { text: "Square brush" }, Msg.SetRound { round: false })
+    }
+}

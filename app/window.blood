@@ -1,0 +1,210 @@
+/// The window's layout: bars and panels around the canvas, and what floats above them.
+namespace bloodpix
+
+/// The picture of the canvas area in the window's memory.
+pub const CANVAS_SLOT: ui.ExternalSlot = ui.ExternalSlot { raw: 1u32 }
+
+fn canvas_id() -> ui.Id { ui.key("window").child("middle").child("canvas") }
+
+pub fn draw(_win: ui.app.Main, a: App, mut v: ui.View<Msg>) {
+    let t = ink()
+    v.stack("window", ui.Box.fill()) { mut v =>
+        shortcuts(mut v)
+        let base = v.style(ui.Style { bg: .Some(t.surface) })
+        v.col("frame", ui.Box { style: base, w: .Fill, h: .Fill }) { mut v =>
+            top_bar(mut v, a)
+            v.row("middle", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                tool_bar(mut v, a)
+                canvas_area(mut v, a)
+                side_panel(mut v, a)
+            }
+            status_bar(mut v, a)
+        }
+        notice_layer(mut v, a)
+        menu_layer(mut v, a)
+        dialog_layer(mut v, a)
+        tip_layer(mut v, a)
+    }
+}
+
+/// The canvas picture and everything the pointer does on it.
+fn canvas_area(mut v: ui.View<Msg>, a: App) {
+    // While the window is being resized only the layout runs, so the backdrop fills what the picture doesn't cover yet.
+    let st = v.style(ui.Style { bg: .Some(shown(pix.Color { bits: pix.BACKDROP })), clip_children: true })
+    // The middle of the image stays in the middle, so the old picture is in the right place until the new one is drawn. At a
+    // fractional screen scale that could put it between pixels.
+    let mid = a.scale == a.scale.floor()
+    v.stack("canvas", ui.Box { style: st, w: .Fill, h: .Fill, align: if mid { .Center } else { .Start }, justify: if mid { .Center } else { .Start } }) { mut v =>
+        v.describe_label("Canvas")
+        if a.canvas.w > 0 {
+            let size = ui.Size { w: (a.canvas.w.to_f64() / a.scale).to_f32(), h: (a.canvas.h.to_f64() / a.scale).to_f32() }
+            v.image("picture", size, ui.ImageId.external(CANVAS_SLOT))
+            v.decorative()
+        }
+    }
+    v.on_input { move e =>
+        let (x, y, mods) = (e.x, e.y, e.mods)
+        match move e.kind {
+            .Down { button, clicks: _ } => .Send(Msg.Down { button, x, y, mods })
+            .Move => .Send(Msg.Move { x, y, mods })
+            .Up { button } => .Send(Msg.Up { button, x, y, mods })
+            .Cancel => .Send(Msg.Stop)
+            .Leave => .Send(Msg.Leave)
+            .Wheel { dx: _, dy, precise } => .Send(Msg.Wheel { x, y, steps: wheel_steps(dy, precise), mods })
+            .Key { key, repeat } => if key == .Space { if repeat { .Take } else { .Send(Msg.Space { down: true }) } } else { .Pass }
+            .KeyUp { key } => if key == .Space { .Send(Msg.Space { down: false }) } else { .Pass }
+            .Mods => .Send(Msg.Mods { mods })
+            .Focus => .Send(Msg.Focused { on: true })
+            .Blur => .Send(Msg.Focused { on: false })
+            _ => .Pass
+        }
+    }
+}
+
+fn shortcuts(mut v: ui.View<Msg>) {
+    let none = ui.Mods {}
+    let shift = ui.Mods { shift: true }
+    let ctrl = ui.Mods { cmd: true }
+    let ctrl_shift = ui.Mods { cmd: true, shift: true }
+    tool_key(mut v, 98u32, false, Msg.SetTool { tool: .Pencil })
+    tool_key(mut v, 101u32, false, Msg.SetTool { tool: .Eraser })
+    tool_key(mut v, 108u32, false, Msg.SetTool { tool: .Line })
+    tool_key(mut v, 114u32, false, Msg.CycleShape { kind: .Rectangle })
+    tool_key(mut v, 114u32, true, Msg.CycleShape { kind: .Ellipse })
+    tool_key(mut v, 103u32, false, Msg.SetTool { tool: .Fill })
+    tool_key(mut v, 105u32, false, Msg.SetTool { tool: .Picker })
+    tool_key(mut v, 120u32, false, Msg.SwapColors)
+    v.key(letter(91u32), none, Msg.StepBrush { by: -1 })
+    v.key(letter(93u32), none, Msg.StepBrush { by: 1 })
+    // The brackets need AltGr on Nordic keyboards.
+    v.key(letter(44u32), none, Msg.StepBrush { by: -1 })
+    v.key(letter(46u32), none, Msg.StepBrush { by: 1 })
+    v.key(letter(48u32), none, Msg.Fit)
+    v.key(letter(49u32), none, Msg.ActualSize)
+    v.key(letter(43u32), none, Msg.Zoom { steps: 1 })
+    v.key(letter(43u32), shift, Msg.Zoom { steps: 1 })
+    v.key(letter(61u32), none, Msg.Zoom { steps: 1 })
+    v.key(letter(45u32), none, Msg.Zoom { steps: -1 })
+    v.key(letter(39u32), ctrl_shift, Msg.ToggleGrid)
+    v.key(letter(122u32), ctrl, Msg.Undo)
+    v.key(letter(121u32), ctrl, Msg.Redo)
+    v.key(letter(122u32), ctrl_shift, Msg.Redo)
+    v.key(letter(110u32), ctrl, Msg.Ask { next: .New })
+    v.key(letter(111u32), ctrl, Msg.Ask { next: .Open })
+    v.key(letter(115u32), ctrl, Msg.Save)
+    v.key(letter(115u32), ctrl_shift, Msg.SaveAs)
+    v.key(letter(101u32), ctrl, Msg.Export)
+    v.key(letter(101u32), ctrl_shift, Msg.ExportAs)
+    v.key(letter(113u32), ctrl, Msg.Ask { next: .Quit })
+    v.key(.Escape, none, Msg.Escape)
+}
+
+fn letter(ch: u32) -> ui.KeyIn { .Char { ch } }
+
+/// A shortcut of one letter, given in lower case. Without Ctrl the window gets the typed character, so Shift and Caps Lock
+/// both change its case.
+fn tool_key(mut v: ui.View<Msg>, low: u32, shift: bool, msg: Msg) {
+    let mods = ui.Mods { shift }
+    v.key(letter(low), mods, msg.clone())
+    v.key(letter(low - 32u32), mods, msg.clone())
+}
+
+/// Zoom steps in a wheel event, above 0 away from the user. A notch is one step whatever Windows makes it scroll.
+fn wheel_steps(dy: f32, precise: bool) -> f32 {
+    if precise { return -dy / WHEEL_STEP }
+    if dy < 0.0 { 1.0 } else if dy > 0.0 { -1.0 } else { 0.0 }
+}
+
+fn status_bar(mut v: ui.View<Msg>, a: App) {
+    let t = ink()
+    line_h(mut v, "status_line")
+    let st = v.style(ui.Style { pad: ui.Insets { left: 14.0, top: 0.0, right: 6.0, bottom: 0.0 } })
+    v.row("status", ui.Box { style: st, w: .Fill, h: .Fixed { pt: STATUS_H - 1.0 }, align: .Center, gap: 16.0 }) { mut v =>
+        let quiet = number_style(mut v, 11.5, t.muted, .Left)
+        v.text("size", "${a.doc.w} × ${a.doc.h}", quiet)
+        if a.pointer is .Some((x, y)) {
+            let p = a.point(x, y)
+            if p.x >= 0 && p.y >= 0 && p.x < a.doc.w && p.y < a.doc.h { v.text("place", "${p.x}, ${p.y}", quiet) }
+        }
+        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+        v.text("time", time_text(a.edit_ms), quiet)
+        v.row("zoom", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 2.0 }) { mut v =>
+            icon_button(mut v, a, "out", 24.0, .Minus, false, true, Hint { text: "Zoom out", keys: "−", below: false }, Msg.Zoom { steps: -1 })
+            v.text_box("percent", percent_text(a.view.to.zoom), .Fixed { pt: 48.0 }, .Hug, number_style(mut v, 11.5, t.text, .Center))
+            icon_button(mut v, a, "in", 24.0, .Plus, false, true, Hint { text: "Zoom in", keys: "+", below: false }, Msg.Zoom { steps: 1 })
+            icon_button(mut v, a, "fit", 24.0, .Fit, false, true, Hint { text: "Fit to window", keys: "0", below: false }, Msg.Fit)
+        }
+    }
+}
+
+fn percent_text(zoom: f64) -> str {
+    let tenths = (zoom * 1000.0).round().to_i64()
+    if tenths % 10 == 0 { "${tenths / 10} %" } else { "${tenths / 10}.${tenths % 10} %" }
+}
+
+fn time_text(ms: u64) -> str {
+    let minutes = ms / 60_000u64
+    if minutes < 60u64 { "$minutes min" } else { "${minutes / 60u64} h ${minutes % 60u64} min" }
+}
+
+fn notice_layer(mut v: ui.View<Msg>, a: App) {
+    let .Some(n) = a.notice else { return }
+    let t = ink()
+    let layer = v.style(ui.Style {
+        overlay: true
+        blocks_input: false
+        pad: ui.Insets { left: TOOLS_W, top: 0.0, right: PANEL_W, bottom: STATUS_H + 16.0 }
+    })
+    v.col("notice", ui.Box { style: layer, w: .Fill, h: .Fill, align: .Center }) { mut v =>
+        v.spacer("push", .Fixed { pt: 1.0 }, .Fill)
+        let card = v.style(ui.Style {
+            overlay: true
+            blocks_input: false
+            bg: .Some(ui.Color.from_rgb(0x27272au32, 1.0))
+            border_w: 1.0
+            border: .Some(if n.bad { t.accent } else { ui.Color.from_rgb(0x3f3f46u32, 1.0) })
+            radius: 8.0
+            pad: ui.Insets.xy(14.0, 8.0)
+            shadow_blur: 16.0
+            shadow_dy: 6.0
+            shadow_alpha: 0.35
+            fade_enter: true
+            fade_exit: true
+            enter_dy: 6.0
+        })
+        v.row("card", ui.Box { style: card, w: .Hug, h: .Hug }) { mut v =>
+            v.text("text", n.text, text_style(mut v, 12.5, ui.FACE_MEDIUM, t.text))
+            v.describe_live_polite()
+        }
+    }
+}
+
+fn tip_layer(mut v: ui.View<Msg>, a: App) {
+    let .Some(tip) = a.tip else { return }
+    if !tip.open { return }
+    let t = ink()
+    // Tips under a control are centred on it, inside the window.
+    let wide = v.measure_text(tip.text, ui.Font.sized(11.5, ui.FACE_MEDIUM)) + 20.0 + (if tip.keys == "" { 0.0 } else { 8.0 + v.measure_text(tip.keys, ui.Font.sized(11.5, ui.FACE_REGULAR)) })
+    let vp = v.vp()
+    let left = if tip.below { std.num.clamp(tip.x - wide * 0.5, 6.0f32, std.num.max(6.0f32, vp.w - wide - 6.0)) } else { std.num.min(tip.x, std.num.max(6.0f32, vp.w - wide - 6.0)) }
+    let top = if tip.below { tip.y } else { std.num.min(tip.y - 13.0, vp.h - 32.0) }
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } })
+    v.col("tip", ui.Box { style: layer, w: .Fill, h: .Fill }) { mut v =>
+        let card = v.style(ui.Style {
+            overlay: true
+            blocks_input: false
+            bg: .Some(ui.Color.from_rgb(0x2f2f34u32, 1.0))
+            radius: 5.0
+            pad: ui.Insets.xy(10.0, 5.0)
+            shadow_blur: 10.0
+            shadow_dy: 3.0
+            shadow_alpha: 0.35
+            fade_enter: true
+        })
+        v.row("card", ui.Box { style: card, w: .Hug, h: .Hug, gap: 8.0 }) { mut v =>
+            v.decorative()
+            v.text("text", tip.text, text_style(mut v, 11.5, ui.FACE_MEDIUM, t.text))
+            if tip.keys != "" { v.text("keys", tip.keys, text_style(mut v, 11.5, ui.FACE_REGULAR, t.muted)) }
+        }
+    }
+}

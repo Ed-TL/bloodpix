@@ -1,0 +1,94 @@
+/// Opening, saving and exporting, with the file dialogs.
+namespace bloodpix
+
+const PROJECT_EXT: str = "vkpx"
+
+/// The last part of a path.
+fn base_name(path: str) -> str {
+    let from: u64 = 0u64
+    for i in 0u64..path.len() { if path.byte(i) == 47u8 || path.byte(i) == 92u8 { from = i + 1u64 } }
+    path[from..path.len()].clone()
+}
+
+/// The folder of a path, or an empty text for a bare name.
+fn folder(path: str) -> str { path[0u64..path.len() - base_name(path).len()].clone() }
+
+/// A file name without its extension.
+fn stem(name: str) -> str {
+    let cut = name.len()
+    for i in 1u64..std.num.max(name.len(), 1u64) { if name.byte(i) == 46u8 { cut = i } }
+    name[0u64..cut].clone()
+}
+
+/// `path` with `.ext` at the end.
+fn with_ext(path: str, ext: str) -> str {
+    if path.lower().ends_with(".$ext") { path.clone() } else { "$path.$ext" }
+}
+
+/// The project's file name, or the name of the image it started from.
+pub fn App.file_name(a: App) -> str { if a.path is .Some(p) { base_name(p) } else { a.import_name.clone() ?? "Untitled" } }
+
+/// Does a file job. A dialog blocks the window meanwhile, as Windows programs do.
+fn App.run(mut a: App, job: Job) needs { native.Dialogs, std.sys.Fs } {
+    match job {
+        .Open => {
+            let near = if a.path is .Some(p) { folder(p) } else { "" }
+            let picked = try { native.ask_file(.Open, "Open", near, "")? } catch { _ => return a.say("The file dialog didn't open.", true) }
+            if picked is .Some(path) { a.open(path) }
+        }
+        .Save { ask } => {
+            let next = std.mem.take(mut a.after_save)
+            let done = a.save(ask)
+            if done && next is .Some(n) { if n is .Quit { a.quit = true } else { a.go(n) } }
+        }
+        .Export { ask } => a.export(ask)
+        .Quit => a.quit = true
+    }
+}
+
+/// Opens a project or an image. What was open stays if the file can't be read.
+pub fn App.open(mut a: App, path: str) needs { std.sys.Fs } {
+    let name = base_name(path)
+    let bytes = try { std.sys.Fs.read_regular_bounded(path, pix.MAX_FILE_BYTES)? } catch { _ => return a.say("$name can't be read.", true) }
+    if path.lower().ends_with(".$PROJECT_EXT") {
+        let p = try { pix.Project.from_bytes(bytes)? } catch { e => return a.say("$name didn't open. ${e.why}", true) }
+        a.show_project(move p, path)
+    } else {
+        let image = try { pix.Image.from_file_bytes(bytes)? } catch { e => return a.say("$name didn't open. ${e.why}", true) }
+        a.show(pix.Document.from_image(move image), .None)
+        a.import_name = .Some(stem(name))
+    }
+}
+
+/// Saves the project, and asks where if it has no file yet or `ask`. False if it wasn't saved.
+fn App.save(mut a: App, ask: bool) -> bool needs { native.Dialogs, std.sys.Fs } {
+    let path = if a.path is .Some(p) && !ask { p.clone() } else {
+        let .Some(picked) = a.ask_where("Save the project", PROJECT_EXT) else { return false }
+        picked
+    }
+    let bytes = try { a.project_bytes()? } catch { e => { a.say("The project wasn't saved. ${e.why}", true); return false } }
+    let _ = try { std.sys.Fs.write_durable(path, bytes, .Stable)? } catch { _ => { a.say("${base_name(path)} can't be written.", true); return false } }
+    a.path = .Some(path)
+    a.doc.mark_saved()
+    true
+}
+
+fn App.export(mut a: App, ask: bool) needs { native.Dialogs, std.sys.Fs } {
+    let path = if a.export_path is .Some(p) && !ask { p.clone() } else {
+        let .Some(picked) = a.ask_where("Export as PNG", "png") else { return }
+        picked
+    }
+    let bytes = try { a.doc.to_png()? } catch { e => return a.say("The image wasn't exported. ${e.why}", true) }
+    let _ = try { std.sys.Fs.write_atomic(path, bytes)? } catch { _ => return a.say("${base_name(path)} can't be written.", true) }
+    a.say("Exported ${base_name(path)}", false)
+    a.export_path = .Some(path)
+}
+
+/// Asks for a file to write, starting from the names the document has already.
+fn App.ask_where(mut a: App, title: str, ext: str) -> Option<str> needs { native.Dialogs } {
+    let name = if a.path is .Some(_) { stem(a.file_name()) } else { a.file_name() }
+    let near = if ext != PROJECT_EXT && a.export_path is .Some(_) { a.export_path.clone() } else { a.path.clone() }
+    let what: native.Ask = if ext == PROJECT_EXT { .SaveProject } else { .SavePng }
+    let picked = try { native.ask_file(what, title, if near is .Some(p) { folder(p) } else { "" }, "$name.$ext")? } catch { _ => { a.say("The file dialog didn't open.", true); return .None } }
+    if picked is .Some(p) { .Some(with_ext(p, ext)) } else { .None }
+}

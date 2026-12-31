@@ -1,0 +1,259 @@
+/// The menus of the top bar, and the dialogs.
+namespace bloodpix
+
+const MENU_W: f32 = 48.0
+const MENU_LIST_W: f32 = 248.0
+
+struct MenuItem { label: str, keys: str = "", enabled: bool = true, ticked: bool = false, msg: Msg }
+
+fn menu_place(m: Menu) -> f32 {
+    let at: f32 = match m { .Closed | .File => 0.0, .Edit => 1.0, .Layer => 2.0, .View => 3.0 }
+    8.0 + at * (MENU_W + 2.0)
+}
+
+fn menu_button(mut v: ui.View<Msg>, a: App, label: str, menu: Menu) {
+    let t = ink()
+    let on = a.menu == menu
+    let id = v.scope_id().child(label)
+    let st = v.style(ui.Style {
+        font: ui.Font.aligned(12.5, ui.FACE_REGULAR, .Center)
+        color: .Some(if on { t.text } else { ui.Color.from_rgb(0xd4d4d8u32, 1.0) })
+        bg: .Some(if on { t.border } else { ui.Color.clear() })
+        hover_bg: .Some(if on { t.border } else { hover_ink() })
+        pressed_bg: .Some(press_ink())
+        radius: 6.0
+        focus_for: id
+    })
+    v.button_box(label, label, .Fixed { pt: MENU_W }, .Fixed { pt: 28.0 }, st, Msg.OpenMenu { menu: if on { .Closed } else { menu } })
+    v.describe(if on { ui.EXPANDED } else { 0u8 }, "")
+}
+
+/// Groups of items, with a line between the groups.
+fn menu_groups(a: App) -> Vec<Vec<MenuItem>> {
+    let many = a.doc.layers.len() > 1u64
+    let layer = a.doc.active
+    match a.menu {
+        .Closed => []
+        .File => [
+            [
+                MenuItem { label: "New…", keys: "Ctrl+N", msg: .Ask { next: .New } },
+                MenuItem { label: "Open…", keys: "Ctrl+O", msg: .Ask { next: .Open } },
+            ],
+            [
+                MenuItem { label: "Save", keys: "Ctrl+S", msg: .Save },
+                MenuItem { label: "Save as…", keys: "Ctrl+Shift+S", msg: .SaveAs },
+            ],
+            [
+                MenuItem { label: "Export PNG", keys: "Ctrl+E", msg: .Export },
+                MenuItem { label: "Export PNG as…", keys: "Ctrl+Shift+E", msg: .ExportAs },
+            ],
+            [MenuItem { label: "Quit", keys: "Ctrl+Q", msg: .Ask { next: .Quit } }],
+        ]
+        .Edit => [
+            [
+                MenuItem { label: "Undo", keys: "Ctrl+Z", enabled: a.doc.history.can_undo(), msg: .Undo },
+                MenuItem { label: "Redo", keys: "Ctrl+Y", enabled: a.doc.history.can_redo(), msg: .Redo },
+            ],
+            [MenuItem { label: "Swap colours", keys: "X", msg: .SwapColors }],
+        ]
+        .Layer => [
+            [
+                MenuItem { label: "New layer", msg: .AddLayer },
+                MenuItem { label: "Duplicate", msg: .DuplicateLayer },
+                MenuItem { label: "Rename", msg: .StartRename },
+                MenuItem { label: "Delete", enabled: many, msg: .DeleteLayer },
+            ],
+            [
+                MenuItem { label: "Move up", enabled: layer + 1u64 < a.doc.layers.len(), msg: .ShiftLayer { up: true } },
+                MenuItem { label: "Move down", enabled: layer > 0u64, msg: .ShiftLayer { up: false } },
+            ],
+        ]
+        .View => [
+            [
+                MenuItem { label: "Fit to window", keys: "0", msg: .Fit },
+                MenuItem { label: "Actual size", keys: "1", msg: .ActualSize },
+                MenuItem { label: "Zoom in", keys: "+", msg: .Zoom { steps: 1 } },
+                MenuItem { label: "Zoom out", keys: "−", msg: .Zoom { steps: -1 } },
+            ],
+            [MenuItem { label: "Pixel grid", keys: "Ctrl+Shift+'", ticked: a.grid, msg: .ToggleGrid }],
+        ]
+    }
+}
+
+fn menu_layer(mut v: ui.View<Msg>, a: App) {
+    if a.menu is .Closed { return }
+    let groups = menu_groups(a)
+    let layer = v.style(ui.Style { overlay: true, blocks_input: true })
+    v.stack("menu", ui.Box { style: layer, w: .Fill, h: .Fill }) { mut v =>
+        v.key(.Escape, ui.Mods {}, Msg.OpenMenu { menu: .Closed })
+        // The rest of the window: a press anywhere closes the menu, and resting on another menu's button opens that one.
+        v.rect("away", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
+        v.decorative()
+        let open = a.menu
+        v.on_input_masked(ui.InputMask.of(.Down).union(ui.InputMask.of(.Move))) { move e =>
+            match e.kind {
+                .Down { button: _, clicks: _ } => .Send(Msg.OpenMenu { menu: .Closed })
+                .Move => if menu_under(e.x, e.y) is .Some(m) && m != open { .Send(Msg.OpenMenu { menu: m }) } else { .Pass }
+                _ => .Pass
+            }
+        }
+        let frame = v.style(ui.Style { pad: ui.Insets { left: menu_place(a.menu), top: TOP_H - 6.0, right: 0.0, bottom: 0.0 } })
+        v.col("frame", ui.Box { style: frame, w: .Fill, h: .Fill }) { mut v => menu_list(mut v, groups) }
+    }
+}
+
+fn menu_under(x: f32, y: f32) -> Option<Menu> {
+    if y < 8.0 || y > 36.0 { return .None }
+    for m in [Menu.File, Menu.Edit, Menu.Layer, Menu.View] {
+        if x >= menu_place(m) && x < menu_place(m) + MENU_W { return .Some(m) }
+    }
+    .None
+}
+
+/// A surface that floats above the window.
+fn float_style(mut v: ui.View<Msg>, radius: f32, pad: f32, rise: f32) -> ui.StyleId {
+    v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(float_ink())
+        border_w: 1.0
+        border: .Some(edge_ink())
+        radius
+        pad: ui.Insets.all(pad)
+        shadow_blur: 24.0
+        shadow_dy: 8.0
+        shadow_alpha: 0.4
+        fade_enter: true
+        enter_dy: rise
+        transition: .Curve(motion.SWIFT.enter)
+    })
+}
+
+fn menu_list(mut v: ui.View<Msg>, groups: [Vec<MenuItem>]) {
+    let t = ink()
+    v.col("list", ui.Box { style: float_style(mut v, 8.0, 4.0, -4.0), w: .Fixed { pt: MENU_LIST_W }, h: .Hug }) { mut v =>
+        for g in 0..groups.len {
+            if g > 0u64 {
+                v.col_at("line", g, ui.Box { style: v.style(ui.Style { pad: ui.Insets.xy(6.0, 4.0) }), w: .Fill, h: .Hug }) { mut v => line_h(mut v, "line") }
+            }
+            for i in 0..groups[g].len() {
+                let item = groups[g][i]
+                v.stack_at("item", g * 16u64 + i, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 } }) { mut v =>
+                    if item.enabled {
+                        let st = v.style(ui.Style { radius: 5.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(t.accent), pressed_bg: .Some(t.accent), focus_for: v.scope_id().child("hit") })
+                        v.button_box("hit", "", .Fill, .Fill, st, Msg.Pick { group: g, item: i })
+                        v.describe_label(item.label)
+                    }
+                    let row = v.style(ui.Style { pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 }, opacity: if item.enabled { 1.0 } else { 0.4 } })
+                    v.row("row", ui.Box { style: row, w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                        v.decorative()
+                        v.text("label", item.label, text_style(mut v, 12.5, ui.FACE_REGULAR, t.text))
+                        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+                        let keys = if item.ticked { "✓   ${item.keys}" } else { item.keys.clone() }
+                        v.text("keys", keys, text_style(mut v, 11.5, ui.FACE_REGULAR, t.muted))
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn dialog_layer(mut v: ui.View<Msg>, a: App) {
+    match a.dialog {
+        .Closed => ()
+        .New { w, h } => new_dialog(mut v, w, h)
+        .Unsaved { next } => unsaved_dialog(mut v, a, next)
+    }
+}
+
+/// A card in the middle of the dimmed window.
+fn dialog_card(mut v: ui.View<Msg>, title: str, body: |mut ui.View<Msg>| -> ()) {
+    let t = ink()
+    let scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.5)), fade_enter: true, fade_exit: true })
+    v.stack("dialog", ui.Box { style: scrim, w: .Fill, h: .Fill }) { mut v =>
+        v.key(.Escape, ui.Mods {}, Msg.CloseDialog)
+        v.col("center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.col("card", ui.Box { style: float_style(mut v, 12.0, 20.0, 8.0), w: .Fixed { pt: 380.0 }, h: .Hug, gap: 14.0 }) { mut v =>
+                v.describe_dialog()
+                v.text("title", title, text_style(mut v, 15.0, ui.FACE_SEMIBOLD, t.text))
+                body(mut v)
+            }
+        }
+    }
+}
+
+fn dialog_button(mut v: ui.View<Msg>, key: str, label: str, kind: ui.kit.ButtonKind, disabled: bool, move msg: Msg) {
+    ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { kind, size: .Md, disabled }, DARK, move msg)
+}
+
+/// The width field, for giving it the keyboard.
+fn new_width_id() -> ui.Id { ui.key("window").child("dialog").child("center").child("card").child("size").child("width").child("value") }
+
+fn new_dialog(mut v: ui.View<Msg>, w: str, h: str) {
+    let t = ink()
+    let good = new_size(w, h) is .Some(_)
+    dialog_card(mut v, "New image") { mut v =>
+        if good { v.key(.Enter, ui.Mods {}, Msg.Create) }
+        v.row("size", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+            size_field(mut v, "width", "Width", w) { move text => Msg.NewWidth { text } }
+            size_field(mut v, "height", "Height", h) { move text => Msg.NewHeight { text } }
+        }
+        v.row("presets", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            for side in [16i64, 32i64, 64i64, 128i64, 256i64] {
+                let st = v.style(ui.Style {
+                    font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Center)
+                    color: .Some(t.muted), hover_color: .Some(t.text)
+                    bg: .Some(raised_ink()), hover_bg: .Some(edge_ink()), pressed_bg: .Some(edge_ink()), radius: 6.0
+                })
+                v.button_box("$side", "$side", .Fill, .Fixed { pt: 26.0 }, st, Msg.Preset { side })
+            }
+        }
+        let note = if good { "Pixels. Each side can be 1 to ${pix.MAX_SIDE}." } else { "Each side has to be a whole number from 1 to ${pix.MAX_SIDE}." }
+        v.text("note", note, text_style(mut v, 12.0, ui.FACE_REGULAR, if good { t.muted } else { ui.Color.from_rgb(0xfb9890u32, 1.0) }))
+        v.row("buttons", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { mut v =>
+            dialog_button(mut v, "cancel", "Cancel", .Secondary, false, Msg.CloseDialog)
+            dialog_button(mut v, "create", "Create", .Primary, !good, Msg.Create)
+        }
+    }
+}
+
+fn size_field(mut v: ui.View<Msg>, key: str, label: str, value: str, send: |move str| -> Msg) {
+    let t = ink()
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+        v.text("label", label, text_style(mut v, 12.0, ui.FACE_REGULAR, t.muted))
+        v.field("value", label, value, ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: field_style(mut v, "value", 13.0, true) }, |move text| send(move text))
+    }
+}
+
+fn field_style(mut v: ui.View<Msg>, key: str, pt: f32, good: bool) -> ui.StyleId {
+    let t = ink()
+    v.style(ui.Style {
+        font: ui.Font { tabular_digits: true, ..ui.Font.sized(pt, ui.FACE_REGULAR) }
+        color: .Some(t.text)
+        bg: .Some(t.bg)
+        border_w: 1.0
+        border: .Some(if good { edge_ink() } else { t.accent })
+        radius: 6.0
+        pad: ui.Insets.xy(8.0, 4.0)
+        focus_for: v.scope_id().child(key)
+    })
+}
+
+fn unsaved_dialog(mut v: ui.View<Msg>, a: App, next: Next) {
+    let t = ink()
+    let name = a.file_name()
+    let why = match next {
+        .New => "A new image takes its place."
+        .Open => "Opening another image takes its place."
+        .Quit => "Closing the editor drops them."
+    }
+    dialog_card(mut v, "Save the changes to $name?") { mut v =>
+        v.key(.Enter, ui.Mods {}, Msg.SaveFirst)
+        v.text("why", why, text_style(mut v, 13.0, ui.FACE_REGULAR, t.muted))
+        v.row("buttons", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { mut v =>
+            dialog_button(mut v, "cancel", "Cancel", .Secondary, false, Msg.CloseDialog)
+            dialog_button(mut v, "drop", "Don't save", .Secondary, false, Msg.DropChanges)
+            dialog_button(mut v, "save", "Save", .Primary, false, Msg.SaveFirst)
+        }
+    }
+}

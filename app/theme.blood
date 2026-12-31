@@ -1,0 +1,147 @@
+/// Sizes, colours and the small controls that the panels share.
+namespace bloodpix
+
+// The canvas fills what these leave over. Multiples of 4 points are whole pixels at 125 % and 150 % too.
+pub const TOP_H: f32 = 44.0
+pub const TOOLS_W: f32 = 52.0
+pub const PANEL_W: f32 = 248.0
+pub const STATUS_H: f32 = 28.0
+pub const PANEL_PAD: f32 = 14.0
+pub const CONTENT_W: f32 = 220.0
+
+pub const DARK: ui.tokens.Theme = .Dark
+
+fn ink() -> ui.Theme { ui.Theme.dark() }
+
+// Solid colours: the window blends in linear light, where a little white over a dark surface is a lot.
+fn hover_ink() -> ui.Color { ui.Color.from_rgb(0x242428u32, 1.0) }
+fn press_ink() -> ui.Color { ui.Color.from_rgb(0x2f2f35u32, 1.0) }
+/// Surfaces that float above the window, controls on them, and their edges.
+fn float_ink() -> ui.Color { ui.Color.from_rgb(0x222226u32, 1.0) }
+fn raised_ink() -> ui.Color { ui.Color.from_rgb(0x2e2e34u32, 1.0) }
+fn edge_ink() -> ui.Color { ui.Color.from_rgb(0x3a3a41u32, 1.0) }
+
+/// A colour of the document as a colour of the interface.
+fn shown(c: pix.Color) -> ui.Color { ui.Color.srgb(c.r(), c.g(), c.b(), c.a().to_f32() / 255.0) }
+
+fn text_style(mut v: ui.View<Msg>, pt: f32, face: u8, color: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(pt, face), color: .Some(color) })
+}
+
+/// Digits that keep their width, for numbers that change in place.
+fn number_style(mut v: ui.View<Msg>, pt: f32, color: ui.Color, align: ui.TextAlign) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font { tabular_digits: true, ..ui.Font.aligned(pt, ui.FACE_REGULAR, align) }, color: .Some(color) })
+}
+
+fn line_h(mut v: ui.View<Msg>, key: str) {
+    let st = v.style(ui.Style { bg: .Some(ink().border) })
+    v.rect(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 1.0 } })
+    v.decorative()
+}
+
+fn line_v(mut v: ui.View<Msg>, key: str, h: ui.Sizing) {
+    let st = v.style(ui.Style { bg: .Some(ink().border) })
+    v.rect(key, ui.Box { style: st, w: .Fixed { pt: 1.0 }, h })
+    v.decorative()
+}
+
+/// Where a control's tooltip goes, and what it says.
+struct Hint { text: str, keys: str = "", below: bool = true }
+
+/// Opens the tooltip of the control declared last while the pointer rests on it.
+fn hint(mut v: ui.View<Msg>, a: App, h: Hint) {
+    let up = a.tip is .Some(t) && t.text == h.text
+    let quiet = !(a.menu is .Closed) || !(a.dialog is .Closed) || a.held is .Some(_)
+    let below = h.below
+    v.on_input_masked(ui.InputMask.of(.Move).union(ui.InputMask.of(.Leave))) { move e =>
+        match e.kind {
+            .Move => {
+                if up || quiet {
+                    .Pass
+                } else {
+                    let x = if below { e.rect.x + e.rect.w * 0.5 } else { e.rect.x + e.rect.w + 8.0 }
+                    let y = if below { e.rect.y + e.rect.h + 6.0 } else { e.rect.y + e.rect.h * 0.5 }
+                    .Send(Msg.Hover { text: h.text.clone(), keys: h.keys.clone(), x, y, below })
+                }
+            }
+            .Leave => if up { .Send(Msg.Unhover) } else { .Pass }
+            _ => .Pass
+        }
+    }
+}
+
+/// A square button that shows an icon. `on` marks a chosen one.
+fn icon_button(mut v: ui.View<Msg>, a: App, key: str, side: f32, icon: Icon, on: bool, enabled: bool, h: Hint, move msg: Msg) {
+    icon_button_in(mut v, a, key, side, icon, on, enabled, if on { ink().text } else { ink().muted }, h, move msg)
+}
+
+fn icon_button_in(mut v: ui.View<Msg>, a: App, key: str, side: f32, icon: Icon, on: bool, enabled: bool, color: ui.Color, h: Hint, move msg: Msg) {
+    let t = ink()
+    v.stack(key, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side } }) { mut v =>
+        if enabled {
+            let id = v.scope_id().child("hit")
+            let st = v.style(ui.Style {
+                radius: 6.0
+                bg: .Some(if on { t.border } else { ui.Color.clear() })
+                hover_bg: .Some(if on { t.border } else { hover_ink() })
+                pressed_bg: .Some(press_ink())
+                focus_for: id
+            })
+            v.button_box("hit", "", .Fill, .Fill, st, move msg)
+            v.describe_label(h.text)
+        }
+        let inset = (side - ICON_PT) * 0.5
+        let st = v.style(ui.Style { pad: ui.Insets.all(inset), opacity: if enabled { 1.0 } else { 0.35 } })
+        v.col("icon", ui.Box { style: st, w: .Fill, h: .Fill }) { mut v =>
+            v.decorative()
+            draw_icon(mut v, icon, color)
+        }
+    }
+    hint(mut v, a, h)
+}
+
+fn heading(mut v: ui.View<Msg>, text: str) {
+    v.text("heading", text, text_style(mut v, 12.0, ui.FACE_SEMIBOLD, ink().text))
+    v.describe_heading()
+}
+
+/// A track to drag along. Sends the place from 0 to 1, and whether the drag is over.
+fn slider(mut v: ui.View<Msg>, key: str, label: str, value: f32, step: f32, width: f32, send: |f32, bool| -> Msg) {
+    let t = ink()
+    let thumb: f32 = 12.0
+    let at = std.num.clamp(value, 0.0f32, 1.0f32)
+    let travel = width - thumb
+    v.stack(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 24.0 } }) { mut v =>
+        let id = v.scope_id().child("hit")
+        let up = std.num.min(at + step, 1.0f32)
+        let down = std.num.max(at - step, 0.0f32)
+        v.button_box("hit", "", .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()) }), send(up, true))
+        v.describe_label(label)
+        v.describe_u64(0u8, (at * 100.0).round().to_u64())
+        v.on_drag { e =>
+            let next = std.num.clamp((e.x - e.rect.x - thumb * 0.5) / travel, 0.0f32, 1.0f32)
+            match e.kind {
+                .Cancel => .Some(send(at, true))
+                .End => .Some(send(next, true))
+                _ => if next == at { .None } else { .Some(send(next, false)) }
+            }
+        }
+        v.on_key(.Left, ui.Mods {}, send(down, true))
+        v.on_key(.Down, ui.Mods {}, send(down, true))
+        v.on_key(.Right, ui.Mods {}, send(up, true))
+        v.on_key(.Up, ui.Mods {}, send(up, true))
+        v.row("track", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            let track = v.style(ui.Style { corners: .Capsule, bg: .Some(ui.Color.from_rgb(0x3f3f46u32, 1.0)), clip_children: true })
+            v.row("rail", ui.Box { style: track, w: .Fill, h: .Fixed { pt: 4.0 } }) { mut v =>
+                v.rect("fill", ui.Box { style: v.style(ui.Style { bg: .Some(t.accent) }), w: .Fixed { pt: thumb * 0.5 + travel * at }, h: .Fill })
+            }
+        }
+        v.row("thumbs", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            v.spacer("left", .Fixed { pt: travel * at }, .Fixed { pt: 1.0 })
+            let st = v.style(ui.Style { corners: .Circle, bg: .Some(t.text), shadow_blur: 3.0, shadow_dy: 1.0, shadow_alpha: 0.4, focus_for: id })
+            v.rect("thumb", ui.Box { style: st, w: .Fixed { pt: thumb }, h: .Fixed { pt: thumb } })
+        }
+    }
+}

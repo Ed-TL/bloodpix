@@ -1,0 +1,216 @@
+/// The drawing tools: a press, some drags and a release become one undo step.
+namespace pix
+
+@derive(Copy, Eq, Show)
+pub enum Tool { Pencil, Eraser, Line, Shape, Fill, Picker }
+
+@derive(Copy, Eq, Show)
+pub enum ShapeKind { Rectangle, Ellipse }
+
+/// What a press did.
+@derive(Copy, Eq, Show)
+pub enum Press {
+    /// Nothing: the press was outside the image, or a gesture is running already.
+    Ignored
+    /// A gesture runs until `release` or `cancel`.
+    Started
+    /// All of it, at once.
+    Done
+    /// The active layer is hidden or locked.
+    ReadOnly
+}
+
+pub struct Tools {
+    tool: Tool = .Pencil
+    fg: Color = Color { bits: 0xff161211u32 }
+    bg: Color = WHITE
+    brush: Brush = Brush {}
+    shape: ShapeKind = .Rectangle
+    filled: bool = false
+    /// Fill every pixel of the colour, not just the connected ones.
+    fill_all: bool = false
+    priv running: Option<Tool> = .None
+    priv color: Color = CLEAR
+    priv second: bool = false
+    priv start: Point = Point {}
+    priv last: Point = Point {}
+    /// Where the last stroke ended, for joining the next one to it with Shift.
+    priv stroke_end: Option<Point> = .None
+    priv runs: Vec<Run> = []
+}
+
+/// The pencil, one pixel wide, in the first palette colour.
+pub fn Tools.new() -> Tools { Tools {} }
+
+pub fn Tools.active(t: Tools) -> bool { t.running is .Some(_) }
+
+/// Forgets where the last stroke ended. For when another document opens.
+pub fn Tools.forget_stroke(mut t: Tools) { t.stroke_end = .None }
+
+pub fn Tools.set_brush_size(mut t: Tools, size: i64) { t.brush.size = std.num.clamp(size, 1i64, MAX_BRUSH) }
+
+pub fn Tools.swap_colors(mut t: Tools) {
+    let was = t.fg
+    t.fg = t.bg
+    t.bg = was
+}
+
+/// Selects the shape tool with `kind`. If it's selected already, switches between outlined and filled.
+pub fn Tools.cycle_shape(mut t: Tools, kind: ShapeKind) {
+    if t.tool == .Shape && t.shape == kind { t.filled = !t.filled } else { t.set_shape(kind) }
+    t.tool = .Shape
+}
+
+/// Sets the shape. A different shape starts outlined.
+pub fn Tools.set_shape(mut t: Tools, kind: ShapeKind) {
+    if t.shape != kind { t.filled = false }
+    t.shape = kind
+}
+
+/// Takes the colour seen at `p` as the foreground, or as the background with `second`. False outside the image.
+pub fn Tools.pick(mut t: Tools, d: Document, p: Point, second: bool) -> bool {
+    if p.x < 0 || p.y < 0 || p.x >= d.w || p.y >= d.h { return false }
+    let c = d.color_at(p.x, p.y)
+    if second { t.bg = c } else { t.fg = c }
+    true
+}
+
+/// Starts the tool at `p`, with the background colour if `second`. `shift` joins a stroke to the end of the last one.
+pub fn Tools.press(mut t: Tools, mut d: Document, p: Point, second: bool, shift: bool) -> Press {
+    if t.active() { return .Ignored }
+    let inside = p.x >= 0 && p.y >= 0 && p.x < d.w && p.y < d.h
+    if !inside && (t.tool == .Fill || t.tool == .Picker) { return .Ignored }
+    if t.tool != .Picker && d.active_read_only() { return .ReadOnly }
+    t.color = if t.tool == .Eraser { CLEAR } else if second { t.bg } else { t.fg }
+    t.second = second
+    t.start = p
+    t.last = p
+    match t.tool {
+        .Picker => { let _ = t.pick(d, p, second) }
+        .Fill => {
+            d.begin_stroke(if t.fill_all { "Fill all regions" } else { "Flood fill" })
+            if t.fill_all { fill_matching(mut d, p, t.color) } else { flood(mut d, p, t.color) }
+            d.end_stroke()
+            return .Done
+        }
+        .Pencil | .Eraser => {
+            d.begin_stroke(if t.tool == .Eraser { "Eraser" } else { "Pencil" })
+            let from = if shift { t.stroke_end ?? p } else { p }
+            t.paint_line(mut d, from, p)
+        }
+        .Line => {
+            d.begin_stroke("Line")
+            t.paint_shape(mut d, .Line, p, shift)
+        }
+        .Shape => {
+            d.begin_stroke(match t.shape { .Rectangle => "Rectangle", .Ellipse => "Ellipse" })
+            t.paint_shape(mut d, .Shape, p, shift)
+        }
+    }
+    t.running = .Some(t.tool)
+    .Started
+}
+
+/// Moves the gesture on to `p`. `shift` keeps lines to eight directions, and shapes square or round.
+pub fn Tools.drag(mut t: Tools, mut d: Document, p: Point, shift: bool) {
+    let .Some(tool) = t.running else { return }
+    match tool {
+        .Picker => { let _ = t.pick(d, p, t.second) }
+        .Pencil | .Eraser => {
+            let from = t.last
+            t.last = p
+            t.paint_line(mut d, from, p)
+        }
+        .Line | .Shape => {
+            t.last = p
+            t.paint_shape(mut d, tool, p, shift)
+        }
+        .Fill => ()
+    }
+}
+
+pub fn Tools.release(mut t: Tools, mut d: Document, p: Point, shift: bool) {
+    let .Some(tool) = t.running else { return }
+    t.drag(mut d, p, shift)
+    t.running = .None
+    if tool == .Pencil || tool == .Eraser { t.stroke_end = .Some(p) }
+    d.end_stroke()
+}
+
+/// Ends the gesture and takes back what it painted.
+pub fn Tools.cancel(mut t: Tools, mut d: Document) {
+    if !t.active() { return }
+    t.running = .None
+    d.cancel_stroke()
+}
+
+fn Tools.paint_line(mut t: Tools, mut d: Document, a: Point, b: Point) {
+    t.runs.clear()
+    add_line(mut t.runs, a, b, t.brush)
+    for r in t.runs { d.paint(r, t.color) }
+}
+
+/// Paints the line or shape from the start to `p`, in place of the one before.
+fn Tools.paint_shape(mut t: Tools, mut d: Document, tool: Tool, p: Point, shift: bool) {
+    let a = t.start
+    t.runs.clear()
+    if tool == .Line {
+        add_line(mut t.runs, a, if shift { snap_direction(a, p) } else { p }, t.brush)
+    } else {
+        let b = if shift { snap_square(a, p) } else { p }
+        match (t.shape, t.filled) {
+            (.Rectangle, true) => add_filled_box(mut t.runs, a, b)
+            (.Rectangle, false) => add_box(mut t.runs, a, b, t.brush)
+            (.Ellipse, true) => add_filled_ellipse(mut t.runs, a, b)
+            (.Ellipse, false) => add_ellipse(mut t.runs, a, b, t.brush)
+        }
+    }
+    d.restart_stroke()
+    for r in t.runs { d.paint(r, t.color) }
+}
+
+/// Fills the area around `p` that is connected through sides, one run at a time.
+fn flood(mut d: Document, p: Point, color: Color) {
+    let target = d.pixel(p.x, p.y)
+    if target == color { return }
+    let seeds: Vec<Point> = [p]
+    loop {
+        let s = try { seeds.pop()? } catch { std.NotFound {} => break }
+        if d.pixel(s.x, s.y) != target { continue }
+        let x0 = s.x
+        while x0 > 0 && d.pixel(x0 - 1, s.y) == target { x0 -= 1 }
+        let x1 = s.x + 1
+        while x1 < d.w && d.pixel(x1, s.y) == target { x1 += 1 }
+        d.paint(Run { y: s.y, x0, x1 }, color)
+        seed_row(d, s.y - 1, x0, x1, target, mut seeds)
+        seed_row(d, s.y + 1, x0, x1, target, mut seeds)
+    }
+}
+
+/// Adds one point for each stretch of `target` in part of a row.
+fn seed_row(d: Document, y: i64, x0: i64, x1: i64, target: Color, mut seeds: Vec<Point>) {
+    if y < 0 || y >= d.h { return }
+    let was = false
+    for x in x0..x1 {
+        let hit = d.pixel(x, y) == target
+        if hit && !was { seeds.push(Point { x, y }) }
+        was = hit
+    }
+}
+
+fn fill_matching(mut d: Document, p: Point, color: Color) {
+    let target = d.pixel(p.x, p.y)
+    if target == color { return }
+    for y in 0i64..d.h {
+        let x: i64 = 0
+        while x < d.w {
+            if d.pixel(x, y) != target {
+                x += 1
+                continue
+            }
+            let x0 = x
+            while x < d.w && d.pixel(x, y) == target { x += 1 }
+            d.paint(Run { y, x0, x1: x }, color)
+        }
+    }
+}

@@ -1,0 +1,147 @@
+/// The icons, drawn as strokes on a 20 by 20 point grid so that they share one weight.
+namespace bloodpix
+
+pub const ICON_PT: f32 = 20.0
+
+@derive(Copy, Eq, Show)
+pub enum Icon {
+    Pencil, Eraser, Line, Fill, Picker
+    Rectangle { filled: bool }
+    Ellipse { filled: bool }
+    Round, Square
+    Undo, Redo, Swap
+    Plus, Minus, Trash, Copy, Reset
+    Eye { open: bool }
+    Lock { closed: bool }
+    Close, Fit
+}
+
+const ICON_WIDTH: f32 = 1.5
+
+/// Draws with one stroke style.
+struct Pen { st: ui.canvas.StrokeStyle }
+
+fn at(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
+
+/// Joins the points, and the last one to the first if `closed`.
+fn Pen.path(p: Pen, mut c: ui.canvas.Ctx, pts: [(f32, f32)], closed: bool) {
+    for i in 1u64..pts.len { c.line(at(pts[i - 1u64].0, pts[i - 1u64].1), at(pts[i].0, pts[i].1), p.st) }
+    if closed { c.line(at(pts[pts.len - 1u64].0, pts[pts.len - 1u64].1), at(pts[0].0, pts[0].1), p.st) }
+}
+
+fn Pen.circle(p: Pen, mut c: ui.canvas.Ctx, x: f32, y: f32, r: f32) { c.arc(at(x, y), r, 0.0, motion.TAU, p.st) }
+
+fn draw_icon(mut v: ui.View<Msg>, icon: Icon, ink: ui.Color) {
+    v.canvas_static("icon", ui.Size { w: ICON_PT, h: ICON_PT }) { mut c =>
+        let p = Pen { st: ui.canvas.StrokeStyle { width: ICON_WIDTH, ink, caps: ui.CAP_ROUND } }
+        let solid = Pen { st: ui.canvas.StrokeStyle { width: 9.0, ink } }
+        match icon {
+            .Pencil => {
+                p.path(mut c, [(3.5, 16.5), (4.4, 12.6), (13.0, 4.0), (16.0, 7.0), (7.4, 15.6)], true)
+                p.path(mut c, [(11.0, 6.0), (14.0, 9.0)], false)
+            }
+            .Eraser => {
+                p.path(mut c, [(7.6, 16.2), (3.6, 12.2), (11.6, 4.2), (16.4, 9.0), (9.2, 16.2)], true)
+                p.path(mut c, [(7.4, 8.4), (12.2, 13.2)], false)
+                p.path(mut c, [(11.5, 16.2), (16.5, 16.2)], false)
+            }
+            .Line => {
+                p.path(mut c, [(5.4, 14.6), (14.6, 5.4)], false)
+                p.circle(mut c, 4.4, 15.6, 1.4)
+                p.circle(mut c, 15.6, 4.4, 1.4)
+            }
+            .Rectangle { filled } => {
+                if filled { solid.path(mut c, [(4.0, 10.0), (16.0, 10.0)], false) }
+                p.path(mut c, [(3.5, 5.0), (16.5, 5.0), (16.5, 15.0), (3.5, 15.0)], true)
+            }
+            .Ellipse { filled } => {
+                if filled {
+                    let disc = Pen { st: ui.canvas.StrokeStyle { width: 6.4, ink } }
+                    disc.circle(mut c, 10.0, 10.0, 3.2)
+                }
+                p.circle(mut c, 10.0, 10.0, 6.4)
+            }
+            .Fill => {
+                p.path(mut c, [(3.2, 10.8), (9.4, 4.6), (15.2, 10.4), (9.0, 16.6)], true)
+                p.path(mut c, [(3.8, 10.6), (15.0, 10.6)], false)
+                p.path(mut c, [(9.4, 4.6), (7.2, 2.4)], false)
+                c.quad_bezier(at(17.2, 12.4), at(15.4, 15.4), at(17.2, 15.8), p.st)
+                c.quad_bezier(at(17.2, 12.4), at(19.0, 15.4), at(17.2, 15.8), p.st)
+            }
+            .Picker => {
+                p.path(mut c, [(3.4, 16.6), (4.2, 13.4), (10.4, 7.2), (12.8, 9.6), (6.6, 15.8)], true)
+                p.path(mut c, [(9.4, 5.4), (14.6, 10.6)], false)
+                let bulb = Pen { st: ui.canvas.StrokeStyle { width: 3.4, ink, caps: ui.CAP_ROUND } }
+                bulb.path(mut c, [(12.6, 7.4), (14.8, 5.2)], false)
+            }
+            .Round => {
+                let disc = Pen { st: ui.canvas.StrokeStyle { width: 5.0, ink } }
+                disc.circle(mut c, 10.0, 10.0, 2.5)
+            }
+            .Square => solid.path(mut c, [(5.5, 10.0), (14.5, 10.0)], false)
+            .Undo => {
+                p.path(mut c, [(7.0, 4.5), (3.8, 7.7), (7.0, 10.9)], false)
+                p.path(mut c, [(4.0, 7.7), (12.2, 7.7)], false)
+                c.arc(at(12.2, 11.6), 3.9, -motion.TAU / 4.0, motion.TAU / 4.0, p.st)
+                p.path(mut c, [(12.2, 15.5), (8.0, 15.5)], false)
+            }
+            .Redo => {
+                p.path(mut c, [(13.0, 4.5), (16.2, 7.7), (13.0, 10.9)], false)
+                p.path(mut c, [(16.0, 7.7), (7.8, 7.7)], false)
+                c.arc(at(7.8, 11.6), 3.9, motion.TAU / 4.0, motion.TAU * 0.75, p.st)
+                p.path(mut c, [(7.8, 15.5), (12.0, 15.5)], false)
+            }
+            .Swap => {
+                p.path(mut c, [(7.0, 4.0), (4.0, 7.0), (7.0, 10.0)], false)
+                p.path(mut c, [(4.2, 7.0), (15.5, 7.0)], false)
+                p.path(mut c, [(13.0, 10.0), (16.0, 13.0), (13.0, 16.0)], false)
+                p.path(mut c, [(15.8, 13.0), (4.5, 13.0)], false)
+            }
+            .Plus => {
+                p.path(mut c, [(10.0, 5.0), (10.0, 15.0)], false)
+                p.path(mut c, [(5.0, 10.0), (15.0, 10.0)], false)
+            }
+            .Minus => p.path(mut c, [(5.0, 10.0), (15.0, 10.0)], false)
+            .Trash => {
+                p.path(mut c, [(4.5, 6.0), (15.5, 6.0)], false)
+                p.path(mut c, [(8.0, 5.8), (8.4, 4.0), (11.6, 4.0), (12.0, 5.8)], false)
+                p.path(mut c, [(5.8, 6.2), (6.5, 16.0), (13.5, 16.0), (14.2, 6.2)], false)
+            }
+            .Copy => {
+                p.path(mut c, [(7.5, 7.5), (16.0, 7.5), (16.0, 16.0), (7.5, 16.0)], true)
+                p.path(mut c, [(5.0, 12.5), (4.0, 12.5), (4.0, 4.0), (12.5, 4.0), (12.5, 5.0)], false)
+            }
+            .Reset => {
+                c.arc(at(10.0, 10.5), 5.5, -motion.TAU * 0.2, motion.TAU * 0.62, p.st)
+                p.path(mut c, [(11.6, 2.6), (12.0, 5.6), (9.0, 6.4)], false)
+            }
+            .Eye { open } => {
+                c.quad_bezier(at(2.8, 10.0), at(10.0, 1.8), at(17.2, 10.0), p.st)
+                c.quad_bezier(at(2.8, 10.0), at(10.0, 18.2), at(17.2, 10.0), p.st)
+                p.circle(mut c, 10.0, 10.0, 2.2)
+                if !open { p.path(mut c, [(4.0, 16.0), (16.0, 4.0)], false) }
+            }
+            .Lock { closed } => {
+                p.path(mut c, [(5.0, 9.0), (15.0, 9.0), (15.0, 16.0), (5.0, 16.0)], true)
+                if closed {
+                    p.path(mut c, [(7.0, 9.0), (7.0, 7.0)], false)
+                    p.path(mut c, [(13.0, 9.0), (13.0, 7.0)], false)
+                    c.arc(at(10.0, 7.0), 3.0, motion.TAU * 0.5, motion.TAU, p.st)
+                } else {
+                    p.path(mut c, [(7.0, 9.0), (7.0, 6.0)], false)
+                    c.arc(at(10.0, 6.0), 3.0, motion.TAU * 0.5, motion.TAU * 0.95, p.st)
+                }
+            }
+            .Close => {
+                p.path(mut c, [(5.5, 5.5), (14.5, 14.5)], false)
+                p.path(mut c, [(14.5, 5.5), (5.5, 14.5)], false)
+            }
+            .Fit => {
+                p.path(mut c, [(4.0, 7.5), (4.0, 4.0), (7.5, 4.0)], false)
+                p.path(mut c, [(12.5, 4.0), (16.0, 4.0), (16.0, 7.5)], false)
+                p.path(mut c, [(16.0, 12.5), (16.0, 16.0), (12.5, 16.0)], false)
+                p.path(mut c, [(7.5, 16.0), (4.0, 16.0), (4.0, 12.5)], false)
+            }
+        }
+    }
+}

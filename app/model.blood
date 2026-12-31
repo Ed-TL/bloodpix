@@ -1,0 +1,622 @@
+/// Everything the editor window knows, and how each message changes it. No window, files or clock in here.
+namespace bloodpix
+
+@derive(Copy, Eq, Show)
+pub enum Menu { Closed, File, Edit, Layer, View }
+
+/// What waits for the question about unsaved changes.
+@derive(Copy, Eq, Show)
+pub enum Next { New, Open, Quit }
+
+@derive(Eq, Show)
+pub enum Dialog {
+    Closed
+    New { w: str, h: str }
+    Unsaved { next: Next }
+}
+
+/// Work for the main loop, which has the window and the disk.
+@derive(Copy, Eq, Show)
+pub enum Job { Open, Save { ask: bool }, Export { ask: bool }, Quit }
+
+/// A short message over the canvas.
+@derive(Eq, Show)
+pub struct Notice { text: str, bad: bool, until_ns: u64 }
+
+/// A tooltip: the control it belongs to and where it goes. It opens after a moment.
+@derive(Eq, Show)
+pub struct Tip { text: str, keys: str, x: f32, y: f32, below: bool, since_ns: u64, open: bool }
+
+/// A layer row or palette colour under way to a new place.
+@derive(Copy, Eq, Show)
+pub struct Carry { from: u64, to: u64 }
+
+@derive(Eq, Show)
+pub struct Rename { id: u64, text: str }
+
+pub struct App {
+    doc: pix.Document
+    tools: pix.Tools
+    view: pix.View = pix.View {}
+    canvas: pix.Canvas
+    picker: Picker
+    grid: bool = false
+    path: Option<str> = .None
+    export_path: Option<str> = .None
+    /// Time spent on the document.
+    edit_ms: u64 = 0u64
+    now_ns: u64 = 0u64
+    input_ns: u64 = 0u64
+    /// When the canvas last changed size, until `Sized`.
+    sized_ns: u64 = 0u64
+    /// Screen pixels per point.
+    scale: f64 = 1.0
+    /// The whole image is in view, and stays so when the window changes size.
+    fitted: bool = true
+    /// The pointer over the canvas, in screen pixels from its corner.
+    pointer: Option<(f64, f64)> = .None
+    /// The button that runs the gesture on the canvas.
+    held: Option<ui.Button> = .None
+    panning: bool = false
+    /// Alt takes colours with any tool.
+    picking: bool = false
+    space: bool = false
+    alt: bool = false
+    wheel: f32 = 0.0
+    /// The picker's colour. Keeps the hue of greys, which the colour itself can't.
+    hsv: pix.Hsv = pix.Hsv { h: 0.0, s: 0.0, v: 0.0 }
+    /// The panel edits the background colour.
+    second: bool = false
+    hex: Option<str> = .None
+    menu: Menu = .Closed
+    dialog: Dialog = .Closed
+    rename: Option<Rename> = .None
+    tip: Option<Tip> = .None
+    notice: Option<Notice> = .None
+    layer_carry: Option<Carry> = .None
+    swatch_carry: Option<Carry> = .None
+    /// The canvas has the keyboard.
+    keys: bool = false
+    job: Option<Job> = .None
+    quit: bool = false
+    /// The name an image had before it became this document.
+    import_name: Option<str> = .None
+    /// What to do once the save under way is done.
+    after_save: Option<Next> = .None
+}
+
+@derive(Eq, Show)
+pub enum Msg {
+    Down { button: ui.Button, x: f32, y: f32, mods: ui.Mods }
+    Move { x: f32, y: f32, mods: ui.Mods }
+    Up { button: ui.Button, x: f32, y: f32, mods: ui.Mods }
+    Stop
+    Leave
+    Wheel { x: f32, y: f32, steps: f32, mods: ui.Mods }
+    Space { down: bool }
+    Mods { mods: ui.Mods }
+    Focused { on: bool }
+    Escape
+
+    SetTool { tool: pix.Tool }
+    CycleShape { kind: pix.ShapeKind }
+    SetShape { kind: pix.ShapeKind }
+    SetFilled { filled: bool }
+    SetFillAll { all: bool }
+    SetBrush { size: i64 }
+    StepBrush { by: i64 }
+    SetRound { round: bool }
+
+    SwapColors
+    EditSecond { second: bool }
+    SetSv { s: f32, v: f32 }
+    SetHue { h: f32 }
+    SetAlpha { a: f32 }
+    SetHex { text: str }
+    HexDone
+    TakeSwatch { index: u64, second: bool }
+    AddSwatch
+    RemoveSwatch
+    ResetPalette
+    CarrySwatch { from: u64, to: u64, done: bool }
+
+    SelectLayer { index: u64 }
+    AddLayer
+    DuplicateLayer
+    DeleteLayer
+    ShiftLayer { up: bool }
+    CarryLayer { from: u64, to: u64, done: bool }
+    CarryStop
+    ShowLayer { id: u64, visible: bool }
+    LockLayer { id: u64, locked: bool }
+    LayerOpacity { value: f32, done: bool }
+    StartRename
+    RenameTo { text: str }
+    RenameDone
+
+    Undo
+    Redo
+    Fit
+    ActualSize
+    Zoom { steps: i64 }
+    ToggleGrid
+
+    Ask { next: Next }
+    Save
+    SaveAs
+    Export
+    ExportAs
+    NewWidth { text: str }
+    NewHeight { text: str }
+    Preset { side: i64 }
+    Create
+    SaveFirst
+    DropChanges
+    CloseDialog
+
+    OpenMenu { menu: Menu }
+    Pick { group: u64, item: u64 }
+    Hover { text: str, keys: str, x: f32, y: f32, below: bool }
+    Unhover
+    TipDue
+    NoticeOver
+    /// Some time has passed since the canvas changed size.
+    Sized
+}
+
+pub const TIP_DELAY_NS: u64 = 450_000_000u64
+/// The runner can lay out a resize just before it waits for input, and doesn't report it. So the size is looked at again
+/// this long after each change.
+pub const SIZE_CHECK_NS: u64 = 30_000_000u64
+priv const NOTICE_NS: u64 = 3_500_000_000u64
+/// The editing time runs on this long after the last input.
+priv const ACTIVE_NS: u64 = 60_000_000_000u64
+/// Screen points of smooth scrolling that make one zoom step.
+priv const WHEEL_STEP: f32 = 60.0
+/// Points between a fitted image and the canvas edge.
+priv const FIT_PAD: f64 = 28.0
+
+pub fn App.new(move doc: pix.Document) -> App {
+    let a = App { doc: move doc, tools: pix.Tools.new(), canvas: pix.Canvas.new(), picker: Picker.new() }
+    a.sync_hsv()
+    a
+}
+
+/// Shows `doc` instead of the document that was open.
+pub fn App.show(mut a: App, move doc: pix.Document, path: Option<str>) {
+    a.doc = move doc
+    a.path = path.clone()
+    a.export_path = .None
+    a.import_name = .None
+    a.edit_ms = 0u64
+    a.tools.forget_stroke()
+    a.stop_gesture()
+    a.rename = .None
+    a.layer_carry = .None
+    a.swatch_carry = .None
+    a.fitted = true
+    a.view.fit(a.doc.w, a.doc.h, FIT_PAD * a.scale)
+}
+
+pub fn App.show_project(mut a: App, move p: pix.Project, path: str) {
+    let (fg, bg, grid, time_ms) = (p.fg, p.bg, p.grid, p.time_ms)
+    a.show(move p.doc, .Some(path.clone()))
+    a.tools.fg = fg
+    a.tools.bg = bg
+    a.grid = grid
+    a.edit_ms = time_ms
+    a.sync_hsv()
+}
+
+/// The project file of what is open.
+pub fn App.project_bytes(a: App) -> Vec<u8> fails { pix.BadFile } {
+    pix.project_bytes(a.doc, a.tools.fg, a.tools.bg, a.grid, a.edit_ms)?
+}
+
+/// How the canvas looks now. The brush shows where the pointer is, unless it pans or takes a colour.
+pub fn App.look(a: App) -> pix.Look {
+    let cursor: Option<pix.Cursor> = .None
+    if a.pointer is .Some((x, y)) && !a.panning && !a.space {
+        let at = a.point(x, y)
+        let one = pix.Brush { size: 1 }
+        cursor = match a.tool_now() {
+            .Pencil | .Line => .Some(pix.Cursor { at, brush: a.tools.brush, tint: .Some(a.tools.fg) })
+            .Shape => .Some(pix.Cursor { at, brush: if a.tools.filled { one } else { a.tools.brush }, tint: .Some(a.tools.fg) })
+            .Eraser => .Some(pix.Cursor { at, brush: a.tools.brush, tint: .None })
+            .Fill | .Picker => .Some(pix.Cursor { at, brush: one, tint: .None })
+        }
+    }
+    pix.Look { pose: a.view.at, scale: a.scale, grid: a.grid, cursor }
+}
+
+/// The colour that the colour panel edits.
+pub fn App.color(a: App) -> pix.Color { if a.second { a.tools.bg } else { a.tools.fg } }
+
+fn App.set_color(mut a: App, c: pix.Color) {
+    if a.second { a.tools.bg = c } else { a.tools.fg = c }
+}
+
+/// Follows a colour that changed somewhere else, and keeps the hue where the colour has none.
+fn App.sync_hsv(mut a: App) {
+    let c = a.color()
+    if a.hsv.to_color(c.a()) == c { return }
+    let next = c.to_hsv()
+    if next.v == 0.0 { next.s = a.hsv.s }
+    if next.s == 0.0 { next.h = a.hsv.h }
+    a.hsv = next
+}
+
+/// The image pixel under a place in the canvas area.
+fn App.point(a: App, x: f64, y: f64) -> pix.Point {
+    let (px, py) = a.view.pixel_at(x, y)
+    pix.Point { x: px, y: py }
+}
+
+/// The tool that a press would use now.
+pub fn App.tool_now(a: App) -> pix.Tool { if a.alt && !a.tools.active() { .Picker } else { a.tools.tool } }
+
+fn App.stop_gesture(mut a: App) {
+    a.tools.cancel(mut a.doc)
+    a.held = .None
+    a.panning = false
+    a.picking = false
+}
+
+/// Gives the canvas area its size in screen pixels.
+pub fn App.resize(mut a: App, w: f64, h: f64, scale: f64) {
+    if a.view.w == w && a.view.h == h && a.scale == scale { return }
+    a.scale = scale
+    a.sized_ns = std.num.max(a.now_ns, 1u64)
+    a.view.resize(w, h)
+    if a.fitted {
+        a.view.fit(a.doc.w, a.doc.h, FIT_PAD * scale)
+    }
+}
+
+/// Moves the clock on: the easing of the view and the time spent on the document.
+pub fn App.tick(mut a: App, now_ns: u64) {
+    let was = a.now_ns
+    a.now_ns = now_ns
+    if was == 0u64 {
+        // A message from before the window opened starts its time now.
+        if a.notice is .Some(n) { a.notice = .Some(Notice { until_ns: n.until_ns + now_ns, ..n.clone() }) }
+        return
+    }
+    if now_ns <= was { return }
+    a.view.advance((now_ns - was).to_f64() / 1_000_000_000.0)
+    let end = std.num.min(now_ns, a.input_ns + ACTIVE_NS)
+    if a.input_ns > 0u64 && end > was { a.edit_ms += (end - was) / 1_000_000u64 }
+}
+
+pub fn App.say(mut a: App, move text: str, bad: bool) {
+    a.notice = .Some(Notice { text: move text, bad, until_ns: a.now_ns + NOTICE_NS })
+}
+
+/// Does `next` at once, or asks about unsaved changes first.
+fn App.leave_for(mut a: App, next: Next) {
+    if a.doc.dirty() { a.dialog = .Unsaved { next } } else { a.go(next) }
+}
+
+/// Does what was asked for before the question about unsaved changes.
+pub fn App.go(mut a: App, next: Next) {
+    match next {
+        .New => a.dialog = .New { w: "${a.doc.w}", h: "${a.doc.h}" }
+        .Open => a.job = .Some(.Open)
+        .Quit => a.job = .Some(.Quit)
+    }
+}
+
+/// The size typed into the dialog for a new image, if an image can have it.
+pub fn new_size(w: str, h: str) -> Option<(i64, i64)> {
+    let nw = whole_number(w)?
+    let nh = whole_number(h)?
+    if pix.size_ok(nw, nh) { .Some((nw, nh)) } else { .None }
+}
+
+fn whole_number(text: str) -> Option<i64> {
+    let n: i64 = 0
+    if text.len() == 0u64 || text.len() > 5u64 { return .None }
+    for i in 0u64..text.len() {
+        let b = text.byte(i)
+        if b < 48u8 || b > 57u8 { return .None }
+        n = n * 10 + (b - 48u8).to_i64()
+    }
+    .Some(n)
+}
+
+pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    let wakes = !(msg is .TipDue | .NoticeOver | .Sized)
+    if wakes { a.input_ns = a.now_ns }
+    let asked = a.dialog is .New { w: _, h: _ }
+    match move msg {
+        .Down { button, x, y, mods } => a.press(button, x.to_f64() * a.scale, y.to_f64() * a.scale, mods)
+        .Move { x, y, mods } => {
+            a.follow(x.to_f64() * a.scale, y.to_f64() * a.scale, mods)
+            // The canvas gets the keys back when the pointer returns to it, so that Space and Alt work.
+            if !a.keys && a.held is .None && a.rename is .None && a.hex is .None { cmds.focus(canvas_id()) }
+        }
+        .Up { button, x, y, mods } => a.release(button, x.to_f64() * a.scale, y.to_f64() * a.scale, mods)
+        .Stop => a.stop_gesture()
+        .Leave => {
+            a.pointer = .None
+            a.alt = false
+        }
+        .Wheel { x, y, steps, mods } => a.turn_wheel(x.to_f64() * a.scale, y.to_f64() * a.scale, steps, mods)
+        .Space { down } => a.space = down
+        .Mods { mods } => a.alt = mods.opt
+        .Focused { on } => {
+            a.keys = on
+            if !on { a.space = false }
+        }
+        .Escape => a.stop_gesture()
+
+        .SetTool { tool } => { if !a.tools.active() { a.tools.tool = tool } }
+        .CycleShape { kind } => { if !a.tools.active() { a.tools.cycle_shape(kind) } }
+        .SetShape { kind } => a.tools.set_shape(kind)
+        .SetFilled { filled } => a.tools.filled = filled
+        .SetFillAll { all } => a.tools.fill_all = all
+        .SetBrush { size } => a.tools.set_brush_size(size)
+        .StepBrush { by } => {
+            let size = a.tools.brush.size + by
+            a.tools.set_brush_size(size)
+        }
+        .SetRound { round } => a.tools.brush.round = round
+
+        .SwapColors => a.tools.swap_colors()
+        .EditSecond { second } => a.second = second
+        .SetSv { s, v } => {
+            a.hsv.s = s
+            a.hsv.v = v
+            a.set_color(a.hsv.to_color(a.color().a()))
+        }
+        .SetHue { h } => {
+            a.hsv.h = h
+            a.set_color(a.hsv.to_color(a.color().a()))
+        }
+        .SetAlpha { a: alpha } => {
+            let level = (std.num.clamp(alpha, 0.0f32, 1.0f32) * 255.0).round().to_u8()
+            a.set_color(a.hsv.to_color(level))
+        }
+        .SetHex { text } => {
+            if pix.Color.from_hex(text) is .Some(c) { a.set_color(c) }
+            a.hex = .Some(move text)
+        }
+        .HexDone => {
+            a.hex = .None
+            cmds.focus(canvas_id())
+        }
+        .TakeSwatch { index, second } => {
+            if index < a.doc.palette.len() {
+                let c = a.doc.palette[index]
+                if second { a.tools.bg = c } else { a.tools.fg = c }
+                a.second = second
+            }
+        }
+        .AddSwatch => a.add_swatch()
+        .RemoveSwatch => {
+            let at = pix.palette_find(a.doc.palette, a.color())
+            if at is .Some(i) && a.doc.palette.len() > 1u64 {
+                let next = a.doc.palette.clone()
+                let _ = next.try_remove(i)
+                a.doc.set_palette(move next, "Remove palette colour")
+            }
+        }
+        .ResetPalette => a.doc.set_palette(pix.default_palette(), "Reset palette")
+        .CarrySwatch { from, to, done } => {
+            let n = a.doc.palette.len()
+            if from < n && to < n {
+                if done {
+                    if from != to {
+                        let next = pix.palette_moved(a.doc.palette, from, to)
+                        a.doc.set_palette(move next, "Move palette colour")
+                    }
+                } else {
+                    a.swatch_carry = .Some(Carry { from, to })
+                }
+            }
+            if done { a.swatch_carry = .None }
+        }
+
+        .SelectLayer { index } => a.doc.set_active(index)
+        .AddLayer => { if !a.doc.add_layer() { a.say("A document can have ${pix.MAX_LAYERS} layers.", true) } }
+        .DuplicateLayer => { if !a.doc.duplicate_layer() { a.say("A document can have ${pix.MAX_LAYERS} layers.", true) } }
+        .DeleteLayer => { let _ = a.doc.delete_layer() }
+        .ShiftLayer { up } => {
+            let at = a.doc.active
+            if up && at + 1u64 < a.doc.layers.len() { let _ = a.doc.move_layer(at, at + 1u64) }
+            if !up && at > 0u64 { let _ = a.doc.move_layer(at, at - 1u64) }
+        }
+        .CarryLayer { from, to, done } => {
+            if done {
+                if from != to { let _ = a.doc.move_layer(from, to) }
+                a.layer_carry = .None
+            } else {
+                a.layer_carry = .Some(Carry { from, to })
+            }
+        }
+        .CarryStop => {
+            a.layer_carry = .None
+            a.swatch_carry = .None
+        }
+        .ShowLayer { id, visible } => a.doc.set_visible(id, visible)
+        .LockLayer { id, locked } => a.doc.set_locked(id, locked)
+        .LayerOpacity { value, done } => {
+            let id = a.doc.layers[a.doc.active].id
+            a.doc.begin_edit(id, "Layer opacity")
+            a.doc.set_opacity(id, (std.num.clamp(value, 0.0f32, 1.0f32) * 255.0).round().to_u8())
+            if done { a.doc.end_edit() }
+        }
+        .StartRename => {
+            let l = a.doc.active
+            a.rename = .Some(Rename { id: a.doc.layers[l].id, text: a.doc.layers[l].name.clone() })
+            cmds.focus(rename_id(a))
+        }
+        .RenameTo { text } => { if a.rename is .Some(r) { a.rename = .Some(Rename { id: r.id, text: move text }) } }
+        .RenameDone => {
+            a.finish_rename()
+            cmds.focus(canvas_id())
+        }
+
+        .Undo => { let _ = a.doc.undo() }
+        .Redo => { let _ = a.doc.redo() }
+        .Fit => {
+            a.fitted = true
+            a.view.ease_fit(a.doc.w, a.doc.h, FIT_PAD * a.scale)
+        }
+        .ActualSize => {
+            a.fitted = false
+            let (x, y) = a.zoom_center()
+            a.view.ease_zoom(1.0, x, y)
+        }
+        .Zoom { steps } => {
+            a.fitted = false
+            let (x, y) = a.zoom_center()
+            a.view.step_zoom(steps, x, y)
+        }
+        .ToggleGrid => a.grid = !a.grid
+
+        .Ask { next } => a.leave_for(next)
+        .Save => a.job = .Some(.Save { ask: false })
+        .SaveAs => a.job = .Some(.Save { ask: true })
+        .Export => a.job = .Some(.Export { ask: false })
+        .ExportAs => a.job = .Some(.Export { ask: true })
+        .NewWidth { text } => { if a.dialog is .New { w: _, h } { a.dialog = .New { w: move text, h: h.clone() } } }
+        .NewHeight { text } => { if a.dialog is .New { w, h: _ } { a.dialog = .New { w: w.clone(), h: move text } } }
+        .Preset { side } => { if a.dialog is .New { w: _, h: _ } { a.dialog = .New { w: "$side", h: "$side" } } }
+        .Create => {
+            if a.dialog is .New { w, h } && new_size(w, h) is .Some((nw, nh)) {
+                a.dialog = .Closed
+                a.show(pix.Document.new(nw, nh), .None)
+            }
+        }
+        .SaveFirst => {
+            if a.dialog is .Unsaved { next } {
+                a.after_save = .Some(next)
+                a.dialog = .Closed
+                a.job = .Some(.Save { ask: false })
+            }
+        }
+        .DropChanges => {
+            if a.dialog is .Unsaved { next } {
+                a.dialog = .Closed
+                a.go(next)
+            }
+        }
+        .CloseDialog => {
+            a.dialog = .Closed
+            cmds.focus(canvas_id())
+        }
+
+        .OpenMenu { menu } => {
+            a.finish_rename()
+            a.menu = menu
+            a.tip = .None
+        }
+        .Pick { group, item } => {
+            let groups = menu_groups(a)
+            a.menu = .Closed
+            if group < groups.len() && item < groups[group].len() { return update(mut a, groups[group][item].msg.clone(), mut cmds) }
+        }
+        .Hover { text, keys, x, y, below } => {
+            // Once one tip is open, the next one opens at once.
+            let warm = a.tip is .Some(t) && t.open
+            a.tip = .Some(Tip { text: move text, keys: move keys, x, y, below, since_ns: a.now_ns, open: warm })
+        }
+        .Unhover => a.tip = .None
+        .TipDue => { if a.tip is .Some(t) { a.tip = .Some(Tip { open: true, ..t.clone() }) } }
+        .NoticeOver => a.notice = .None
+        .Sized => a.sized_ns = 0u64
+    }
+    if a.dialog is .New { w: _, h: _ } && !asked { cmds.focus(new_width_id()) }
+    a.sync_hsv()
+}
+
+fn App.finish_rename(mut a: App) {
+    let .Some(r) = std.mem.take(mut a.rename) else { return }
+    if r.text != "" { a.doc.rename(r.id, r.text.clone()) }
+}
+
+fn App.add_swatch(mut a: App) {
+    let c = a.color()
+    if pix.palette_find(a.doc.palette, c) is .Some(_) { return a.say("That colour is in the palette already.", false) }
+    if a.doc.palette.len() >= pix.MAX_PALETTE { return a.say("A palette can have ${pix.MAX_PALETTE} colours.", true) }
+    let next = a.doc.palette.clone()
+    next.push(c)
+    a.doc.set_palette(move next, "Add palette colour")
+}
+
+/// Keyboard zoom goes to the pointer when it's over the canvas, else to the middle.
+fn App.zoom_center(a: App) -> (f64, f64) { a.pointer ?? (a.view.w * 0.5, a.view.h * 0.5) }
+
+fn App.press(mut a: App, button: ui.Button, x: f64, y: f64, mods: ui.Mods) {
+    a.finish_rename()
+    a.tip = .None
+    a.hex = .None
+    a.pointer = .Some((x, y))
+    if a.held is .Some(_) { return }
+    a.held = .Some(button)
+    if a.space || button == .Middle {
+        a.panning = true
+        return
+    }
+    // A stroke starts where the image is now, not where it was easing to.
+    a.view.settle()
+    let p = a.point(x, y)
+    let second = button == .Right
+    if mods.opt {
+        a.picking = true
+        let _ = a.tools.pick(a.doc, p, second)
+        return
+    }
+    if a.tools.press(mut a.doc, p, second, mods.shift) == .ReadOnly {
+        let l = a.doc.active
+        let why = if a.doc.layers[l].locked { "locked" } else { "hidden" }
+        a.say("${a.doc.layers[l].name} is $why, so it can't be painted on.", true)
+    }
+}
+
+fn App.follow(mut a: App, x: f64, y: f64, mods: ui.Mods) {
+    let was = a.pointer
+    a.pointer = .Some((x, y))
+    a.alt = mods.opt
+    if a.panning {
+        if was is .Some((wx, wy)) {
+            a.fitted = false
+            a.view.pan((x - wx).round(), (y - wy).round())
+        }
+        return
+    }
+    let p = a.point(x, y)
+    if a.picking {
+        let _ = a.tools.pick(a.doc, p, a.held == .Some(.Right))
+        return
+    }
+    a.tools.drag(mut a.doc, p, mods.shift)
+}
+
+fn App.release(mut a: App, button: ui.Button, x: f64, y: f64, mods: ui.Mods) {
+    if a.held != .Some(button) { return }
+    a.follow(x, y, mods)
+    let p = a.point(x, y)
+    a.tools.release(mut a.doc, p, mods.shift)
+    a.held = .None
+    a.panning = false
+    a.picking = false
+}
+
+/// `steps` counts notches away from the user. Smooth scrolling adds up to whole steps.
+fn App.turn_wheel(mut a: App, x: f64, y: f64, steps: f32, mods: ui.Mods) {
+    a.pointer = .Some((x, y))
+    if a.held is .Some(_) { return }
+    a.wheel += steps
+    let whole = a.wheel.to_i64()
+    if whole == 0 { return }
+    a.wheel -= whole.to_f32()
+    if mods.cmd {
+        let size = a.tools.brush.size + whole
+        a.tools.set_brush_size(size)
+    } else {
+        a.fitted = false
+        a.view.step_zoom(whole, x, y)
+    }
+}

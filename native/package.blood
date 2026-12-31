@@ -1,0 +1,11 @@
+/// `native`: what the editor needs from Windows and `ui` doesn't have.
+Package {
+    name: "native"
+    src: "."
+    caps: []
+    ffi: Ffi {
+        symbols: ["native_*"]
+        common: Link { c_sources: ["files.c"], c_flags: ["-std=c17", "-Wall", "-Wextra"] }
+        windows: Link { libs: ["comdlg32", "ole32", "user32"] }
+    }
+}

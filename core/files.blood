@@ -1,0 +1,190 @@
+/// `.vkpx` projects and PNG images, as bytes. vkpix reads and writes the same project format (version 3).
+namespace pix
+
+/// Why a file can't be used, in words for the user.
+@derive(Eq, Show)
+pub struct BadFile { why: str }
+
+/// A project file: the document, and the editor settings saved with it.
+pub struct Project {
+    doc: Document
+    fg: Color
+    bg: Color
+    grid: bool = false
+    /// Time spent editing, in milliseconds.
+    time_ms: u64 = 0u64
+}
+
+priv const MAGIC: u32 = 0x58504b56u32
+priv const VERSION: u16 = 3u16
+priv const LOCKED: u16 = 1u16
+priv const MAX_NAME: u64 = 255u64
+pub const MAX_FILE_BYTES: u64 = 536_870_912u64
+
+/// The first `max` bytes of `name`, or a few less rather than half a character.
+fn short_name(name: str, max: u64) -> str {
+    if name.len() <= max { return name.clone() }
+    let end = max
+    while end > 0u64 && (name.byte(end) & 0xc0u8) == 0x80u8 { end -= 1u64 }
+    name[0u64..end].clone()
+}
+
+pub fn Project.to_bytes(p: Project) -> Vec<u8> fails { BadFile } { project_bytes(p.doc, p.fg, p.bg, p.grid, p.time_ms)? }
+
+/// A project file of a document that stays open.
+pub fn project_bytes(d: Document, fg: Color, bg: Color, grid: bool, time_ms: u64) -> Vec<u8> fails { BadFile } {
+    let size = (d.w * d.h * 4).to_u64()
+    if size * d.layers.len() > MAX_FILE_BYTES { fail BadFile { why: "The layers are too large to save in one project." } }
+    let b = std.bytes.Bytes.with_capacity(size * d.layers.len() + 4096u64 + d.layers.len() * 271u64)
+    b.push_u32_le(MAGIC)
+    b.push_u16_le(VERSION)
+    b.push_u16_le(0u16)
+    b.push_u32_le(d.w.to_u32())
+    b.push_u32_le(d.h.to_u32())
+    b.push_u32_le(d.layers.len().to_u32())
+    b.push_u32_le(d.active.to_u32())
+    b.push_u32_le(if grid { 1u32 } else { 0u32 })
+    b.push_u32_le(fg.bits)
+    b.push_u32_le(bg.bits)
+    b.push_u32_le(d.palette.len().to_u32())
+    for c in d.palette { b.push_u32_le(c.bits) }
+    b.push_u64_le(time_ms)
+    for l in d.layers {
+        let name = short_name(l.name, MAX_NAME)
+        b.push_u16_le(name.len().to_u16())
+        b.push_str(name)
+        b.push_byte(if l.visible { 1u8 } else { 0u8 })
+        b.push_byte(l.opacity)
+        b.push_u16_le(if l.locked { LOCKED } else { 0u16 })
+        b.push_u64_le(size)
+        push_pixels(mut b, l.image)
+    }
+    b.into_vec()
+}
+
+fn push_pixels(mut b: std.bytes.Bytes, m: Image) {
+    let at = b.len()
+    b.resize(at + m.px.len() * 4u64, 0u8)
+    let dst = b.slice_mut(at, at + m.px.len() * 4u64)
+    let src = m.px.view_of()
+    let i: u64 = 0
+    while i + 8u64 <= src.len {
+        std.simd.u32x8.store(std.simd.u32x8.load_slice(src, i), mut dst, i * 4u64)
+        i += 8u64
+    }
+    while i < src.len {
+        let p = src[i]
+        dst[i * 4u64] = (p & 255u32).to_u8()
+        dst[i * 4u64 + 1u64] = ((p >> 8u32) & 255u32).to_u8()
+        dst[i * 4u64 + 2u64] = ((p >> 16u32) & 255u32).to_u8()
+        dst[i * 4u64 + 3u64] = (p >> 24u32).to_u8()
+        i += 1u64
+    }
+}
+
+/// `w` by `h` pixels from their R, G, B, A bytes.
+fn image_from_bytes(w: i64, h: i64, bytes: [u8]) -> Image requires size_ok(w, h) && bytes.len == (w * h * 4).to_u64() {
+    let m = Image.new(w, h)
+    let n = m.px.len()
+    let dst = m.px.view_of_mut()
+    let i: u64 = 0
+    while i + 8u64 <= n {
+        std.simd.u32x8.store_slice(std.simd.u32x8.load(bytes, i * 4u64), mut dst, i)
+        i += 8u64
+    }
+    while i < n {
+        let at = i * 4u64
+        dst[i] = Color.rgba(bytes[at], bytes[at + 1u64], bytes[at + 2u64], bytes[at + 3u64]).bits
+        i += 1u64
+    }
+    m
+}
+
+priv const SHORT: str = "The project file is incomplete."
+
+/// Reads a project of version 1, 2 or 3.
+pub fn Project.from_bytes(bytes: [u8]) -> Project fails { BadFile } {
+    let r = std.bytes.Reader.new(bytes)
+    if r.u32_le() != .Some(MAGIC) { fail BadFile { why: "This file is not a vkpix project." } }
+    let version = r.u16_le() ?? 0u16
+    if version < 1u16 || version > VERSION { fail BadFile { why: "This project uses format version $version, which is not supported." } }
+    let _ = r.u16_le()
+    let w = (r.u32_le() ?? 0u32).to_i64()
+    let h = (r.u32_le() ?? 0u32).to_i64()
+    let count = (r.u32_le() ?? 0u32).to_u64()
+    let active = (r.u32_le() ?? 0u32).to_u64()
+    if !size_ok(w, h) { fail BadFile { why: "The project's canvas size is not supported." } }
+    if count == 0u64 || count > MAX_LAYERS { fail BadFile { why: "The project has an unsupported number of layers." } }
+    if active >= count { fail BadFile { why: "The project's active layer does not exist." } }
+    let size = (w * h * 4).to_u64()
+    if size * count > MAX_FILE_BYTES { fail BadFile { why: "The project's layers are too large." } }
+
+    let grid = r.u8() ?? 2u8
+    if grid > 1u8 { fail BadFile { why: "The project's grid setting is damaged." } }
+    if r.skip(3u64) is .None { fail BadFile { why: SHORT } }
+    let fg = Color { bits: r.u32_le() ?? 0u32 }
+    let bg = Color { bits: r.u32_le() ?? 0u32 }
+    let colors = (r.u32_le() ?? 0u32).to_u64()
+    if colors == 0u64 || colors > MAX_PALETTE || (version == 1u16 && colors != 24u64) {
+        fail BadFile { why: "The project's palette is damaged." }
+    }
+    let palette: Vec<Color> = []
+    for _ in 0u64..colors {
+        let .Some(bits) = r.u32_le() else { fail BadFile { why: SHORT } }
+        palette.push(Color { bits })
+    }
+    let time_ms: u64 = 0
+    if version >= 3u16 {
+        let .Some(t) = r.u64_le() else { fail BadFile { why: SHORT } }
+        time_ms = t
+    }
+
+    let layers: Vec<Layer> = []
+    for _ in 0u64..count {
+        let length = r.u16_le() ?? 0xffffu16
+        if length.to_u64() > MAX_NAME { fail BadFile { why: "A layer name in the project is damaged." } }
+        let .Some(raw) = r.take(length.to_u64()) else { fail BadFile { why: SHORT } }
+        let name = std.bytes.Bytes.new()
+        name.push_bytes(raw)
+        let visible = r.u8() ?? 2u8
+        if visible > 1u8 { fail BadFile { why: "A layer in the project is damaged." } }
+        let opacity = r.u8() ?? 0u8
+        let flags = r.u16_le() ?? 0u16
+        if r.u64_le() != .Some(size) { fail BadFile { why: "A layer in the project has the wrong size." } }
+        let .Some(px) = r.take(size) else { fail BadFile { why: SHORT } }
+        layers.push(Layer {
+            id: 0u64
+            name: name.into_str_lossy()
+            image: image_from_bytes(w, h, px)
+            visible: visible == 1u8
+            opacity
+            locked: flags & LOCKED != 0u16
+        })
+    }
+    if !r.is_empty() { fail BadFile { why: "The project file has unexpected data at the end." } }
+    Project { doc: Document.from_layers(move layers, active, move palette), fg, bg, grid: grid == 1u8, time_ms }
+}
+
+/// The document as it looks, as a PNG file.
+pub fn Document.to_png(d: Document) -> Vec<u8> fails { BadFile } {
+    let flat = Image.new(d.w, d.h)
+    flatten(d, flat.bounds(), mut flat)
+    let b = std.bytes.Bytes.new()
+    push_pixels(mut b, flat)
+    let source = image.Image { w: d.w.to_u32(), h: d.h.to_u32(), pixels: b.into_vec() }
+    try { image.png_encode(source)? } catch { _ => fail BadFile { why: "The image could not be written as PNG." } }
+}
+
+/// Reads a PNG, or another image format the `image` package knows.
+pub fn Image.from_file_bytes(bytes: [u8]) -> Image fails { BadFile } {
+    let caps = image.Caps { max_pixels: MAX_PIXELS.to_u64() }
+    let read = try { image.decode(bytes, caps)? } catch {
+        image.Error.PixelLimit { .. } => fail BadFile { why: "The image is too large." }
+        image.Error.Unsupported => fail BadFile { why: "This kind of image is not supported." }
+        image.Error.Malformed => fail BadFile { why: "The image file is damaged, or not an image." }
+    }
+    let w = read.w.to_i64()
+    let h = read.h.to_i64()
+    if !size_ok(w, h) { fail BadFile { why: "The image is too large." } }
+    image_from_bytes(w, h, read.pixels.view_of())
+}

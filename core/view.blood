@@ -1,0 +1,103 @@
+/// Where the image sits in the canvas area: zoom, pan, and the easing between two views.
+namespace pix
+
+pub const MIN_ZOOM: f64 = 0.05
+pub const MAX_ZOOM: f64 = 64.0
+
+/// The zooms a wheel step stops at. From 1 up they are whole numbers, so every image pixel is equally wide.
+priv const STOPS: [f64; 26] = [
+    0.05, 0.0625, 0.08333333333333333, 0.125, 0.16666666666666666, 0.25, 0.3333333333333333, 0.5,
+    1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 10.0, 12.0, 14.0, 16.0, 20.0, 24.0, 32.0, 40.0, 50.0, 64.0,
+]
+
+priv const EASE_RATE: f64 = 16.0
+
+/// A zoom and the place of the image's top left corner, in screen pixels from the canvas corner.
+@derive(Copy, Eq, Show)
+pub struct Pose { zoom: f64 = 1.0, x: f64 = 0.0, y: f64 = 0.0 }
+
+/// The canvas area's size in screen pixels, the pose it shows and the one it's easing to.
+@derive(Copy, Eq, Show)
+pub struct View { w: f64 = 0.0, h: f64 = 0.0, at: Pose = Pose {}, to: Pose = Pose {} }
+
+pub fn View.moving(v: View) -> bool { v.at != v.to }
+
+/// The pose that shows a whole `iw` by `ih` image in the middle, with `pad` around it. Magnifies by whole numbers only.
+fn View.fit_pose(v: View, iw: i64, ih: i64, pad: f64) -> Pose {
+    let across = std.num.max(1.0f64, v.w - pad * 2.0) / iw.to_f64()
+    let down = std.num.max(1.0f64, v.h - pad * 2.0) / ih.to_f64()
+    let zoom = std.num.min(across, down)
+    if zoom >= 1.0 { zoom = zoom.floor() }
+    zoom = std.num.clamp(zoom, MIN_ZOOM, MAX_ZOOM)
+    Pose { zoom, x: (v.w - iw.to_f64() * zoom) * 0.5, y: (v.h - ih.to_f64() * zoom) * 0.5 }
+}
+
+pub fn View.fit(mut v: View, iw: i64, ih: i64, pad: f64) {
+    v.to = v.fit_pose(iw, ih, pad)
+    v.at = v.to
+}
+
+pub fn View.ease_fit(mut v: View, iw: i64, ih: i64, pad: f64) { v.to = v.fit_pose(iw, ih, pad) }
+
+/// Eases to `zoom`, keeping what is under the screen point `sx`, `sy` where it is.
+pub fn View.ease_zoom(mut v: View, zoom: f64, sx: f64, sy: f64) {
+    let z = std.num.clamp(zoom, MIN_ZOOM, MAX_ZOOM)
+    let ix = (sx - v.at.x) / v.at.zoom
+    let iy = (sy - v.at.y) / v.at.zoom
+    v.to = Pose { zoom: z, x: sx - ix * z, y: sy - iy * z }
+}
+
+/// Eases `steps` stops in (above 0) or out (below 0) around a screen point.
+pub fn View.step_zoom(mut v: View, steps: i64, sx: f64, sy: f64) {
+    let zoom = v.to.zoom
+    for _ in 0i64..std.num.min(steps.abs(), 26i64) {
+        zoom = if steps > 0 { next_stop(zoom) } else { previous_stop(zoom) }
+    }
+    v.ease_zoom(zoom, sx, sy)
+}
+
+fn next_stop(zoom: f64) -> f64 {
+    for s in STOPS { if s > zoom * 1.0001 { return s } }
+    MAX_ZOOM
+}
+
+fn previous_stop(zoom: f64) -> f64 {
+    let best = MIN_ZOOM
+    for s in STOPS { if s < zoom * 0.9999 { best = s } }
+    best
+}
+
+/// Moves the image with the pointer. An easing in progress ends up moved as well.
+pub fn View.pan(mut v: View, dx: f64, dy: f64) {
+    v.at.x += dx
+    v.at.y += dy
+    v.to.x += dx
+    v.to.y += dy
+}
+
+/// Gives the canvas area a new size, keeping what was in the middle there.
+pub fn View.resize(mut v: View, w: f64, h: f64) {
+    v.pan(((w - v.w) * 0.5).round(), ((h - v.h) * 0.5).round())
+    v.w = w
+    v.h = h
+}
+
+/// Moves the easing on by `seconds`. The path doesn't depend on the frame rate.
+pub fn View.advance(mut v: View, seconds: f64) {
+    if !v.moving() || !(seconds > 0.0) { return }
+    let k = 1.0 - (-EASE_RATE * seconds).exp()
+    v.at.zoom += (v.to.zoom - v.at.zoom) * k
+    v.at.x += (v.to.x - v.at.x) * k
+    v.at.y += (v.to.y - v.at.y) * k
+    let near = (v.to.zoom - v.at.zoom).abs() <= 0.0005 * std.num.max(1.0f64, v.to.zoom)
+        && (v.to.x - v.at.x).abs() <= 0.25 && (v.to.y - v.at.y).abs() <= 0.25
+    if near { v.at = v.to }
+}
+
+/// Ends the easing at once. Strokes do this first, so the image doesn't slide under the pen.
+pub fn View.settle(mut v: View) { v.at = v.to }
+
+/// The image pixel under a screen point. May be outside the image.
+pub fn View.pixel_at(v: View, sx: f64, sy: f64) -> (i64, i64) {
+    (((sx - v.at.x) / v.at.zoom).floor().to_i64(), ((sy - v.at.y) / v.at.zoom).floor().to_i64())
+}

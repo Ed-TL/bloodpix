@@ -1,0 +1,103 @@
+/// The pictures of the colour panel: the field of shades, the hue strip and the opacity strip. Drawn here rather than as
+/// gradients, so that every spot has exactly the colour that a press on it gives.
+namespace bloodpix
+
+pub const SHADES_SLOT: ui.ExternalSlot = ui.ExternalSlot { raw: 2u32 }
+pub const HUES_SLOT: ui.ExternalSlot = ui.ExternalSlot { raw: 3u32 }
+pub const ALPHAS_SLOT: ui.ExternalSlot = ui.ExternalSlot { raw: 4u32 }
+
+/// RGBA pixels, and what they were drawn for.
+struct Picture { w: u64 = 0u64, h: u64 = 0u64, scale: f64 = 0.0, tint: u32 = 0u32, bytes: Vec<u8> = [] }
+
+/// Sizes the picture for `w` by `h` points. False if it's drawn for this already.
+fn Picture.start(mut p: Picture, w: f32, h: f32, scale: f64, tint: u32) -> bool {
+    if p.scale == scale && p.tint == tint { return false }
+    p.scale = scale
+    p.tint = tint
+    p.w = (w.to_f64() * scale).round().to_u64()
+    p.h = (h.to_f64() * scale).round().to_u64()
+    p.bytes = Vec.filled<u8>(p.w * p.h * 4u64, 255u8)
+    true
+}
+
+@inline
+fn Picture.put(mut p: Picture, x: u64, y: u64, r: f32, g: f32, b: f32) {
+    let i = (y * p.w + x) * 4u64
+    p.bytes[i] = (r + 0.5).to_u8()
+    p.bytes[i + 1u64] = (g + 0.5).to_u8()
+    p.bytes[i + 2u64] = (b + 0.5).to_u8()
+}
+
+/// Rounds the corners off, smoothly.
+fn Picture.round(mut p: Picture, radius: f64) {
+    let r = std.num.min(radius, std.num.min(p.w, p.h).to_f64() * 0.5)
+    let n = std.num.min(r.ceil().to_u64(), std.num.min(p.w, p.h))
+    for y in 0u64..n {
+        for x in 0u64..n {
+            let dx = r - (x.to_f64() + 0.5)
+            let dy = r - (y.to_f64() + 0.5)
+            if dx <= 0.0 || dy <= 0.0 { continue }
+            let cover = std.num.clamp(r - (dx * dx + dy * dy).sqrt() + 0.5, 0.0f64, 1.0f64)
+            let level = (cover * 255.0).round().to_u8()
+            for (cx, cy) in [(x, y), (p.w - 1u64 - x, y), (x, p.h - 1u64 - y), (p.w - 1u64 - x, p.h - 1u64 - y)] {
+                let i = (cy * p.w + cx) * 4u64 + 3u64
+                p.bytes[i] = std.num.min(p.bytes[i], level)
+            }
+        }
+    }
+}
+
+/// How far pixel `i` of `n` is along a track whose ends are `pad` pixels in, from 0 to 1.
+@inline
+fn along(i: u64, n: u64, pad: f64) -> f32 {
+    std.num.clamp((i.to_f64() + 0.5 - pad) / std.num.max(n.to_f64() - pad * 2.0, 1.0f64), 0.0f64, 1.0f64).to_f32()
+}
+
+pub struct Picker { shades: Picture = Picture {}, hues: Picture = Picture {}, alphas: Picture = Picture {} }
+
+pub fn Picker.new() -> Picker { Picker {} }
+
+/// Saturation across and brightness up, for one hue.
+fn Picker.draw_shades(mut k: Picker, hue: f32, scale: f64) -> bool {
+    let full = pix.Hsv { h: hue, s: 1.0, v: 1.0 }.to_color(255u8)
+    if !k.shades.start(CONTENT_W, FIELD_H, scale, full.bits) { return false }
+    let (w, h) = (k.shades.w, k.shades.h)
+    for y in 0u64..h {
+        let v = 1.0 - along(y, h, 0.0)
+        for x in 0u64..w {
+            let s = along(x, w, 0.0)
+            k.shades.put(x, y, v * (255.0 - s * (255u8 - full.r()).to_f32()), v * (255.0 - s * (255u8 - full.g()).to_f32()), v * (255.0 - s * (255u8 - full.b()).to_f32()))
+        }
+    }
+    k.shades.round(6.0 * scale)
+    true
+}
+
+fn Picker.draw_hues(mut k: Picker, scale: f64) -> bool {
+    if !k.hues.start(CONTENT_W, STRIP_H, scale, 0u32) { return false }
+    let pad = STRIP_H.to_f64() * 0.5 * scale
+    let (w, h) = (k.hues.w, k.hues.h)
+    for x in 0u64..w {
+        let c = pix.Hsv { h: along(x, w, pad), s: 1.0, v: 1.0 }.to_color(255u8)
+        for y in 0u64..h { k.hues.put(x, y, c.r().to_f32(), c.g().to_f32(), c.b().to_f32()) }
+    }
+    k.hues.round(pad)
+    true
+}
+
+/// From nothing to the whole of `c`, over a checkerboard.
+fn Picker.draw_alphas(mut k: Picker, c: pix.Color, scale: f64) -> bool {
+    if !k.alphas.start(CONTENT_W, STRIP_H, scale, c.bits | 0xff000000u32) { return false }
+    let pad = STRIP_H.to_f64() * 0.5 * scale
+    let (w, h) = (k.alphas.w, k.alphas.h)
+    let side = std.num.max(pad.round().to_u64(), 1u64)
+    for x in 0u64..w {
+        let t = along(x, w, pad)
+        for y in 0u64..h {
+            let under: f32 = if (x / side + y / side) % 2u64 == 0u64 { 118.0 } else { 72.0 }
+            k.alphas.put(x, y, under + (c.r().to_f32() - under) * t, under + (c.g().to_f32() - under) * t, under + (c.b().to_f32() - under) * t)
+        }
+    }
+    k.alphas.round(pad)
+    true
+}

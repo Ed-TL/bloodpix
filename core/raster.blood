@@ -1,0 +1,173 @@
+/// Lines and shapes as horizontal runs of pixels. A thick line costs one run a row, however big the brush.
+namespace pix
+
+@derive(Copy, Eq, Show)
+pub struct Point { x: i64 = 0, y: i64 = 0 }
+
+/// The pixels `x0 <= x < x1` of row `y`.
+@derive(Copy, Eq, Show)
+pub struct Run { y: i64, x0: i64, x1: i64 }
+
+pub const MAX_BRUSH: i64 = 32
+
+@derive(Copy, Eq, Show)
+pub struct Brush { size: i64 = 1, round: bool = true }
+
+/// The brush covers the offsets from `low` up to `low + size` around its point.
+pub fn Brush.low(b: Brush) -> i64 { -(b.size / 2) }
+
+/// How many pixels are missing from each end of brush row `row`. No row is empty.
+pub fn Brush.inset(b: Brush, row: i64) -> i64 {
+    if !b.round { return 0 }
+    let mid = (b.size - 1).to_f64() * 0.5
+    let radius = std.num.max(0.5f64, b.size.to_f64() * 0.5 - 0.25)
+    let dy = row.to_f64() - mid
+    for i in 0i64..b.size {
+        let dx = i.to_f64() - mid
+        if dx * dx + dy * dy <= radius * radius { return i }
+    }
+    0
+}
+
+/// Adds the brush pressed along the straight run of points from `x0` to `x1` on row `y`.
+fn add_pressed(mut out: Vec<Run>, y: i64, x0: i64, x1: i64, brush: Brush) {
+    let low = brush.low()
+    for r in 0i64..brush.size {
+        let inset = brush.inset(r)
+        out.push(Run { y: y + low + r, x0: x0 + low + inset, x1: x1 + low + brush.size - inset })
+    }
+}
+
+/// Adds a line from `a` to `b`, both ends included: the brush pressed at every step.
+pub fn add_line(mut out: Vec<Run>, a: Point, b: Point, brush: Brush) {
+    let low = brush.low()
+    let top = std.num.min(a.y, b.y) + low
+    let first = out.len()
+    for i in 0i64..(b.y - a.y).abs() + brush.size {
+        out.push(Run { y: top + i, x0: std.i64.MAX, x1: std.i64.MIN })
+    }
+    let insets: Vec<i64> = []
+    for r in 0i64..brush.size { insets.push(brush.inset(r)) }
+
+    // Neighbouring steps overlap or touch in every row, so the row's two ends are all there is to keep.
+    let dx = (b.x - a.x).abs()
+    let dy = -(b.y - a.y).abs()
+    let sx: i64 = if a.x < b.x { 1 } else { -1 }
+    let sy: i64 = if a.y < b.y { 1 } else { -1 }
+    let error = dx + dy
+    let p = a
+    loop {
+        for r in 0i64..brush.size {
+            let at = first + (p.y + low + r - top).to_u64()
+            let inset = insets[r.to_u64()]
+            out[at].x0 = std.num.min(out[at].x0, p.x + low + inset)
+            out[at].x1 = std.num.max(out[at].x1, p.x + low + brush.size - inset)
+        }
+        if p == b { break }
+        let twice = 2 * error
+        if twice >= dy {
+            error += dy
+            p.x += sx
+        }
+        if twice <= dx {
+            error += dx
+            p.y += sy
+        }
+    }
+}
+
+/// The box with corners `a` and `b`, as its top left corner and its last pixel.
+fn ordered(a: Point, b: Point) -> (Point, Point) {
+    (
+        Point { x: std.num.min(a.x, b.x), y: std.num.min(a.y, b.y) },
+        Point { x: std.num.max(a.x, b.x), y: std.num.max(a.y, b.y) }
+    )
+}
+
+pub fn add_filled_box(mut out: Vec<Run>, a: Point, b: Point) {
+    let (lo, hi) = ordered(a, b)
+    for y in lo.y..hi.y + 1 { out.push(Run { y, x0: lo.x, x1: hi.x + 1 }) }
+}
+
+pub fn add_box(mut out: Vec<Run>, a: Point, b: Point, brush: Brush) {
+    let (lo, hi) = ordered(a, b)
+    let top_right = Point { x: hi.x, y: lo.y }
+    let bottom_left = Point { x: lo.x, y: hi.y }
+    add_line(mut out, lo, top_right, brush)
+    add_line(mut out, bottom_left, hi, brush)
+    add_line(mut out, lo, bottom_left, brush)
+    add_line(mut out, top_right, hi, brush)
+}
+
+/// The ellipse that fits the box from `a` to `b`: per row, its first and last pixel. A pixel is in if its middle is.
+fn ellipse_rows(a: Point, b: Point) -> Vec<Run> {
+    let (lo, hi) = ordered(a, b)
+    let rx = (hi.x + 1 - lo.x).to_f64() * 0.5
+    let ry = (hi.y + 1 - lo.y).to_f64() * 0.5
+    let cx = (lo.x + hi.x + 1).to_f64() * 0.5
+    let cy = (lo.y + hi.y + 1).to_f64() * 0.5
+    let mid = lo.x + (hi.x - lo.x) / 2
+    let out: Vec<Run> = []
+    // The left edge moves out and back in once, so following it from row to row is quick.
+    let x = mid
+    for y in lo.y..hi.y + 1 {
+        let dy = (y.to_f64() + 0.5 - cy) / ry
+        let room = 1.0 - dy * dy
+        while x > lo.x && ellipse_has(x - 1, cx, rx, room) { x -= 1 }
+        while x < mid && !ellipse_has(x, cx, rx, room) { x += 1 }
+        if ellipse_has(x, cx, rx, room) { out.push(Run { y, x0: x, x1: lo.x + hi.x - x + 1 }) }
+    }
+    out
+}
+
+@inline
+fn ellipse_has(x: i64, cx: f64, rx: f64, room: f64) -> bool {
+    let dx = (x.to_f64() + 0.5 - cx) / rx
+    dx * dx <= room
+}
+
+pub fn add_filled_ellipse(mut out: Vec<Run>, a: Point, b: Point) {
+    for r in ellipse_rows(a, b) { out.push(r) }
+}
+
+/// Adds the ring of pixels that have a pixel outside the ellipse beside, above or below them, pressed with the brush.
+pub fn add_ellipse(mut out: Vec<Run>, a: Point, b: Point, brush: Brush) {
+    let rows = ellipse_rows(a, b)
+    for i in 0u64..rows.len() {
+        let r = rows[i]
+        if i == 0u64 || i + 1u64 == rows.len() {
+            add_pressed(mut out, r.y, r.x0, r.x1 - 1, brush)
+            continue
+        }
+        // Pixels further in than the narrower neighbour's edge have the ellipse on all four sides.
+        let inner = std.num.max(rows[i - 1u64].x0, rows[i + 1u64].x0)
+        let last = std.num.max(r.x0, inner - 1)
+        let mirrored = r.x0 + r.x1 - 1 - last
+        if last + 1 >= mirrored {
+            add_pressed(mut out, r.y, r.x0, r.x1 - 1, brush)
+        } else {
+            add_pressed(mut out, r.y, r.x0, last, brush)
+            add_pressed(mut out, r.y, mirrored, r.x1 - 1, brush)
+        }
+    }
+}
+
+/// `b` turned to the nearest of the eight directions from `a`, as far away as before.
+pub fn snap_direction(a: Point, b: Point) -> Point {
+    if a == b { return b }
+    let dx = (b.x - a.x).to_f64()
+    let dy = (b.y - a.y).to_f64()
+    let eighth: f64 = 0.7853981633974483
+    let angle = (dy.atan2(dx) / eighth).round() * eighth
+    let length = dx.hypot(dy)
+    Point { x: a.x + (angle.cos() * length).round().to_i64(), y: a.y + (angle.sin() * length).round().to_i64() }
+}
+
+/// `b` moved so that the box from `a` is a square, as big as its longer side.
+pub fn snap_square(a: Point, b: Point) -> Point {
+    let side = std.num.max((b.x - a.x).abs(), (b.y - a.y).abs())
+    Point {
+        x: if b.x < a.x { a.x - side } else { a.x + side }
+        y: if b.y < a.y { a.y - side } else { a.y + side }
+    }
+}

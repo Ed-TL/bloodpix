@@ -1,0 +1,73 @@
+/// Pixel buffers and the rectangles that say which part of one changed.
+namespace pix
+
+pub const MAX_SIDE: i64 = 8192
+pub const MAX_PIXELS: i64 = 64_000_000
+
+/// A half-open pixel rectangle: `x0 <= x < x1`. The default is empty.
+@derive(Copy, Eq, Show)
+pub struct Rect { x0: i64 = 0, y0: i64 = 0, x1: i64 = 0, y1: i64 = 0 }
+
+@inline pub fn Rect.is_empty(r: Rect) -> bool { r.x0 >= r.x1 || r.y0 >= r.y1 }
+pub fn Rect.w(r: Rect) -> i64 { if r.is_empty() { 0i64 } else { r.x1 - r.x0 } }
+pub fn Rect.h(r: Rect) -> i64 { if r.is_empty() { 0i64 } else { r.y1 - r.y0 } }
+
+/// The smallest rectangle around both.
+@inline
+pub fn Rect.join(a: Rect, b: Rect) -> Rect {
+    if b.is_empty() { return a }
+    if a.is_empty() { return b }
+    Rect {
+        x0: std.num.min(a.x0, b.x0)
+        y0: std.num.min(a.y0, b.y0)
+        x1: std.num.max(a.x1, b.x1)
+        y1: std.num.max(a.y1, b.y1)
+    }
+}
+
+/// The part inside a `w` by `h` image.
+pub fn Rect.clip(r: Rect, w: i64, h: i64) -> Rect {
+    let c = Rect {
+        x0: std.num.max(r.x0, 0i64)
+        y0: std.num.max(r.y0, 0i64)
+        x1: std.num.min(r.x1, w)
+        y1: std.num.min(r.y1, h)
+    }
+    if c.is_empty() { Rect {} } else { c }
+}
+
+/// `w` by `h` packed pixels (see `Color`), top row first.
+pub struct Image { w: i64, h: i64, px: Vec<u32> }
+
+/// Whether an image may be this large.
+pub fn size_ok(w: i64, h: i64) -> bool {
+    w > 0 && h > 0 && w <= MAX_SIDE && h <= MAX_SIDE && w * h <= MAX_PIXELS
+}
+
+pub fn Image.new(w: i64, h: i64) -> Image requires size_ok(w, h) {
+    Image { w, h, px: Vec.filled<u32>((w * h).to_u64(), 0u32) }
+}
+
+@inline
+pub fn Image.contains(m: Image, x: i64, y: i64) -> bool { x >= 0 && y >= 0 && x < m.w && y < m.h }
+
+@inline
+pub fn Image.index(m: Image, x: i64, y: i64) -> u64 { (y * m.w + x).to_u64() }
+
+/// The pixel at `x`, `y`, or clear outside the image.
+@inline
+pub fn Image.at(m: Image, x: i64, y: i64) -> Color {
+    if m.contains(x, y) { Color { bits: m.px[m.index(x, y)] } } else { CLEAR }
+}
+
+pub fn Image.bounds(m: Image) -> Rect { Rect { x0: 0, y0: 0, x1: m.w, y1: m.h } }
+
+/// Clears the pixels in `r`.
+pub fn Image.erase(mut m: Image, r: Rect) {
+    let c = r.clip(m.w, m.h)
+    for y in c.y0..c.y1 {
+        let from = m.index(c.x0, y)
+        let to = m.index(c.x1, y)
+        std.slice.fill(mut m.px.slice_mut(from, to), 0u32)
+    }
+}

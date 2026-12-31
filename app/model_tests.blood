@@ -1,0 +1,397 @@
+/// The editor's behaviour, driven by the messages the window sends.
+namespace bloodpix
+
+const NONE: ui.Mods = ui.Mods {}
+
+fn send(mut a: App, move msg: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut a, move msg, mut cmds)
+}
+
+/// An editor with a 40 by 30 image at 4 times its size, whose corner is at 100, 50 screen pixels.
+fn editor(scale: f64) -> App {
+    let a = App.new(pix.Document.new(40, 30))
+    a.resize(600.0, 400.0, scale)
+    a.view.at = pix.Pose { zoom: 4.0, x: 100.0, y: 50.0 }
+    a.view.to = a.view.at
+    a.fitted = false
+    a
+}
+
+fn middle_of(a: App, x: i64, y: i64) -> (f32, f32) {
+    let sx = a.view.at.x + (x.to_f64() + 0.5) * a.view.at.zoom
+    let sy = a.view.at.y + (y.to_f64() + 0.5) * a.view.at.zoom
+    ((sx / a.scale).to_f32(), (sy / a.scale).to_f32())
+}
+
+/// Presses on one image pixel, moves to another and lets go.
+fn drag(mut a: App, button: ui.Button, from: (i64, i64), to: (i64, i64), mods: ui.Mods) {
+    let (x0, y0) = middle_of(a, from.0, from.1)
+    let (x1, y1) = middle_of(a, to.0, to.1)
+    send(mut a, .Down { button, x: x0, y: y0, mods })
+    send(mut a, .Move { x: x1, y: y1, mods })
+    send(mut a, .Up { button, x: x1, y: y1, mods })
+}
+
+test "a drag paints the pixels under it, at any screen scale" {
+    for scale in [1.0f64, 1.25f64, 1.5f64, 2.0f64] {
+        let a = editor(scale)
+        drag(mut a, .Left, (3, 4), (9, 4), NONE)
+        for x in 0i64..40 { assert (a.doc.pixel(x, 4) == a.tools.fg) == (x >= 3 && x <= 9) }
+        assert a.doc.dirty()
+        send(mut a, .Undo)
+        assert !a.doc.dirty()
+    }
+}
+
+test "the right button paints with the background colour" {
+    let a = editor(1.0)
+    drag(mut a, .Right, (3, 4), (3, 4), NONE)
+    assert a.doc.pixel(3, 4) == a.tools.bg
+}
+
+test "the middle button and Space pan, and paint nothing" {
+    let a = editor(1.0)
+    let was = a.view.at
+    drag(mut a, .Middle, (3, 4), (5, 7), NONE)
+    assert a.view.at == pix.Pose { zoom: 4.0, x: was.x + 8.0, y: was.y + 12.0 }
+    send(mut a, .Space { down: true })
+    drag(mut a, .Left, (3, 4), (4, 4), NONE)
+    send(mut a, .Space { down: false })
+    assert a.view.at.x == was.x + 12.0
+    assert !a.doc.dirty()
+    drag(mut a, .Left, (3, 4), (3, 4), NONE)
+    assert a.doc.dirty()
+}
+
+test "Alt takes a colour with any tool, and leaves the tool as it was" {
+    let a = editor(1.0)
+    drag(mut a, .Left, (3, 4), (3, 4), NONE)
+    let painted = a.tools.fg
+    send(mut a, .TakeSwatch { index: 6u64, second: false })
+    assert a.tools.fg != painted
+    drag(mut a, .Left, (3, 4), (3, 4), ui.Mods { opt: true })
+    assert a.tools.fg == painted
+    assert a.tools.tool == .Pencil
+    assert a.doc.history.undo.len() == 1u64
+}
+
+test "Escape takes back the stroke that is being drawn" {
+    let a = editor(1.0)
+    let (x, y) = middle_of(a, 3, 4)
+    send(mut a, .Down { button: .Left, x, y, mods: NONE })
+    assert a.doc.pixel(3, 4) == a.tools.fg
+    send(mut a, .Escape)
+    assert a.doc.pixel(3, 4) == pix.CLEAR
+    assert !a.doc.dirty()
+    send(mut a, .Up { button: .Left, x, y, mods: NONE })
+    assert !a.doc.dirty()
+}
+
+test "a second button doesn't disturb the stroke of the first" {
+    let a = editor(1.0)
+    let (x, y) = middle_of(a, 3, 4)
+    send(mut a, .Down { button: .Left, x, y, mods: NONE })
+    send(mut a, .Down { button: .Right, x, y, mods: NONE })
+    send(mut a, .Up { button: .Right, x, y, mods: NONE })
+    assert a.doc.is_drawing()
+    send(mut a, .Up { button: .Left, x, y, mods: NONE })
+    assert !a.doc.is_drawing()
+    assert a.doc.history.undo.len() == 1u64
+}
+
+test "painting on a locked or hidden layer says why it doesn't work" {
+    let a = editor(1.0)
+    let id = a.doc.layers[0].id
+    send(mut a, .LockLayer { id, locked: true })
+    drag(mut a, .Left, (3, 4), (3, 4), NONE)
+    assert a.doc.pixel(3, 4) == pix.CLEAR
+    assert a.notice is .Some(n) && n.text == "Layer 1 is locked, so it can't be painted on."
+    send(mut a, .LockLayer { id, locked: false })
+    send(mut a, .ShowLayer { id, visible: false })
+    drag(mut a, .Left, (3, 4), (3, 4), NONE)
+    assert a.notice is .Some(n) && n.text == "Layer 1 is hidden, so it can't be painted on."
+    send(mut a, .NoticeOver)
+    assert a.notice is .None
+}
+
+test "the wheel zooms at the pointer, and changes the brush with Ctrl" {
+    let a = editor(1.0)
+    let (x, y) = middle_of(a, 10, 10)
+    send(mut a, .Wheel { x, y, steps: 1.0, mods: NONE })
+    a.view.settle()
+    assert a.view.at.zoom == 5.0
+    assert a.view.pixel_at(x.to_f64(), y.to_f64()) == (10, 10)
+    send(mut a, .Wheel { x, y, steps: 1.0, mods: ui.Mods { cmd: true } })
+    assert a.tools.brush.size == 2
+    // Smooth scrolling adds up.
+    send(mut a, .Wheel { x, y, steps: 0.5, mods: NONE })
+    assert a.view.to.zoom == 5.0
+    send(mut a, .Wheel { x, y, steps: 0.5, mods: NONE })
+    assert a.view.to.zoom == 6.0
+}
+
+test "a fitted image stays fitted when the window changes size, and a zoomed one keeps its zoom" {
+    let a = App.new(pix.Document.new(100, 100))
+    a.resize(456.0, 456.0, 1.0)
+    assert a.view.at.zoom == 4.0
+    a.resize(856.0, 856.0, 1.0)
+    assert a.view.at.zoom == 8.0
+    send(mut a, .Zoom { steps: -1 })
+    a.view.settle()
+    a.resize(456.0, 456.0, 1.0)
+    assert a.view.at.zoom == 7.0
+    send(mut a, .Fit)
+    a.view.settle()
+    assert a.view.at.zoom == 4.0
+}
+
+test "the hue stays when a colour loses it" {
+    let a = editor(1.0)
+    send(mut a, .TakeSwatch { index: 6u64, second: false })
+    let hue = a.hsv.h
+    send(mut a, .SetSv { s: 0.0, v: 0.5 })
+    assert a.hsv.h == hue
+    send(mut a, .SetSv { s: 0.4, v: 0.0 })
+    assert a.tools.fg == pix.BLACK
+    assert a.hsv.h == hue && a.hsv.s == 0.4
+    send(mut a, .TakeSwatch { index: 0u64, second: false })
+    send(mut a, .SetHex { text: "808080" })
+    assert a.tools.fg == pix.Color.rgba(128u8, 128u8, 128u8, 255u8)
+}
+
+test "the hex field changes the colour only when it holds one" {
+    let a = editor(1.0)
+    let was = a.tools.fg
+    send(mut a, .SetHex { text: "12" })
+    assert a.tools.fg == was
+    assert a.hex == .Some("12")
+    send(mut a, .SetHex { text: "#ff8000" })
+    assert a.tools.fg == pix.Color.rgba(255u8, 128u8, 0u8, 255u8)
+    send(mut a, .HexDone)
+    assert a.hex is .None
+}
+
+test "the palette takes a colour once, and keeps at least one" {
+    let a = editor(1.0)
+    let n = a.doc.palette.len()
+    send(mut a, .TakeSwatch { index: 2u64, second: false })
+    send(mut a, .AddSwatch)
+    assert a.doc.palette.len() == n
+    send(mut a, .SetHex { text: "010203" })
+    send(mut a, .AddSwatch)
+    assert a.doc.palette.len() == n + 1u64
+    send(mut a, .RemoveSwatch)
+    assert a.doc.palette.len() == n
+    for _ in 0u64..n + 3u64 {
+        send(mut a, .TakeSwatch { index: 0u64, second: false })
+        send(mut a, .RemoveSwatch)
+    }
+    assert a.doc.palette.len() == 1u64
+    send(mut a, .ResetPalette)
+    assert a.doc.palette.len() == n
+}
+
+test "what is carried lands where it was shown" {
+    for from in 0u64..5u64 {
+        for to in 0u64..5u64 {
+            let a = editor(1.0)
+            for _ in 0u64..4u64 { send(mut a, .AddLayer) }
+            let ids: Vec<u64> = []
+            for l in a.doc.layers { ids.push(l.id) }
+            send(mut a, .CarryLayer { from, to, done: false })
+            let order = carried_order(5u64, a.layer_carry)
+            send(mut a, .CarryLayer { from, to, done: true })
+            assert a.layer_carry is .None
+            for i in 0u64..5u64 { assert a.doc.layers[i].id == ids[order[i]] }
+
+            let colors = a.doc.palette.clone()
+            send(mut a, .CarrySwatch { from, to, done: false })
+            let shown = carried_order(colors.len(), a.swatch_carry)
+            send(mut a, .CarrySwatch { from, to, done: true })
+            for i in 0u64..colors.len() { assert a.doc.palette[i] == colors[shown[i]] }
+        }
+    }
+}
+
+test "dragging the opacity is one step to undo" {
+    let a = editor(1.0)
+    for v in [0.9f32, 0.6f32, 0.5f32] { send(mut a, .LayerOpacity { value: v, done: false }) }
+    send(mut a, .LayerOpacity { value: 0.4, done: true })
+    assert a.doc.layers[0].opacity == 102u8
+    assert a.doc.history.undo.len() == 1u64
+    send(mut a, .Undo)
+    assert a.doc.layers[0].opacity == 255u8
+}
+
+test "renaming ends with the new name, and an empty one changes nothing" {
+    let a = editor(1.0)
+    send(mut a, .StartRename)
+    send(mut a, .RenameTo { text: "Sky" })
+    send(mut a, .RenameDone)
+    assert a.doc.layers[0].name == "Sky"
+    send(mut a, .StartRename)
+    send(mut a, .RenameTo { text: "" })
+    send(mut a, .RenameDone)
+    assert a.doc.layers[0].name == "Sky"
+    assert a.rename is .None
+}
+
+test "unsaved changes are asked about, and nothing else is" {
+    let a = editor(1.0)
+    send(mut a, .Ask { next: .Quit })
+    assert a.job == .Some(.Quit)
+    a.job = .None
+    drag(mut a, .Left, (3, 4), (3, 4), NONE)
+    send(mut a, .Ask { next: .Quit })
+    assert a.job is .None
+    assert a.dialog == .Unsaved { next: .Quit }
+    send(mut a, .CloseDialog)
+    assert a.job is .None && a.dialog is .Closed
+    send(mut a, .Ask { next: .Open })
+    send(mut a, .DropChanges)
+    assert a.job == .Some(.Open)
+    a.job = .None
+    send(mut a, .Ask { next: .New })
+    send(mut a, .SaveFirst)
+    assert a.job == .Some(.Save { ask: false })
+    assert a.after_save == .Some(.New)
+}
+
+test "a new image gets the typed size, if it's one an image can have" {
+    let a = editor(1.0)
+    drag(mut a, .Left, (3, 4), (3, 4), NONE)
+    a.go(.New)
+    assert a.dialog == .New { w: "40", h: "30" }
+    for bad in ["", "0", "x", "-4", "9000", "123456"] {
+        send(mut a, .NewWidth { text: bad.clone() })
+        send(mut a, .Create)
+        assert a.doc.w == 40
+    }
+    send(mut a, .NewWidth { text: "64" })
+    send(mut a, .NewHeight { text: "8" })
+    send(mut a, .Create)
+    assert a.doc.w == 64 && a.doc.h == 8
+    assert a.dialog is .Closed && !a.doc.dirty()
+}
+
+test "every menu item does something the editor knows, and closes the menu" {
+    for menu in [Menu.File, Menu.Edit, Menu.Layer, Menu.View] {
+        let probe = editor(1.0)
+        send(mut probe, .OpenMenu { menu })
+        let groups = menu_groups(probe)
+        assert groups.len() > 0u64
+        for g in 0u64..groups.len() {
+            for i in 0u64..groups[g].len() {
+                let a = editor(1.0)
+                send(mut a, .OpenMenu { menu })
+                send(mut a, .Pick { group: g, item: i })
+                assert a.menu is .Closed
+            }
+        }
+    }
+    let a = editor(1.0)
+    send(mut a, .OpenMenu { menu: .View })
+    send(mut a, .Pick { group: 1u64, item: 0u64 })
+    assert a.grid
+}
+
+test "time counts while there is input, and stops a minute after it" {
+    let a = editor(1.0)
+    let second: u64 = 1_000_000_000u64
+    a.tick(10u64 * second)
+    send(mut a, .Fit)
+    a.tick(20u64 * second)
+    assert a.edit_ms == 10_000u64
+    a.tick(500u64 * second)
+    assert a.edit_ms == 60_000u64
+    a.tick(900u64 * second)
+    assert a.edit_ms == 60_000u64
+    send(mut a, .Fit)
+    a.tick(901u64 * second)
+    assert a.edit_ms == 61_000u64
+}
+
+test "a message from before the window opened stays its whole time" {
+    let a = editor(1.0)
+    a.say("cat.png can't be read.", true)
+    let long = if a.notice is .Some(n) { n.until_ns } else { 0u64 }
+    assert long > 0u64
+    a.tick(1_000_000_000_000u64)
+    assert a.notice is .Some(n) && n.until_ns == 1_000_000_000_000u64 + long
+    a.tick(1_001_000_000_000u64)
+    assert a.notice is .Some(n) && n.until_ns == 1_000_000_000_000u64 + long
+}
+
+test "projects and images open, and a file that can't leaves everything as it was" {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, native.Dialogs } {
+        let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
+        defer dir.close_quiet()
+        let (project, png, broken) = (dir.join("cat.vkpx")?, dir.join("Dog.PNG")?, dir.join("broken.vkpx")?)
+        let a = editor(1.0)
+        drag(mut a, .Left, (3, 4), (3, 4), NONE)
+        a.path = .Some(project.clone())
+        a.after_save = .Some(.New)
+        a.run(.Save { ask: false })
+        assert !a.doc.dirty()
+        assert a.dialog == .New { w: "40", h: "30" }
+        a.export_path = .Some(png.clone())
+        a.run(.Export { ask: false })
+        std.sys.Fs.write_atomic(broken, a.project_bytes()?[0u64..100u64])?
+
+        let b = App.new(pix.Document.new(8, 8))
+        b.open(png)
+        assert b.doc.w == 40 && b.doc.pixel(3, 4) == a.tools.fg
+        assert b.path is .None && b.file_name() == "Dog" && !b.doc.dirty()
+        b.open(broken)
+        assert b.notice is .Some(n) && n.bad
+        b.open(dir.join("missing.vkpx")?)
+        assert b.notice is .Some(n) && n.text == "missing.vkpx can't be read."
+        assert b.doc.w == 40 && b.file_name() == "Dog"
+        b.open(project)
+        assert b.path == .Some(project) && b.file_name() == "cat.vkpx"
+        assert b.doc.pixel(3, 4) == a.tools.fg
+    }
+}
+test "the first tooltip waits, and the next ones open at once" {
+    let a = editor(1.0)
+    send(mut a, .Hover { text: "Pencil", keys: "B", x: 0.0, y: 0.0, below: false })
+    assert a.tip is .Some(t) && !t.open
+    send(mut a, .TipDue)
+    assert a.tip is .Some(t) && t.open
+    send(mut a, .Hover { text: "Eraser", keys: "E", x: 0.0, y: 0.0, below: false })
+    assert a.tip is .Some(t) && t.open && t.text == "Eraser"
+    send(mut a, .Unhover)
+    assert a.tip is .None
+}
+
+test "each spot of the colour field has the colour a press there gives" {
+    for hue in [0.0f32, 0.21f32, 0.5f32, 0.83f32] {
+        let a = editor(1.0)
+        a.hsv = pix.Hsv { h: hue, s: 1.0, v: 1.0 }
+        let k = Picker.new()
+        assert k.draw_shades(hue, 1.0)
+        assert !k.draw_shades(hue, 1.0)
+        for (x, y) in [(12u64, 12u64), (60u64, 20u64), (110u64, 70u64), (200u64, 100u64), (150u64, 135u64)] {
+            send(mut a, .SetSv { s: part(x.to_f32() + 0.5, CONTENT_W), v: 1.0 - part(y.to_f32() + 0.5, FIELD_H) })
+            let i = (y * k.shades.w + x) * 4u64
+            let c = a.tools.fg
+            for (got, want) in [(k.shades.bytes[i], c.r()), (k.shades.bytes[i + 1u64], c.g()), (k.shades.bytes[i + 2u64], c.b())] {
+                assert (got.to_i64() - want.to_i64()).abs() <= 1
+            }
+        }
+    }
+}
+
+test "file names are taken apart and put together" {
+    assert base_name("C:\\art\\cat.vkpx") == "cat.vkpx"
+    assert base_name("cat.png") == "cat.png"
+    assert folder("C:\\art\\cat.vkpx") == "C:\\art\\"
+    assert folder("cat.png") == ""
+    assert stem("cat.big.png") == "cat.big"
+    assert stem("cat") == "cat"
+    assert stem(".hidden") == ".hidden"
+    assert with_ext("a", "png") == "a.png"
+    assert with_ext("a.PNG", "png") == "a.PNG"
+    assert with_ext("a.vkpx", "png") == "a.vkpx.png"
+}

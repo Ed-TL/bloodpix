@@ -1,0 +1,434 @@
+/// The document: layers, palette and history. Every edit goes through here, and one gesture makes one undo step.
+namespace pix
+
+pub const MAX_LAYERS: u64 = 64u64
+pub const MAX_PALETTE: u64 = 256u64
+
+pub struct Layer {
+    id: u64
+    name: str
+    image: Image
+    visible: bool = true
+    opacity: u8 = 255u8
+    /// A locked layer refuses painting. It can still be renamed, moved, hidden or deleted.
+    locked: bool = false
+}
+
+pub fn Layer.props(l: Layer) -> LayerProps {
+    LayerProps { name: l.name.clone(), visible: l.visible, opacity: l.opacity, locked: l.locked }
+}
+
+/// What must be drawn again since the last `Document.take_damage`.
+@derive(Copy, Eq, Show)
+pub enum Damage { None, Region { rect: Rect }, All }
+
+pub fn Damage.join(a: Damage, b: Damage) -> Damage {
+    match (a, b) {
+        (.All, _) => .All
+        (_, .All) => .All
+        (.None, _) => b
+        (_, .None) => a
+        (.Region { rect: x }, .Region { rect: y }) => .Region { rect: x.join(y) }
+    }
+}
+
+/// A layer setting being dragged, such as opacity: one undo step from the first change to the last.
+struct PropEdit { layer: u64, label: str, before: LayerProps }
+
+pub struct Document {
+    w: i64
+    h: i64
+    /// Bottom to top. Never empty.
+    layers: Vec<Layer>
+    active: u64 = 0u64
+    palette: Vec<Color>
+    history: History = History {}
+    /// Goes up with every visible change.
+    revision: u64 = 1u64
+    priv next_id: u64
+    priv next_number: u64
+    priv saved: Option<u64> = .Some(0u64)
+    priv damage: Damage = .All
+    priv drawing: bool = false
+    priv stroke_layer: u64 = 0u64
+    priv stroke_label: str = ""
+    priv changes: Vec<PixelChange> = []
+    /// One byte per pixel: 1 where this stroke has been. Cleared through `changes`, so a stroke costs what it touches.
+    priv touched: Vec<u8> = []
+    priv edit: Option<PropEdit> = .None
+}
+
+pub fn Document.new(w: i64, h: i64) -> Document requires size_ok(w, h) {
+    Document.from_image(Image.new(w, h))
+}
+
+/// A saved-looking document with `image` as its only layer.
+pub fn Document.from_image(move image: Image) -> Document {
+    let l = Layer { id: 1u64, name: "Layer 1", image: move image }
+    Document.from_layers([move l], 0u64, default_palette())
+}
+
+/// A saved-looking document of `layers`, which must share one size. Ids are given out again from 1.
+pub fn Document.from_layers(move layers: Vec<Layer>, active: u64, move palette: Vec<Color>) -> Document
+    requires !layers.is_empty() && active < layers.len()
+{
+    let w = layers[0].image.w
+    let h = layers[0].image.h
+    let id: u64 = 1
+    for l in mut layers {
+        l.id = id
+        if l.name.is_empty() { l.name = "Layer $id" }
+        id += 1u64
+    }
+    Document { w, h, active, palette: move palette, next_id: id, next_number: id, layers: move layers }
+}
+
+// ---- State
+
+pub fn Document.dirty(d: Document) -> bool {
+    if !d.changes.is_empty() { return true }
+    match d.saved {
+        .Some(id) => id != d.history.state()
+        .None => true
+    }
+}
+
+pub fn Document.mark_saved(mut d: Document) { d.saved = .Some(d.history.state()) }
+
+/// Makes a document that has no file yet, such as an imported image, count as changed.
+pub fn Document.mark_unsaved(mut d: Document) { d.saved = .None }
+
+pub fn Document.is_drawing(d: Document) -> bool { d.drawing }
+
+/// Whether painting on the active layer is refused because it's hidden or locked.
+pub fn Document.active_read_only(d: Document) -> bool {
+    let l = d.layers[d.active]
+    l.locked || !l.visible
+}
+
+/// Says what changed since the last call, and starts over.
+pub fn Document.take_damage(mut d: Document) -> Damage {
+    let was = d.damage
+    d.damage = .None
+    was
+}
+
+fn Document.changed(mut d: Document, what: Damage) {
+    d.damage = d.damage.join(what)
+    d.revision += 1u64
+}
+
+pub fn Document.index_of(d: Document, id: u64) -> Option<u64> {
+    for i in 0u64..d.layers.len() {
+        if d.layers[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Document.set_active(mut d: Document, index: u64) {
+    if index < d.layers.len() && !d.drawing && index != d.active {
+        d.active = index
+        d.revision += 1u64
+    }
+}
+
+// ---- Painting
+
+/// Starts a stroke on the active layer. Does nothing if one is running.
+pub fn Document.begin_stroke(mut d: Document, move label: str) {
+    if d.drawing { return }
+    d.end_edit()
+    d.drawing = true
+    d.stroke_layer = d.active
+    d.stroke_label = move label
+    let need = (d.w * d.h).to_u64()
+    if d.touched.len() != need { d.touched = Vec.filled<u8>(need, 0u8) }
+}
+
+/// Paints a run of the stroke. The part outside the image is ignored.
+pub fn Document.paint(mut d: Document, run: Run, color: Color) {
+    let y = run.y
+    let x0 = std.num.max(run.x0, 0i64)
+    let x1 = std.num.min(run.x1, d.w)
+    if !d.drawing || y < 0 || y >= d.h || x0 >= x1 { return }
+    let at = d.stroke_layer
+    let changed = false
+    for i in (y * d.w + x0).to_u64()..(y * d.w + x1).to_u64() {
+        let before = d.layers[at].image.px[i]
+        if before == color.bits { continue }
+        changed = true
+        if d.touched[i] == 0u8 {
+            d.touched[i] = 1u8
+            d.changes.push(PixelChange { index: i.to_u32(), before, after: color.bits })
+        }
+        d.layers[at].image.px[i] = color.bits
+    }
+    if changed { d.changed(.Region { rect: Rect { x0, y0: y, x1, y1: y + 1 } }) }
+}
+
+/// Takes back what the stroke has painted and lets it go on. Lines and shapes redraw themselves this way.
+pub fn Document.restart_stroke(mut d: Document) {
+    if !d.drawing { return }
+    let layer = d.layers[d.stroke_layer].id
+    let changes = std.mem.take(mut d.changes)
+    for c in changes { d.touched[c.index.to_u64()] = 0u8 }
+    d.put_pixels(layer, changes.view_of(), true)
+    changes.clear()
+    d.changes = move changes
+}
+
+fn Document.finish_stroke(mut d: Document) {
+    for c in d.changes { d.touched[c.index.to_u64()] = 0u8 }
+    d.changes = []
+    d.drawing = false
+}
+
+/// Ends the stroke as one undo step, or none if no pixel ended up different.
+pub fn Document.end_stroke(mut d: Document) {
+    if !d.drawing { return }
+    let kept = Vec.with_capacity<PixelChange>(d.changes.len())
+    for c in d.changes {
+        let after = d.layers[d.stroke_layer].image.px[c.index.to_u64()]
+        if after != c.before { kept.push(PixelChange { index: c.index, before: c.before, after }) }
+    }
+    let layer = d.layers[d.stroke_layer].id
+    let label = std.mem.take(mut d.stroke_label)
+    d.finish_stroke()
+    if !kept.is_empty() { d.history.push(move label, .Pixels { layer, changes: move kept }) }
+}
+
+/// Puts back every pixel the stroke touched.
+pub fn Document.cancel_stroke(mut d: Document) {
+    if !d.drawing { return }
+    d.restart_stroke()
+    d.finish_stroke()
+}
+
+fn Document.put_pixels(mut d: Document, layer: u64, changes: [PixelChange], undo: bool) {
+    let .Some(at) = d.index_of(layer) else { return }
+    let area = Rect {}
+    for c in changes {
+        d.layers[at].image.px[c.index.to_u64()] = if undo { c.before } else { c.after }
+        let x = c.index.to_i64() % d.w
+        let y = c.index.to_i64() / d.w
+        area = area.join(Rect { x0: x, y0: y, x1: x + 1, y1: y + 1 })
+    }
+    if !area.is_empty() { d.changed(.Region { rect: area }) }
+}
+
+/// The active layer's own pixel at `x`, `y`.
+@inline
+pub fn Document.pixel(d: Document, x: i64, y: i64) -> Color { d.layers[d.active].image.at(x, y) }
+
+/// The colour seen at `x`, `y`: every visible layer, blended. Clear outside the image.
+pub fn Document.color_at(d: Document, x: i64, y: i64) -> Color {
+    let out: u32 = 0
+    for l in d.layers {
+        if l.visible { out = blend_over(out, l.image.at(x, y).bits, l.opacity.to_u32()) }
+    }
+    Color { bits: out }
+}
+
+// ---- Palette
+
+/// Replaces the palette as one undo step. Refuses an empty one and drops colours past the limit.
+pub fn Document.set_palette(mut d: Document, move palette: Vec<Color>, move label: str) {
+    if palette.is_empty() || d.drawing { return }
+    palette.truncate(MAX_PALETTE)
+    if palette == d.palette { return }
+    d.end_edit()
+    let before = std.mem.replace(mut d.palette, palette.clone())
+    d.revision += 1u64
+    d.history.push(move label, .Palette { before: move before, after: move palette })
+}
+
+// ---- Layers
+
+fn Document.insert_layer(mut d: Document, move layer: Layer, move label: str) {
+    let before = d.active
+    let at = d.active + 1u64
+    d.put_layer(at, move layer)
+    d.active = at
+    d.history.push(move label, .Presence { at, adds: true, active_before: before, active_after: at, held: .None })
+}
+
+fn Document.put_layer(mut d: Document, at: u64, move layer: Layer) {
+    d.layers.insert(at, move layer) ?? ()
+    d.changed(.All)
+}
+
+/// Adds an empty layer above the active one and makes it active. False at the layer limit or during a stroke.
+pub fn Document.add_layer(mut d: Document) -> bool {
+    if d.drawing || d.layers.len() >= MAX_LAYERS { return false }
+    d.end_edit()
+    let l = Layer { id: d.next_id, name: "Layer ${d.next_number}", image: Image.new(d.w, d.h) }
+    d.next_id += 1u64
+    d.next_number += 1u64
+    d.insert_layer(move l, "Add layer")
+    true
+}
+
+pub fn Document.duplicate_layer(mut d: Document) -> bool {
+    if d.drawing || d.layers.len() >= MAX_LAYERS { return false }
+    d.end_edit()
+    let l = d.layers[d.active].clone()
+    l.id = d.next_id
+    l.name = "${l.name} copy"
+    d.next_id += 1u64
+    d.insert_layer(move l, "Duplicate layer")
+    true
+}
+
+/// Deletes the active layer. False for the last one.
+pub fn Document.delete_layer(mut d: Document) -> bool {
+    if d.drawing || d.layers.len() <= 1u64 { return false }
+    d.end_edit()
+    let at = d.active
+    let .Some(gone) = d.cut_layer(at) else { return false }
+    d.active = std.num.min(at, d.layers.len() - 1u64)
+    d.history.push("Delete layer", .Presence { at, adds: false, active_before: at, active_after: d.active, held: .Some(move gone) })
+    true
+}
+
+fn Document.cut_layer(mut d: Document, at: u64) -> Option<Layer> {
+    let gone = try { Option<Layer>.Some(d.layers.remove(at)?) } catch { std.NotFound {} => .None }
+    d.changed(.All)
+    gone
+}
+
+/// Moves the layer at `from` so that it ends up at `to`, and makes it active.
+pub fn Document.move_layer(mut d: Document, from: u64, to: u64) -> bool {
+    if d.drawing || from == to || from >= d.layers.len() || to >= d.layers.len() { return false }
+    d.end_edit()
+    d.shift_layer(from, to)
+    d.history.push("Move layer", .Move { from, to })
+    true
+}
+
+fn Document.shift_layer(mut d: Document, from: u64, to: u64) {
+    let .Some(l) = d.cut_layer(from) else { return }
+    d.put_layer(to, move l)
+    d.active = to
+}
+
+// ---- Layer settings
+
+/// Starts a change of one layer's settings, such as an opacity drag. `end_edit` makes it one undo step.
+/// A change of this layer that runs already goes on.
+pub fn Document.begin_edit(mut d: Document, id: u64, move label: str) {
+    if d.drawing || (d.edit is .Some(e) && e.layer == id) { return }
+    d.end_edit()
+    let .Some(at) = d.index_of(id) else { return }
+    d.edit = .Some(PropEdit { layer: id, label: move label, before: d.layers[at].props() })
+}
+
+pub fn Document.end_edit(mut d: Document) {
+    let .Some(e) = std.mem.replace(mut d.edit, .None) else { return }
+    let .Some(at) = d.index_of(e.layer) else { return }
+    let after = d.layers[at].props()
+    let PropEdit { layer, label, before } = move e
+    if before == after { return }
+    d.history.push(move label, .Props { layer, before: move before, after: move after })
+}
+
+fn Document.put_props(mut d: Document, id: u64, p: LayerProps) {
+    let .Some(at) = d.index_of(id) else { return }
+    let seen = d.layers[at].visible != p.visible || d.layers[at].opacity != p.opacity
+    d.layers[at].name = p.name.clone()
+    d.layers[at].visible = p.visible
+    d.layers[at].opacity = p.opacity
+    d.layers[at].locked = p.locked
+    d.changed(if seen { Damage.All } else { Damage.None })
+}
+
+/// Changes a layer's settings. Its own undo step, unless `begin_edit` has started one for this layer.
+pub fn Document.set_props(mut d: Document, id: u64, p: LayerProps, move label: str) {
+    if d.drawing || p.name.is_empty() { return }
+    let .Some(at) = d.index_of(id) else { return }
+    if d.layers[at].props() == p { return }
+    let running = if d.edit is .Some(e) { e.layer == id } else { false }
+    if !running { d.begin_edit(id, move label) }
+    d.put_props(id, p)
+    if !running { d.end_edit() }
+}
+
+pub fn Document.set_visible(mut d: Document, id: u64, visible: bool) {
+    let .Some(at) = d.index_of(id) else { return }
+    d.set_props(id, LayerProps { visible, ..d.layers[at].props() }, "Layer visibility")
+}
+
+pub fn Document.set_locked(mut d: Document, id: u64, locked: bool) {
+    let .Some(at) = d.index_of(id) else { return }
+    d.set_props(id, LayerProps { locked, ..d.layers[at].props() }, if locked { "Lock layer" } else { "Unlock layer" })
+}
+
+pub fn Document.set_opacity(mut d: Document, id: u64, opacity: u8) {
+    let .Some(at) = d.index_of(id) else { return }
+    d.set_props(id, LayerProps { opacity, ..d.layers[at].props() }, "Layer opacity")
+}
+
+pub fn Document.rename(mut d: Document, id: u64, move name: str) {
+    let .Some(at) = d.index_of(id) else { return }
+    d.set_props(id, LayerProps { name: move name, ..d.layers[at].props() }, "Rename layer")
+}
+
+// ---- Undo and redo
+
+/// Does `action`, backwards when `undo`, and gives it back holding whatever the document no longer has.
+fn Document.apply(mut d: Document, move action: Action, undo: bool) -> Action {
+    match move action {
+        .Pixels { layer, changes } => {
+            d.put_pixels(layer, changes.view_of(), undo)
+            .Pixels { layer, changes: move changes }
+        }
+        .Palette { before, after } => {
+            d.palette = if undo { before.clone() } else { after.clone() }
+            d.revision += 1u64
+            .Palette { before: move before, after: move after }
+        }
+        .Presence { at, adds, active_before, active_after, held } => {
+            let kept: Option<Layer> = .None
+            if adds == undo {
+                kept = d.cut_layer(at)
+            } else if move held is .Some(l) {
+                d.put_layer(at, move l)
+            }
+            d.active = if undo { active_before } else { active_after }
+            .Presence { at, adds, active_before, active_after, held: move kept }
+        }
+        .Move { from, to } => {
+            if undo { d.shift_layer(to, from) } else { d.shift_layer(from, to) }
+            .Move { from, to }
+        }
+        .Props { layer, before, after } => {
+            if undo { d.put_props(layer, before) } else { d.put_props(layer, after) }
+            .Props { layer, before: move before, after: move after }
+        }
+    }
+}
+
+/// Steps back. A running stroke is cancelled first. False if there's nothing to undo.
+pub fn Document.undo(mut d: Document) -> bool {
+    d.cancel_stroke()
+    d.end_edit()
+    let step = try { d.history.undo.pop()? } catch { std.NotFound {} => return false }
+    d.history.redo.push(d.run_step(move step, true))
+    d.history.recount()
+    true
+}
+
+fn Document.run_step(mut d: Document, move step: Step, undo: bool) -> Step {
+    let Step { id, label, action, bytes: _ } = move step
+    let done = d.apply(move action, undo)
+    let bytes = done.bytes()
+    Step { id, label: move label, action: move done, bytes }
+}
+
+pub fn Document.redo(mut d: Document) -> bool {
+    d.cancel_stroke()
+    d.end_edit()
+    let step = try { d.history.redo.pop()? } catch { std.NotFound {} => return false }
+    d.history.undo.push(d.run_step(move step, false))
+    d.history.recount()
+    true
+}

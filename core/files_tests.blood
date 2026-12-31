@@ -1,0 +1,93 @@
+namespace pix
+
+fn sample() -> Project {
+    let d = painting()
+    d.rename(d.layers[1].id, "Varjostus ä")
+    d.set_visible(d.layers[1].id, false)
+    d.set_locked(d.layers[2].id, true)
+    d.set_active(1u64)
+    d.set_palette([RED, BLUE, INK, CLEAR, WHITE], "Palette")
+    Project { doc: move d, fg: INK, bg: RED, grid: true, time_ms: 1_234_567u64 }
+}
+
+fn refuses(bytes: [u8]) -> str {
+    try {
+        let _ = Project.from_bytes(bytes)?
+        "accepted"
+    } catch { BadFile { why } => why }
+}
+
+/// The version 3 bytes as an older version: without the time that follows the palette.
+fn as_version(bytes: Vec<u8>, version: u8, colors: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let at = 40u64 + colors * 4u64
+    for i in 0u64..bytes.len() { if i < at || i >= at + 8u64 { out.push(bytes[i]) } }
+    out[4] = version
+    out
+}
+
+test "a project comes back as it was saved" {
+    let p = sample()
+    let bytes = p.to_bytes()?
+    let q = Project.from_bytes(bytes.view_of())?
+    assert q.fg == p.fg && q.bg == p.bg && q.grid && q.time_ms == 1_234_567u64
+    assert q.doc.w == 23 && q.doc.h == 17 && q.doc.active == 1u64 && q.doc.palette == p.doc.palette
+    assert !q.doc.dirty() && q.doc.layers.len() == 3u64
+    for i in 0u64..3u64 {
+        assert q.doc.layers[i].props() == p.doc.layers[i].props()
+        assert q.doc.layers[i].image.px == p.doc.layers[i].image.px
+    }
+    assert q.to_bytes()? == bytes
+}
+
+test "older versions open" {
+    let p = Project { doc: Document.new(2, 2), fg: BLACK, bg: WHITE }
+    let bytes = p.to_bytes()?
+    for version in [1u8, 2u8] {
+        let old = as_version(bytes, version, 24u64)
+        let q = Project.from_bytes(old.view_of())?
+        assert q.doc.layers.len() == 1u64 && q.doc.palette.len() == 24u64 && q.time_ms == 0u64
+    }
+    // Version 1 had exactly 24 colours.
+    let few = as_version(sample().to_bytes()?, 1u8, 5u64)
+    assert refuses(few.view_of()) == "The project's palette is damaged."
+}
+
+test "damaged projects are refused, wherever they end" {
+    let bytes = Project { doc: Document.new(3, 3), fg: BLACK, bg: WHITE }.to_bytes()?
+    for end in 0u64..bytes.len() { assert refuses(bytes.view_range(0u64, end)) != "accepted" }
+    let more = bytes.clone()
+    more.push(0u8)
+    assert refuses(more.view_of()) == "The project file has unexpected data at the end."
+    let magic = bytes.clone()
+    magic[0] = 78u8
+    assert refuses(magic.view_of()) == "This file is not a vkpix project."
+    let version = bytes.clone()
+    version[4] = 99u8
+    assert refuses(version.view_of()).contains("version 99")
+    let wide = bytes.clone()
+    wide[10] = 255u8
+    assert refuses(wide.view_of()) == "The project's canvas size is not supported."
+}
+
+test "long layer names are cut between characters" {
+    let long = "a"
+    for _ in 0u64..200u64 { long.push("ä") }
+    assert short_name(long, 255u64).len() == 255u64
+    assert short_name(long, 254u64).len() == 253u64
+    assert short_name("abc", 255u64) == "abc"
+}
+
+test "a PNG shows the blended layers and reads back the same" {
+    let d = painting()
+    let bytes = d.to_png()?
+    let m = Image.from_file_bytes(bytes.view_of())?
+    assert m.w == 23 && m.h == 17
+    for y in 0i64..17 { for x in 0i64..23 { assert m.at(x, y) == d.color_at(x, y) } }
+    let junk: [u8; 5] = [1u8, 2u8, 3u8, 4u8, 5u8]
+    let ok = try {
+        let _ = Image.from_file_bytes(junk)?
+        true
+    } catch { BadFile { .. } => false }
+    assert !ok
+}

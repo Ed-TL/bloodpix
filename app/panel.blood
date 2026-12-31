@@ -1,0 +1,294 @@
+/// The panel at the right: colour, palette and layers.
+namespace bloodpix
+
+const FIELD_H: f32 = 140.0
+const STRIP_H: f32 = 14.0
+const SWATCH_PT: f32 = 24.0
+const SWATCH_STEP: f32 = 28.0
+const SWATCH_COLUMNS: u64 = 8u64
+const LAYER_STEP: f32 = 36.0
+
+fn side_panel(mut v: ui.View<Msg>, a: App) {
+    v.row("side", ui.Box { w: .Fixed { pt: PANEL_W }, h: .Fill }) { mut v =>
+        line_v(mut v, "edge", .Fill)
+        v.col("panel", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            color_part(mut v, a)
+            line_h(mut v, "line_a")
+            palette_part(mut v, a)
+            line_h(mut v, "line_b")
+            layers_part(mut v, a)
+        }
+    }
+}
+
+fn part_box(mut v: ui.View<Msg>, h: ui.Sizing, gap: f32) -> ui.Box {
+    ui.Box { style: v.style(ui.Style { pad: ui.Insets { left: PANEL_PAD - 1.0, top: 12.0, right: PANEL_PAD, bottom: 12.0 } }), w: .Fill, h, gap }
+}
+
+fn color_part(mut v: ui.View<Msg>, a: App) {
+    v.col("color", part_box(mut v, .Hug, 10.0)) { mut v =>
+        shade_field(mut v, a)
+        hue_strip(mut v, a)
+        alpha_strip(mut v, a)
+        color_row(mut v, a)
+    }
+}
+
+/// A ring at a place inside a `w` by `h` area.
+fn ring(mut v: ui.View<Msg>, x: f32, y: f32, r: f32, fill: ui.Color) {
+    let place = v.style(ui.Style { pad: ui.Insets { left: x - r, top: y - r, right: 0.0, bottom: 0.0 } })
+    v.col("ring", ui.Box { style: place, w: .Fill, h: .Fill }) { mut v =>
+        v.decorative()
+        let st = v.style(ui.Style { corners: .Circle, border_w: 2.0, border: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 1.0)), bg: .Some(fill), shadow_blur: 3.0, shadow_alpha: 0.6 })
+        v.rect("dot", ui.Box { style: st, w: .Fixed { pt: r * 2.0 }, h: .Fixed { pt: r * 2.0 } })
+    }
+}
+
+/// A picture of the colour panel to drag on, with a ring at the chosen place.
+fn pick_area(mut v: ui.View<Msg>, key: str, label: str, h: f32, slot: ui.ExternalSlot, x: f32, y: f32, r: f32, fill: ui.Color, send: |f32, f32| -> Msg) {
+    v.stack(key, ui.Box { w: .Fixed { pt: CONTENT_W }, h: .Fixed { pt: h } }) { mut v =>
+        v.image("picture", ui.Size { w: CONTENT_W, h }, ui.ImageId.external(slot))
+        v.decorative()
+        ring(mut v, x, y, r, fill)
+    }
+    v.describe_label(label)
+    v.on_drag { e => if e.kind is .Cancel { .None } else { .Some(send(e.x - e.rect.x, e.y - e.rect.y)) } }
+}
+
+fn part(at: f32, size: f32) -> f32 { std.num.clamp(at / size, 0.0f32, 1.0f32) }
+
+/// Saturation across, brightness up.
+fn shade_field(mut v: ui.View<Msg>, a: App) {
+    let c = shown(pix.Color { bits: a.color().bits | 0xff000000u32 })
+    pick_area(mut v, "shades", "Saturation and brightness", FIELD_H, SHADES_SLOT, a.hsv.s * CONTENT_W, (1.0 - a.hsv.v) * FIELD_H, 7.0, c) { x, y =>
+        Msg.SetSv { s: part(x, CONTENT_W), v: 1.0 - part(y, FIELD_H) }
+    }
+}
+
+fn hue_strip(mut v: ui.View<Msg>, a: App) {
+    let r = STRIP_H * 0.5
+    let c = shown(pix.Hsv { h: a.hsv.h, s: 1.0, v: 1.0 }.to_color(255u8))
+    pick_area(mut v, "hues", "Hue", STRIP_H, HUES_SLOT, r + a.hsv.h * (CONTENT_W - STRIP_H), r, r, c) { x, _y => Msg.SetHue { h: part(x - r, CONTENT_W - STRIP_H) } }
+}
+
+fn alpha_strip(mut v: ui.View<Msg>, a: App) {
+    let r = STRIP_H * 0.5
+    let level = a.color().a().to_f32() / 255.0
+    pick_area(mut v, "alphas", "Opacity of the colour", STRIP_H, ALPHAS_SLOT, r + level * (CONTENT_W - STRIP_H), r, r, ui.Color.clear()) { x, _y => Msg.SetAlpha { a: part(x - r, CONTENT_W - STRIP_H) } }
+}
+/// The light squares of a small checkerboard.
+fn checks(mut v: ui.View<Msg>, w: f32, h: f32, side: f32) {
+    v.canvas_static("checks", ui.Size { w, h }) { mut c =>
+        let st = ui.canvas.StrokeStyle { width: side, ink: ui.Color.from_rgb(0x71717au32, 1.0) }
+        let row: f32 = 0.0
+        while row * side < h {
+            let col = if row.to_i64() % 2 == 0 { 0.0f32 } else { 1.0f32 }
+            while col * side < w {
+                let y = (row + 0.5) * side
+                c.line(at(col * side, y), at(std.num.min((col + 1.0) * side, w), y), st)
+                col += 2.0
+            }
+            row += 1.0
+        }
+    }
+    v.decorative()
+}
+
+/// The two colours, the swap between them, and the hex value of the one being edited.
+fn color_row(mut v: ui.View<Msg>, a: App) {
+    v.row("pair", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+        color_well(mut v, a, "fg", "Foreground colour", a.tools.fg, !a.second, Msg.EditSecond { second: false })
+        color_well(mut v, a, "bg", "Background colour", a.tools.bg, a.second, Msg.EditSecond { second: true })
+        icon_button(mut v, a, "swap", 28.0, .Swap, false, true, Hint { text: "Swap colours", keys: "X" }, Msg.SwapColors)
+        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+        let text = a.hex ?? a.color().to_hex()
+        let good = pix.Color.from_hex(text) is .Some(_)
+        v.field("hex", "Hex value", text, ui.FieldSpec { w: .Fixed { pt: 100.0 }, h: .Fixed { pt: 28.0 }, style: field_style(mut v, "hex", 12.0, good) }) { move text => Msg.SetHex { text } }
+        v.on_key(.Enter, ui.Mods {}, Msg.HexDone)
+        v.on_key(.Escape, ui.Mods {}, Msg.HexDone)
+    }
+}
+
+fn color_well(mut v: ui.View<Msg>, a: App, key: str, label: str, c: pix.Color, on: bool, move msg: Msg) {
+    let edge = if on { ink().text } else { ui.Color.from_rgb(0x3f3f46u32, 1.0) }
+    let frame = v.style(ui.Style { radius: 7.0, border_w: if on { 1.5 } else { 1.0 }, border: .Some(edge), pad: ui.Insets.all(3.0) })
+    v.stack(key, ui.Box { style: frame, w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 28.0 } }) { mut v =>
+        color_chip(mut v, c, 26.0, 22.0, 4.0)
+        v.button_box("hit", "", .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: 4.0, focus_for: v.scope_id().child("hit") }), move msg)
+        v.describe_label(label)
+    }
+    hint(mut v, a, Hint { text: label.clone() })
+}
+
+/// A colour, over a checkerboard if it lets some through.
+fn color_chip(mut v: ui.View<Msg>, c: pix.Color, w: f32, h: f32, radius: f32) {
+    let clip = v.style(ui.Style { radius, clip_children: true, bg: .Some(ui.Color.from_rgb(0x3f3f46u32, 1.0)) })
+    v.stack("chip", ui.Box { style: clip, w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        v.decorative()
+        if c.a() < 255u8 { checks(mut v, w, h, 6.0) }
+        v.rect("paint", ui.Box { style: v.style(ui.Style { bg: .Some(shown(c)) }), w: .Fill, h: .Fill })
+    }
+}
+
+fn palette_part(mut v: ui.View<Msg>, a: App) {
+    let found = pix.palette_find(a.doc.palette, a.color())
+    v.col("palette", part_box(mut v, .Hug, 8.0)) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+            heading(mut v, "Palette")
+            v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+            icon_button(mut v, a, "add", 26.0, .Plus, false, true, Hint { text: "Add this colour" }, Msg.AddSwatch)
+            icon_button(mut v, a, "remove", 26.0, .Trash, false, found is .Some(_) && a.doc.palette.len() > 1u64, Hint { text: "Remove this colour" }, Msg.RemoveSwatch)
+            icon_button(mut v, a, "reset", 26.0, .Reset, false, true, Hint { text: "Back to the starting palette" }, Msg.ResetPalette)
+        }
+        let order = carried_order(a.doc.palette.len(), a.swatch_carry)
+        let rows = (order.len() + SWATCH_COLUMNS - 1u64) / SWATCH_COLUMNS
+        let grid = ui.Box { w: .Fixed { pt: CONTENT_W }, h: .Fixed { pt: std.num.min(rows, 6u64).to_f32() * SWATCH_STEP - (SWATCH_STEP - SWATCH_PT) } }
+        v.scroll("colours", grid) { mut v =>
+            v.col("rows", ui.Box { w: .Fill, h: .Hug, gap: SWATCH_STEP - SWATCH_PT }) { mut v =>
+                for r in 0u64..rows {
+                    v.row_ix(r, ui.Box { w: .Fill, h: .Hug, gap: SWATCH_STEP - SWATCH_PT }) { mut v =>
+                        for i in r * SWATCH_COLUMNS..std.num.min((r + 1u64) * SWATCH_COLUMNS, order.len()) {
+                            swatch(mut v, a, order[i], i, found == .Some(order[i]))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The numbers from 0 to `n`, in the order they have while one of them is carried to a new place.
+fn carried_order(n: u64, carry: Option<Carry>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0u64..n { out.push(i) }
+    if carry is .Some(c) && c.from < n && c.to < n {
+        let _ = out.try_remove(c.from)
+        try { out.insert(c.to, c.from)? } catch { _ => () }
+    }
+    out
+}
+
+/// One palette colour. `at` is the place it's shown in, `index` its place in the palette.
+fn swatch(mut v: ui.View<Msg>, a: App, index: u64, at: u64, on: bool) {
+    let c = a.doc.palette[index]
+    let ring = if on { ink().text } else { ui.Color.srgb(255u8, 255u8, 255u8, 0.08) }
+    let carried = a.swatch_carry is .Some(k) && k.from == index
+    v.stack_ix(at, ui.Box { w: .Fixed { pt: SWATCH_PT }, h: .Fixed { pt: SWATCH_PT } }) { mut v =>
+        color_chip(mut v, c, SWATCH_PT, SWATCH_PT, 5.0)
+        let st = v.style(ui.Style {
+            radius: 5.0
+            border_w: if on || carried { 2.0 } else { 1.0 }
+            border: .Some(ring)
+            hover_border: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.7))
+            bg: .Some(ui.Color.clear())
+            focus_for: v.scope_id().child("hit")
+        })
+        v.button_box("hit", "", .Fill, .Fill, st, Msg.TakeSwatch { index, second: false })
+        v.describe_label(c.to_hex())
+        v.on_right_click(Msg.TakeSwatch { index, second: true })
+        let n = a.doc.palette.len()
+        let from = if a.swatch_carry is .Some(k) { k.from } else { index }
+        v.on_drag { e =>
+            // Where in the grid the pointer is, counted from the swatch that was pressed.
+            let col = ((e.start_x - e.rect.x + e.dx) / SWATCH_STEP).floor().to_i64() + (at % SWATCH_COLUMNS).to_i64()
+            let row = ((e.start_y - e.rect.y + e.dy) / SWATCH_STEP).floor().to_i64() + (at / SWATCH_COLUMNS).to_i64()
+            let clipped = std.num.clamp(col, 0i64, SWATCH_COLUMNS.to_i64() - 1) + std.num.max(row, 0i64) * SWATCH_COLUMNS.to_i64()
+            let to = std.num.min(clipped, n.to_i64() - 1).to_u64()
+            match e.kind {
+                .Start => .None
+                .Move => if to == at && a.swatch_carry is .None { .None } else { .Some(Msg.CarrySwatch { from, to, done: false }) }
+                .End => if a.swatch_carry is .None { .Some(Msg.TakeSwatch { index, second: false }) } else { .Some(Msg.CarrySwatch { from, to, done: true }) }
+                .Cancel => .Some(Msg.CarryStop)
+            }
+        }
+    }
+}
+
+fn layers_part(mut v: ui.View<Msg>, a: App) {
+    let d = a.doc
+    let t = ink()
+    let n = d.layers.len()
+    v.col("layers", part_box(mut v, .Fill, 8.0)) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+            heading(mut v, "Layers")
+            v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+            icon_button(mut v, a, "add", 26.0, .Plus, false, true, Hint { text: "New layer" }, Msg.AddLayer)
+            icon_button(mut v, a, "copy", 26.0, .Copy, false, true, Hint { text: "Duplicate layer" }, Msg.DuplicateLayer)
+            icon_button(mut v, a, "delete", 26.0, .Trash, false, n > 1u64, Hint { text: "Delete layer" }, Msg.DeleteLayer)
+        }
+        let level = a.doc.layers[a.doc.active].opacity.to_f32() / 255.0
+        v.row("opacity", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            v.text("label", "Opacity", text_style(mut v, 12.0, ui.FACE_REGULAR, t.muted))
+            slider(mut v, "track", "Layer opacity", level, 1.0 / 255.0, 124.0) { value, done => Msg.LayerOpacity { value, done } }
+            v.text_box("value", "${(level * 100.0).round().to_i64()} %", .Fill, .Hug, number_style(mut v, 12.0, t.text, .Right))
+        }
+        v.scroll("list", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("rows", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                // The top layer is first in the list and last in the document.
+                let order = carried_order(n, a.layer_carry)
+                for shown_at in 0u64..n {
+                    let at = n - 1u64 - shown_at
+                    layer_row(mut v, a, order[at], at)
+                }
+            }
+        }
+    }
+}
+
+/// `index` is the layer's place in the document, `at` the place it's shown in.
+fn layer_row(mut v: ui.View<Msg>, a: App, index: u64, at: u64) {
+    let t = ink()
+    let l = a.doc.layers[index]
+    let n = a.doc.layers.len()
+    let on = index == a.doc.active
+    let carried = a.layer_carry is .Some(k) && k.from == index
+    let row = v.style(ui.Style {
+        radius: 7.0
+        bg: .Some(if on { t.border } else { ui.Color.clear() })
+        border_w: if carried { 1.0 } else { 0.0 }
+        border: .Some(t.muted)
+        animate: a.layer_carry is .Some(_)
+        transition: .Curve(motion.SWIFT.enter)
+    })
+    v.stack_ix(l.id, ui.Box { style: row, w: .Fill, h: .Fixed { pt: LAYER_STEP - 4.0 } }) { mut v =>
+        let st = v.style(ui.Style { radius: 7.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(if on { ui.Color.clear() } else { hover_ink() }), focus_for: v.scope_id().child("hit") })
+        v.button_box("hit", "", .Fill, .Fill, st, Msg.SelectLayer { index })
+        v.describe_label(l.name)
+        let from = if a.layer_carry is .Some(k) { k.from } else { index }
+        let idle = a.layer_carry is .None
+        v.on_drag { e =>
+            let rows = ((e.start_y - e.rect.y + e.dy) / LAYER_STEP).floor().to_i64()
+            let to = std.num.clamp(at.to_i64() - rows, 0i64, n.to_i64() - 1).to_u64()
+            match e.kind {
+                .Start => .Some(Msg.SelectLayer { index })
+                .Move => if idle && to == at { .None } else { .Some(Msg.CarryLayer { from, to, done: false }) }
+                .End => if idle { .None } else { .Some(Msg.CarryLayer { from, to, done: true }) }
+                .Cancel => .Some(Msg.CarryStop)
+            }
+        }
+        v.on_input_masked(ui.InputMask.of(.Down)) { move e => if e.kind is .Down { button: _, clicks } && clicks == 2u32 { .Send(Msg.StartRename) } else { .Pass } }
+        let inner = v.style(ui.Style { pad: ui.Insets { left: 4.0, top: 0.0, right: 4.0, bottom: 0.0 } })
+        v.row("row", ui.Box { style: inner, w: .Fill, h: .Fill, align: .Center, gap: 4.0 }) { mut v =>
+            icon_button_in(mut v, a, "eye", 24.0, .Eye { open: l.visible }, false, true, if l.visible { t.muted } else { t.subtle }, Hint { text: if l.visible { "Hide layer" } else { "Show layer" } }, Msg.ShowLayer { id: l.id, visible: !l.visible })
+            if a.rename is .Some(r) && r.id == l.id {
+                v.field("name", "Layer name", r.text, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 24.0 }, style: field_style(mut v, "name", 12.5, true) }) { move text => Msg.RenameTo { text } }
+                v.on_key(.Enter, ui.Mods {}, Msg.RenameDone)
+                v.on_key(.Escape, ui.Mods {}, Msg.RenameDone)
+            } else {
+                let name = v.style(ui.Style {
+                    font: ui.Font.sized(12.5, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
+                    color: .Some(if l.visible { t.text } else { t.subtle })
+                })
+                v.text_box("name", l.name, .Fill, .Hug, name)
+                v.decorative()
+            }
+            icon_button_in(mut v, a, "lock", 24.0, .Lock { closed: l.locked }, false, true, if l.locked { t.text } else { ui.Color.from_rgb(0x52525bu32, 1.0) }, Hint { text: if l.locked { "Unlock layer" } else { "Lock layer" } }, Msg.LockLayer { id: l.id, locked: !l.locked })
+        }
+    }
+}
+
+/// The name field of the active layer, for giving it the keyboard.
+fn rename_id(a: App) -> ui.Id {
+    ui.key("window").child("frame").child("middle").child("side").child("panel").child("layers").child("list").child("rows")
+        .index(a.doc.layers[a.doc.active].id).child("row").child("name")
+}

@@ -1,0 +1,237 @@
+namespace pix
+
+const RED: Color = Color { bits: 0xff0000ffu32 }
+const BLUE: Color = Color { bits: 0xffff0000u32 }
+
+/// One pixel as its own undo step.
+fn dot(mut d: Document, x: i64, y: i64, c: Color) {
+    d.begin_stroke("Edit")
+    d.paint(Run { y, x0: x, x1: x + 1 }, c)
+    d.end_stroke()
+}
+
+fn fill_layer(mut d: Document, c: Color) {
+    d.begin_stroke("Fill layer")
+    for y in 0i64..d.h { d.paint(Run { y, x0: 0, x1: d.w }, c) }
+    d.end_stroke()
+}
+
+fn steps(d: Document) -> u64 { d.history.undo.len() }
+
+fn top_id(d: Document) -> u64 { d.layers[d.active].id }
+
+test "a stroke is one undo step" {
+    let d = Document.new(4, 4)
+    d.begin_stroke("Pencil")
+    d.paint(Run { y: 0, x0: 0, x1: 2 }, BLACK)
+    d.paint(Run { y: 0, x0: 1, x1: 3 }, BLACK)
+    d.end_stroke()
+    assert steps(d) == 1u64 && d.dirty()
+    assert d.undo()
+    for p in d.layers[0].image.px { assert p == 0u32 }
+    assert d.redo()
+    assert d.pixel(0, 0) == BLACK && d.pixel(2, 0) == BLACK && d.pixel(3, 0) == CLEAR
+}
+
+test "a pixel painted twice in a stroke goes back to what it was, and forward to its last colour" {
+    let d = Document.new(2, 2)
+    d.begin_stroke("Pencil")
+    d.paint(Run { y: 0, x0: 0, x1: 1 }, BLACK)
+    d.paint(Run { y: 0, x0: 0, x1: 1 }, WHITE)
+    d.end_stroke()
+    assert d.undo() && d.pixel(0, 0) == CLEAR
+    assert d.redo() && d.pixel(0, 0) == WHITE
+}
+
+test "a stroke that changes nothing leaves no undo step" {
+    let d = Document.new(2, 2)
+    d.begin_stroke("Pencil")
+    d.paint(Run { y: 0, x0: 0, x1: 1 }, BLACK)
+    d.paint(Run { y: 0, x0: 0, x1: 1 }, CLEAR)
+    d.end_stroke()
+    assert steps(d) == 0u64 && !d.dirty()
+}
+
+test "cancelling a stroke puts its pixels back" {
+    let d = Document.new(2, 2)
+    dot(mut d, 0, 0, WHITE)
+    d.mark_saved()
+    d.begin_stroke("Stroke")
+    d.paint(Run { y: 0, x0: 0, x1: 2 }, BLACK)
+    assert d.dirty()
+    d.cancel_stroke()
+    assert d.pixel(0, 0) == WHITE && d.pixel(1, 0) == CLEAR
+    assert !d.dirty() && steps(d) == 1u64
+}
+
+test "undo during a stroke cancels the stroke first" {
+    let d = Document.new(2, 1)
+    dot(mut d, 0, 0, RED)
+    d.begin_stroke("Stroke")
+    d.paint(Run { y: 0, x0: 1, x1: 2 }, RED)
+    assert d.undo()
+    assert d.pixel(0, 0) == CLEAR && d.pixel(1, 0) == CLEAR && !d.is_drawing()
+}
+
+test "a new edit drops what was undone" {
+    let d = Document.new(2, 1)
+    dot(mut d, 0, 0, BLACK)
+    assert d.undo() && d.history.can_redo()
+    dot(mut d, 1, 0, WHITE)
+    assert !d.history.can_redo() && !d.redo()
+}
+
+test "undoing back to the saved state counts as saved" {
+    let d = Document.new(2, 1)
+    dot(mut d, 0, 0, BLACK)
+    d.mark_saved()
+    dot(mut d, 1, 0, BLACK)
+    assert d.dirty()
+    assert d.undo() && !d.dirty()
+    assert d.undo() && d.dirty()
+    assert d.redo() && !d.dirty()
+}
+
+test "palette changes undo and redo" {
+    let d = Document.new(2, 1)
+    let before = d.palette.clone()
+    let after = before.clone()
+    after[0] = Color.rgba(1u8, 2u8, 3u8, 255u8)
+    d.set_palette(after.clone(), "Load palette")
+    assert d.palette == after && d.dirty()
+    assert d.undo() && d.palette == before && !d.dirty()
+    assert d.redo() && d.palette == after
+    d.set_palette([], "Load palette")
+    assert d.palette == after && steps(d) == 1u64
+}
+
+test "layers are added above the active one, and undo" {
+    let d = Document.new(2, 2)
+    assert d.layers.len() == 1u64 && d.layers[0].name == "Layer 1"
+    let base = top_id(d)
+    assert d.add_layer()
+    let top = top_id(d)
+    assert d.active == 1u64 && top != base && d.layers[1].name == "Layer 2"
+    assert d.undo() && d.layers.len() == 1u64 && d.active == 0u64
+    assert d.redo() && d.layers[1].id == top && d.active == 1u64
+}
+
+test "layers blend from the bottom up" {
+    let d = Document.new(1, 1)
+    dot(mut d, 0, 0, RED)
+    assert d.add_layer()
+    let top = top_id(d)
+    dot(mut d, 0, 0, BLUE)
+    assert d.color_at(0, 0) == BLUE
+    d.set_active(0u64)
+    assert d.pixel(0, 0) == RED
+    d.set_visible(top, false)
+    assert d.color_at(0, 0) == RED
+    assert d.undo() && d.color_at(0, 0) == BLUE
+}
+
+test "an opacity drag is one undo step" {
+    let d = Document.new(1, 1)
+    dot(mut d, 0, 0, RED)
+    assert d.add_layer()
+    let top = top_id(d)
+    dot(mut d, 0, 0, BLUE)
+    d.begin_edit(top, "Layer opacity")
+    d.set_opacity(top, 200u8)
+    d.set_opacity(top, 128u8)
+    d.end_edit()
+    assert d.color_at(0, 0) == Color.rgba(127u8, 0u8, 128u8, 255u8)
+    assert steps(d) == 4u64
+    assert d.undo() && d.color_at(0, 0) == BLUE && top_id(d) == top
+}
+
+test "a deleted layer comes back with its pixels" {
+    let d = Document.new(2, 2)
+    assert !d.delete_layer()
+    assert d.add_layer()
+    let top = top_id(d)
+    dot(mut d, 1, 1, WHITE)
+    assert d.delete_layer() && d.layers.len() == 1u64
+    assert d.undo() && d.layers[1].id == top && d.layers[1].image.at(1, 1) == WHITE && d.active == 1u64
+    assert d.redo() && d.layers.len() == 1u64
+    assert d.undo() && d.undo() && d.layers[1].image.at(1, 1) == CLEAR
+}
+
+test "layers move and keep their pixels, both ways" {
+    let d = Document.new(1, 1)
+    dot(mut d, 0, 0, RED)
+    assert d.add_layer() && d.add_layer()
+    let top = top_id(d)
+    dot(mut d, 0, 0, BLUE)
+    assert d.move_layer(2u64, 0u64)
+    assert d.layers[0].id == top && d.active == 0u64 && d.layers.len() == 3u64
+    assert d.layers[0].image.at(0, 0) == BLUE && d.layers[1].image.at(0, 0) == RED
+    assert d.undo() && d.layers[2].id == top && d.active == 2u64 && d.layers[0].image.at(0, 0) == RED
+    assert d.redo() && d.layers[0].id == top
+    assert !d.move_layer(1u64, 1u64) && !d.move_layer(0u64, 3u64)
+}
+
+test "names and locks undo, and setting the same value records nothing" {
+    let d = Document.new(2, 2)
+    let id = top_id(d)
+    d.rename(id, "Highlights")
+    assert d.layers[0].name == "Highlights"
+    assert d.undo() && d.layers[0].name == "Layer 1"
+    d.set_locked(id, true)
+    assert d.layers[0].locked && d.active_read_only() && steps(d) == 1u64
+    d.set_locked(id, true)
+    d.rename(id, "")
+    assert steps(d) == 1u64 && d.layers[0].name == "Layer 1"
+    assert d.duplicate_layer() && d.layers[1].locked && d.layers[1].name == "Layer 1 copy"
+}
+
+test "history drops its oldest steps over the memory limit" {
+    let d = Document.new(100, 100)
+    d.history.set_budget(300_000u64)
+    for i in 0u64..5u64 { fill_layer(mut d, if i % 2u64 == 0u64 { RED } else { BLUE }) }
+    assert steps(d) == 2u64 && d.history.used <= 300_000u64 && d.history.used >= 240_000u64
+    assert d.undo() && d.pixel(0, 0) == BLUE
+    assert d.undo() && d.pixel(0, 0) == RED
+    assert !d.undo()
+}
+
+test "history keeps its newest step whatever the limit" {
+    let d = Document.new(50, 50)
+    d.history.set_budget(1u64)
+    fill_layer(mut d, RED)
+    fill_layer(mut d, BLUE)
+    assert steps(d) == 1u64
+    assert d.undo() && d.pixel(0, 0) == RED
+}
+
+test "history counts the memory of undone steps until a new edit drops them" {
+    let d = Document.new(40, 40)
+    fill_layer(mut d, RED)
+    fill_layer(mut d, BLUE)
+    let used = d.history.used
+    assert d.undo() && d.history.used == used
+    dot(mut d, 0, 0, BLUE)
+    assert d.history.used < used
+}
+
+test "history keeps a hundred steps" {
+    let d = Document.new(2, 2)
+    for i in 0u64..120u64 { dot(mut d, 0, 0, if i % 2u64 == 0u64 { RED } else { BLUE }) }
+    assert steps(d) == MAX_STEPS
+}
+
+test "damage covers exactly what a stroke, its undo and its redo changed" {
+    let d = Document.new(16, 16)
+    assert d.take_damage() == .All && d.take_damage() == .None
+    d.begin_stroke("Paint")
+    d.paint(Run { y: 3, x0: 2, x1: 3 }, RED)
+    d.paint(Run { y: 7, x0: 5, x1: 6 }, RED)
+    d.end_stroke()
+    let both: Damage = .Region { rect: Rect { x0: 2, y0: 3, x1: 6, y1: 8 } }
+    assert d.take_damage() == both
+    assert d.undo() && d.take_damage() == both
+    assert d.redo() && d.take_damage() == both
+    assert d.add_layer() && d.take_damage() == .All
+    d.rename(d.layers[0].id, "Base")
+    assert d.take_damage() == .None
+}

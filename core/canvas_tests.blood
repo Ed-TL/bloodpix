@@ -1,0 +1,229 @@
+namespace pix
+
+// ---- The view
+
+fn fitted(pad: f64) -> View {
+    let v = View { w: 400.0, h: 300.0 }
+    v.fit(100, 100, pad)
+    v
+}
+
+fn run(mut v: View, frames: i64) { for _ in 0i64..frames { v.advance(1.0 / 60.0) } }
+
+test "fitting centres the image at a whole zoom" {
+    let v = fitted(20.0)
+    assert v.at == Pose { zoom: 2.0, x: 100.0, y: 50.0 }
+    assert v.pixel_at(100.0, 50.0) == (0i64, 0i64) && v.pixel_at(299.9, 249.9) == (99i64, 99i64)
+    assert v.pixel_at(-15.0, -15.0) == (-58i64, -33i64)
+}
+
+test "zooming keeps the pixel under the pointer, all the way" {
+    let v = fitted(0.0)
+    let before = v.pixel_at(250.0, 175.0)
+    v.ease_zoom(6.0, 250.0, 175.0)
+    assert v.moving()
+    v.advance(1.0 / 60.0)
+    assert v.at.zoom > 3.0 && v.at.zoom < 6.0 && v.pixel_at(250.0, 175.0) == before
+    run(mut v, 120)
+    assert !v.moving() && v.at.zoom == 6.0 && v.pixel_at(250.0, 175.0) == before
+}
+
+test "easing doesn't depend on the frame rate" {
+    let a = fitted(0.0)
+    a.ease_zoom(6.0, 250.0, 175.0)
+    let b = a
+    for _ in 0i64..6 { a.advance(1.0 / 60.0) }
+    for _ in 0i64..12 { b.advance(1.0 / 120.0) }
+    assert (a.at.zoom - b.at.zoom).abs() < 0.01 && (a.at.x - b.at.x).abs() < 0.05
+}
+
+test "panning during a zoom moves where it ends" {
+    let v = fitted(0.0)
+    v.ease_zoom(6.0, 250.0, 175.0)
+    v.pan(10.0, 20.0)
+    run(mut v, 120)
+    assert v.at == Pose { zoom: 6.0, x: -140.0, y: -155.0 }
+    v.ease_fit(100, 100, 20.0)
+    v.settle()
+    assert !v.moving() && v.at == Pose { zoom: 2.0, x: 100.0, y: 50.0 }
+}
+
+test "zoom steps stop at whole zooms and at the ends" {
+    let v = View { w: 400.0, h: 300.0, at: Pose { zoom: 0.73 }, to: Pose { zoom: 0.73 } }
+    v.step_zoom(1, 0.0, 0.0)
+    assert v.to.zoom == 1.0
+    v.step_zoom(2, 0.0, 0.0)
+    assert v.to.zoom == 3.0
+    v.step_zoom(-3, 0.0, 0.0)
+    assert v.to.zoom == 0.5
+    v.step_zoom(99, 0.0, 0.0)
+    assert v.to.zoom == MAX_ZOOM
+    v.step_zoom(-99, 0.0, 0.0)
+    assert v.to.zoom == MIN_ZOOM
+}
+
+test "resizing keeps the middle in the middle" {
+    let v = fitted(0.0)
+    let middle = v.pixel_at(200.5, 150.5)
+    v.resize(600.0, 500.0)
+    assert v.pixel_at(300.5, 250.5) == middle
+}
+
+// ---- The picture
+
+fn at(c: Canvas, x: i64, y: i64) -> u32 {
+    let i = ((y * c.w + x) * 4).to_u64()
+    c.bytes[i].to_u32() | (c.bytes[i + 1u64].to_u32() << 8u32) | (c.bytes[i + 2u64].to_u32() << 16u32) | (c.bytes[i + 3u64].to_u32() << 24u32)
+}
+
+/// Three layers with opaque, faint and clear pixels.
+fn painting() -> Document {
+    let d = Document.new(23, 17)
+    fill_layer(mut d, Color { bits: 0xff406080u32 })
+    assert d.add_layer()
+    let t = Tools { fg: Color { bits: 0x80ff40a0u32 }, tool: .Shape, shape: .Ellipse, filled: true }
+    draw(mut t, mut d, pt(2, 2), pt(15, 12), false)
+    assert d.add_layer()
+    t.tool = .Line
+    t.fg = INK
+    draw(mut t, mut d, pt(0, 16), pt(22, 0), false)
+    d.set_opacity(d.layers[2].id, 140u8)
+    d.set_active(0u64)
+    d.begin_stroke("Hole")
+    for y in 5i64..11 { d.paint(Run { y, x0: 4, x1: 20 }, CLEAR) }
+    d.end_stroke()
+    d
+}
+
+/// A new canvas, which has to draw all of it.
+fn fresh(mut d: Document, w: i64, h: i64, look: Look) -> Vec<u8> {
+    d.damage = .All
+    let c = Canvas {}
+    assert c.draw(mut d, w, h, look)
+    c.bytes.clone()
+}
+
+test "each image pixel shows as a square of its colour" {
+    let d = Document.new(2, 1)
+    dot(mut d, 0, 0, RED)
+    dot(mut d, 1, 0, BLUE)
+    let c = Canvas {}
+    let look = Look { pose: Pose { zoom: 10.0, x: 5.0, y: 8.0 } }
+    assert c.draw(mut d, 40, 30, look)
+    for y in 8i64..18 {
+        for x in 5i64..25 { assert at(c, x, y) == (if x < 15 { RED.bits } else { BLUE.bits }) }
+    }
+    assert at(c, 4, 8) != RED.bits && at(c, 25, 8) != BLUE.bits && at(c, 5, 18) != RED.bits
+    assert !c.draw(mut d, 40, 30, look)
+}
+
+test "clear pixels show the checkerboard, and faint ones let it through" {
+    let d = Document.new(4, 4)
+    dot(mut d, 3, 3, Color { bits: 0x80ffffffu32 })
+    let c = Canvas {}
+    assert c.draw(mut d, 64, 64, Look { pose: Pose { zoom: 16.0 } })
+    assert at(c, 0, 0) == CHECK_LIGHT && at(c, 8, 0) == CHECK_DARK && at(c, 8, 8) == CHECK_LIGHT
+    let p = at(c, 60, 60) & 255u32
+    assert p > 150u32 && p < 170u32
+}
+
+test "checkers follow the image pixels at every zoom and screen scale" {
+    for scale in [1.0f64, 1.25f64, 1.5f64, 2.0f64] {
+        for zoom in [0.25f64, 0.5f64, 1.0f64, 2.0f64, 3.0f64, 5.0f64, 7.0f64, 12.0f64, 14.0f64, 20.0f64, 48.0f64, 64.0f64] {
+            let side = checker(zoom, scale)
+            assert side > 5.5 * scale && side <= 11.3 * scale
+            let n = if side > zoom { side / zoom } else { zoom / side }
+            assert n == n.floor()
+        }
+    }
+}
+
+test "redrawing the changed part gives the same picture as drawing it all" {
+    let poses = [
+        Pose { zoom: 1.0, x: 3.0, y: 2.0 }, Pose { zoom: 7.0, x: -20.0, y: -11.0 }, Pose { zoom: 3.37, x: 4.6, y: -9.2 }
+        Pose { zoom: 0.5, x: 10.0, y: 10.0 }, Pose { zoom: 0.31, x: 9.4, y: 12.7 }, Pose { zoom: 0.2, x: 20.5, y: 9.1 }
+        Pose { zoom: 24.0, x: -100.0, y: -60.5 }
+    ]
+    for pose in poses {
+        let d = painting()
+        let c = Canvas {}
+        let t = Tools { fg: RED }
+        t.set_brush_size(4)
+        let look = Look { pose, grid: true, cursor: .Some(Cursor { at: pt(3, 3), brush: t.brush, tint: .Some(RED) }) }
+        assert c.draw(mut d, 90, 70, look)
+        for step in 0i64..14 {
+            // Strokes, undo, a moving brush, and a layer switched off and on.
+            if step % 4 == 3 { assert d.undo() } else { draw(mut t, mut d, pt(step * 2 - 2, step), pt(20 - step, 16 - step), false) }
+            if step == 6 || step == 9 { d.set_visible(d.layers[1].id, step == 9) }
+            look.cursor = if step == 11 { .None } else { .Some(Cursor { at: pt(step * 2 - 3, 18 - step), brush: Brush { size: 1 + step }, tint: if step % 3 == 0 { .None } else { .Some(INK) } }) }
+            assert c.draw(mut d, 90, 70, look)
+            assert c.bytes == fresh(mut d, 90, 70, look)
+        }
+    }
+}
+
+test "zoomed out, pixels are averaged and clear ones add no colour" {
+    assert average([RED.bits, RED.bits, RED.bits, RED.bits]) == RED.bits
+    assert average([0xff000000u32, 0xffffffffu32, 0xff000000u32, 0xffffffffu32]) == 0xff808080u32
+    assert average([RED.bits, 0u32, 0u32, RED.bits]) == 0x800000ffu32
+    let d = Document.new(64, 64)
+    fill_layer(mut d, RED)
+    let c = Canvas {}
+    assert c.draw(mut d, 40, 40, Look { pose: Pose { zoom: 0.25, x: 10.0, y: 10.0 } })
+    assert at(c, 10, 10) == RED.bits && at(c, 25, 25) == RED.bits && at(c, 26, 25) != RED.bits
+}
+
+test "the grid starts at five times and marks the first pixel of each square" {
+    let d = Document.new(4, 4)
+    fill_layer(mut d, RED)
+    let c = Canvas {}
+    assert c.draw(mut d, 40, 40, Look { pose: Pose { zoom: 4.0 }, grid: true })
+    assert at(c, 4, 1) == RED.bits
+    assert c.draw(mut d, 40, 40, Look { pose: Pose { zoom: 8.0 }, grid: true })
+    assert at(c, 8, 1) != RED.bits && at(c, 9, 1) == RED.bits && at(c, 9, 8) != RED.bits && at(c, 9, 9) == RED.bits
+    // A canvas that starts in the middle of a square has no line at its edge.
+    assert c.draw(mut d, 40, 40, Look { pose: Pose { zoom: 8.0, x: -3.0, y: -3.0 }, grid: true })
+    assert at(c, 0, 0) == RED.bits && at(c, 5, 0) != RED.bits && at(c, 0, 5) != RED.bits
+}
+
+test "blending matches vkpix" {
+    assert blend_over(0xff0000ffu32, 0xffff0000u32, 128u32) == Color.rgba(127u8, 0u8, 128u8, 255u8).bits
+    assert blend_over(0u32, 0x80102030u32, 255u32) == 0x80102030u32
+    assert blend_over(0x80ffffffu32, 0x00123456u32, 255u32) == 0x80ffffffu32
+}
+
+test "drawing an unchanged canvas allocates nothing" {
+    let d = painting()
+    let c = Canvas {}
+    let look = Look { pose: Pose { zoom: 6.0 } }
+    assert c.draw(mut d, 90, 70, look)
+    look.pose.x = 1.0
+    assert c.draw(mut d, 90, 70, look)
+    let before = std.perf.heap_allocs()
+    look.pose.x = 2.0
+    let _ = c.draw(mut d, 90, 70, look)
+    assert std.perf.heap_allocs() == before
+}
+
+// ---- Colours
+
+test "hex colours read and write" {
+    assert Color.from_hex("#1ec8c8") == .Some(Color.rgba(0x1eu8, 0xc8u8, 0xc8u8, 255u8))
+    assert Color.from_hex(" F80 ") == .Some(Color.rgba(0xffu8, 0x88u8, 0u8, 255u8))
+    assert Color.from_hex("11223344") == .Some(Color.rgba(0x11u8, 0x22u8, 0x33u8, 0x44u8))
+    for bad in ["", "#", "12345", "ggg", "1234567890", "1#23"] { assert Color.from_hex(bad) is .None }
+    assert Color.rgba(1u8, 0xabu8, 255u8, 255u8).to_hex() == "01abff" && CLEAR.to_hex() == "00000000"
+}
+
+test "every palette colour survives HSV" {
+    for c in default_palette() { assert c.to_hsv().to_color(255u8) == c }
+    for c in [BLACK, WHITE, RED, BLUE, INK] { assert c.to_hsv().to_color(255u8) == c }
+}
+
+test "palette colours move" {
+    let p = default_palette()
+    let m = palette_moved(p.view_of(), 1u64, 4u64)
+    assert m.len() == 24u64 && m[4] == p[1] && m[1] == p[2] && m[5] == p[5]
+    let back = palette_moved(m.view_of(), 4u64, 1u64)
+    assert back == p && palette_find(p.view_of(), p[7]) == .Some(7u64) && palette_find(p.view_of(), CLEAR) is .None
+}

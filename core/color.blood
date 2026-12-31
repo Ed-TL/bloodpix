@@ -1,0 +1,125 @@
+/// Colours: packed RGBA pixels, layer blending, and the HSV and hex forms the colour picker edits.
+namespace pix
+
+/// One pixel with straight alpha. Its little-endian bytes are R, G, B, A, as PNG, `.vkpx` and the GPU want them.
+@derive(Copy, Eq, Show)
+pub struct Color { bits: u32 }
+
+pub const CLEAR: Color = Color { bits: 0u32 }
+pub const BLACK: Color = Color { bits: 0xff000000u32 }
+pub const WHITE: Color = Color { bits: 0xffffffffu32 }
+
+@inline
+pub fn Color.rgba(r: u8, g: u8, b: u8, a: u8 ) -> Color {
+    Color { bits: r.to_u32() | (g.to_u32() << 8u32) | (b.to_u32() << 16u32) | (a.to_u32() << 24u32) }
+}
+
+@inline pub fn Color.r(c: Color) -> u8 { (c.bits & 255u32).to_u8() }
+@inline pub fn Color.g(c: Color) -> u8 { ((c.bits >> 8u32) & 255u32).to_u8() }
+@inline pub fn Color.b(c: Color) -> u8 { ((c.bits >> 16u32) & 255u32).to_u8() }
+@inline pub fn Color.a(c: Color) -> u8 { (c.bits >> 24u32).to_u8() }
+
+/// Puts `src`, faded by a layer `opacity` of 0 to 255, over `dst`. Integer steps match vkpix, so both editors show the same pixels.
+@inline
+pub fn blend_over(dst: u32, src: u32, opacity: u32) -> u32 {
+    let sa = (src >> 24u32) * opacity / 255u32
+    if sa == 0u32 { return dst }
+    if sa == 255u32 { return src }
+    let dw = (dst >> 24u32) * (255u32 - sa) / 255u32
+    let oa = sa + dw
+    let r = ((src & 255u32) * sa + (dst & 255u32) * dw) / oa
+    let g = (((src >> 8u32) & 255u32) * sa + ((dst >> 8u32) & 255u32) * dw) / oa
+    let b = (((src >> 16u32) & 255u32) * sa + ((dst >> 16u32) & 255u32) * dw) / oa
+    r | (g << 8u32) | (b << 16u32) | (oa << 24u32)
+}
+
+/// Hue, saturation and value, each from 0 to 1. The picker keeps one of these, because hue is lost once a colour turns grey.
+@derive(Copy, Eq, Show)
+pub struct Hsv { h: f32, s: f32, v: f32 }
+
+pub fn Color.to_hsv(c: Color) -> Hsv {
+    let r = c.r().to_f32() / 255.0
+    let g = c.g().to_f32() / 255.0
+    let b = c.b().to_f32() / 255.0
+    let hi = std.num.max(r, std.num.max(g, b))
+    let lo = std.num.min(r, std.num.min(g, b))
+    let span = hi - lo
+    if !(span > 0.0) { return Hsv { h: 0.0, s: 0.0, v: hi } }
+    let sixth = if hi == r {
+        (g - b) / span + (if g < b { 6.0f32 } else { 0.0f32 })
+    } else if hi == g {
+        (b - r) / span + 2.0
+    } else {
+        (r - g) / span + 4.0
+    }
+    Hsv { h: sixth / 6.0, s: span / hi, v: hi }
+}
+
+priv fn unit_to_byte(x: f32) -> u8 { (std.num.clamp(x, 0.0f32, 1.0f32) * 255.0 + 0.5).to_u8() }
+
+pub fn Hsv.to_color(c: Hsv, alpha: u8) -> Color {
+    let h = std.num.clamp(c.h, 0.0f32, 1.0f32) * 6.0
+    let sector = h.floor()
+    let f = h - sector
+    let p = c.v * (1.0 - c.s)
+    let q = c.v * (1.0 - c.s * f)
+    let t = c.v * (1.0 - c.s * (1.0 - f))
+    let (r, g, b) = match sector.to_u8() % 6u8 {
+        0u8 => (c.v, t, p)
+        1u8 => (q, c.v, p)
+        2u8 => (p, c.v, t)
+        3u8 => (p, q, c.v)
+        4u8 => (t, p, c.v)
+        _ => (c.v, p, q)
+    }
+    Color.rgba(unit_to_byte(r), unit_to_byte(g), unit_to_byte(b), alpha)
+}
+
+priv const HEX: str = "0123456789abcdef"
+
+/// `rrggbb`, or `rrggbbaa` when the colour is not opaque.
+pub fn Color.to_hex(c: Color) -> str {
+    let out = ""
+    let count: u32 = if c.a() == 255u8 { 3u32 } else { 4u32 }
+    for i in 0u32..count {
+        let byte = ((c.bits >> (i * 8u32)) & 255u32).to_u64()
+        out.push(HEX[byte / 16u64..byte / 16u64 + 1u64])
+        out.push(HEX[byte % 16u64..byte % 16u64 + 1u64])
+    }
+    out
+}
+
+priv fn hex_digit(b: u8) -> Option<u32> {
+    if b >= 48u8 && b <= 57u8 { return .Some((b - 48u8).to_u32()) }
+    let low = b | 32u8
+    if low >= 97u8 && low <= 102u8 { return .Some((low - 87u8).to_u32()) }
+    .None
+}
+
+/// Reads `rgb`, `rrggbb` or `rrggbbaa`, with or without `#`.
+pub fn Color.from_hex(text: str) -> Option<Color> {
+    let digits: Vec<u32> = []
+    let started = false
+    for i in 0u64..text.len() {
+        let b = text.byte(i)
+        if b == 32u8 || (b == 35u8 && !started) { continue }
+        started = true
+        let .Some(d) = hex_digit(b) else { return .None }
+        digits.push(d)
+    }
+    if digits.len() == 3u64 {
+        let wide: Vec<u32> = []
+        for d in digits {
+            wide.push(d)
+            wide.push(d)
+        }
+        digits = move wide
+    }
+    if digits.len() != 6u64 && digits.len() != 8u64 { return .None }
+    let bits: u32 = if digits.len() == 6u64 { 0xff000000u32 } else { 0u32 }
+    for i in 0u64..digits.len() / 2u64 {
+        let byte = digits[i * 2u64] * 16u32 + digits[i * 2u64 + 1u64]
+        bits |= byte << (i * 8u64).to_u32()
+    }
+    .Some(Color { bits })
+}

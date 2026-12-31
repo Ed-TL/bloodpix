@@ -1,0 +1,5 @@
+/// bloodpix: a pixel editor. `core` is the headless editing engine, `native` is what it needs from Windows, `app` is the window around it.
+Workspace {
+    toolchain: "0.0.28"
+    members: ["core", "native", "app"]
+}

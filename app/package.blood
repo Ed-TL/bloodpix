@@ -1,0 +1,19 @@
+/// `bloodpix`: the editor window.
+Package {
+    name: "bloodpix"
+    src: "."
+    entry: "bloodpix.main"
+    deps: [
+        Dep { name: "pix" }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "native", allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "motion", source: .Blood }
+    ]
+    caps: [.Stdio, .Env, .Fs, .Clock]
+    test_caps: [.Fs]
+    windows: Windows { icon: "icon/icon.ico", product: "bloodpix", description: "bloodpix pixel editor" }
+    // Windows opens no console for it.
+    ffi: Ffi { windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] } }
+}
