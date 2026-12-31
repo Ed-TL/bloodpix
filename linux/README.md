@@ -26,7 +26,7 @@ wgpu-native goes into the program, so `build/bloodpix` runs without it. It needs
 
 ## What's different from Windows
 
-- The settings are in `~/.config/bloodpix`, and copies of unsaved work in `~/.local/state/bloodpix`.
+- The settings are in `~/.config/bloodpix`, and the list of recent files and copies of unsaved work in `~/.local/state/bloodpix`.
 - File dialogs come from the desktop's portal (`xdg-desktop-portal`). They're programs of their own, so the window goes on
   meanwhile: `native.ask_file` says `Open` until the user is done, and the job starts over on every turn until then. Not all of
   them ask before a file is replaced, so the editor does.

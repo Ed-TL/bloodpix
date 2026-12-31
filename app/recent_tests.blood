@@ -1,0 +1,232 @@
+/// The list of recent files, and palettes as files.
+namespace bloodpix
+
+/// The File menu's recent files, by the names it shows.
+fn recent_names(mut a: App) -> Vec<str> {
+    let was = a.menu
+    a.menu = .File
+    let out: Vec<str> = []
+    for g in menu_groups(a) { for item in g { if item.path != "" { out.push("${item.label} in ${item.keys}") } } }
+    a.menu = was
+    out
+}
+
+test "files that were opened or saved come first in the File menu" {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, native.Dialogs, FakeClipboard } {
+        let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
+        defer dir.close_quiet()
+        let list = "${dir.join("state")?}/recent.txt"
+        let pics = dir.join("pics")?
+        std.sys.Fs.make_dir_all(pics)?
+        let a = App.new(pix.Document.new(8, 8))
+        // Without a home for the list it still works, but isn't kept.
+        assert recent_names(mut a).is_empty()
+        a.recent_path = list.clone()
+        for name in ["a.png", "b.png", "c.png"] { a.export_to("$pics/$name")? }
+        // An exported image isn't what's being worked on.
+        assert recent_names(mut a).is_empty() && read_text(list) == "nothing"
+        for name in ["a.png", "b.png", "c.png"] { a.open("$pics/$name") }
+        assert recent_names(mut a) == ["c.png in pics", "b.png in pics", "a.png in pics"]
+        assert read_text(list) == "$pics/c.png\n$pics/b.png\n$pics/a.png\n"
+        // Opening one again moves it up, and a failure changes nothing.
+        a.open("$pics/a.png")
+        a.open("$pics/none.png")
+        assert recent_names(mut a) == ["a.png in pics", "c.png in pics", "b.png in pics"]
+        a.save_to("$pics/cat.vkpx")?
+        assert recent_names(mut a)[0] == "cat.vkpx in pics"
+
+        // Another window sees what this one did once its menu opens, and adds to that.
+        let b = App.new(pix.Document.new(8, 8))
+        b.recent_path = list.clone()
+        send(mut b, .OpenMenu { menu: .Edit })
+        assert !b.do_pending() && b.recent.is_empty()
+        send(mut b, .OpenMenu { menu: .File })
+        assert b.do_pending() && b.recent == a.recent
+        send(mut b, .OpenMenu { menu: .File })
+        assert !b.do_pending()
+        a.open("$pics/b.png")
+        b.open("$pics/c.png")
+        assert recent_names(mut b) == ["c.png in pics", "b.png in pics", "cat.vkpx in pics", "a.png in pics"]
+
+        // Saving the same file over and over doesn't write the list each time, so the empty lines stay.
+        b.save_to("$pics/cat.vkpx")?
+        let spaced = "\n\n${read_text(list)}"
+        std.sys.Fs.write_atomic(list, std.bytes.of_str(spaced))?
+        b.save_to("$pics/cat.vkpx")?
+        assert read_text(list) == spaced && b.recent[0] == "$pics/cat.vkpx"
+    }
+}
+
+test "the list of recent files has an end, and has no file twice" {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
+        defer dir.close_quiet()
+        let list = dir.join("recent.txt")?
+        let a = App.new(pix.Document.new(8, 8))
+        a.recent_path = list.clone()
+        for i in 0..12 { a.note_recent("C:/pics/cat$i.png") }
+        assert a.recent.len() == MOST_RECENT && a.recent[0] == "C:/pics/cat11.png" && a.recent[7] == "C:/pics/cat4.png"
+        // The same name in other letters is the same file on Windows only.
+        a.note_recent("C:/PICS/Cat9.png")
+        assert a.recent[0] == "C:/PICS/Cat9.png" && a.recent.contains("C:/pics/cat9.png") == (std.os.target() is .Linux)
+        // A name that wouldn't fit on a line stays out.
+        a.note_recent("C:/pics/two\nlines.png")
+        assert a.recent[0] == "C:/PICS/Cat9.png"
+
+        // Empty lines, the ends of lines that editors on Windows make, and too many lines do no harm.
+        std.sys.Fs.write_atomic(list, std.bytes.of_str("\r\nC:/a.png\r\n\r\nC:/b.png\r\n1\n2\n3\n4\n5\n6\n7\n8\n9\n"))?
+        assert a.read_recent() && a.recent.len() == MOST_RECENT && a.recent[0] == "C:/a.png" && a.recent[1] == "C:/b.png"
+        assert !a.read_recent()
+        // One that can't be read leaves the list as it is.
+        std.sys.Fs.write_atomic(list, [0xffu8, 0xfeu8, 0x00u8])?
+        assert !a.read_recent() && a.recent.len() == MOST_RECENT
+    }
+    assert folder_name("C:\\pics\\cats\\a.png") == "cats" && folder_name("/home/a.png") == "home"
+    assert folder_name("C:\\a.png") == "C:" && folder_name("/a.png") == "" && folder_name("a.png") == ""
+}
+
+test "a recent file opens from the menu, after the question about unsaved changes" {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, native.Dialogs, FakeClipboard } {
+        let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
+        defer dir.close_quiet()
+        let (cat, dog) = (dir.join("cat.png")?, dir.join("dog.vkpx")?)
+        let a = editor(1.0)
+        a.recent_path = dir.join("recent.txt")?
+        a.export_to(cat)?
+        a.save_to(dog)?
+        a.open(cat)
+        // The second item of the second group is the file before this one.
+        a.menu = .File
+        work(mut a, .Pick { group: 1, item: 1 })
+        assert a.path == .Some(dog.clone()) && a.menu is .Closed && a.recent == [dog.clone(), cat.clone()]
+
+        dab(mut a, 3, 100u64 * SEC)
+        a.menu = .File
+        work(mut a, .Pick { group: 1, item: 1 })
+        assert a.dialog == .Unsaved { next: .File { path: cat.clone() } } && a.path == .Some(dog.clone())
+        work(mut a, .CloseDialog)
+        assert a.doc.dirty() && a.path == .Some(dog.clone())
+        // Saved first, and then the other file opens.
+        a.menu = .File
+        work(mut a, .Pick { group: 1, item: 1 })
+        work(mut a, .SaveFirst)
+        let _ = a.do_pending()
+        assert a.path is .None && a.import_path == .Some(cat.clone()) && !a.doc.dirty()
+
+        // A file that's gone leaves the list once it has been tried.
+        std.sys.Fs.remove(dog)?
+        a.menu = .File
+        work(mut a, .Pick { group: 1, item: 1 })
+        assert a.notice is .Some(n) && n.bad && n.text == "dog.vkpx can't be read."
+        assert a.recent == [cat.clone()] && a.import_path == .Some(cat.clone()) && read_text(a.recent_path) == "$cat\n"
+        // The item below the files clears the list.
+        a.menu = .File
+        work(mut a, .Pick { group: 2, item: 0 })
+        assert a.recent.is_empty() && read_text(a.recent_path) == ""
+        a.menu = .File
+        assert menu_groups(a)[1][0].label == "Save"
+    }
+}
+
+test "a palette goes to a file and comes back as one step" {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, native.Dialogs, FakeClipboard } {
+        let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
+        defer dir.close_quiet()
+        let (file, wide) = (dir.join("warm.png")?, dir.join("wide.png")?)
+        let colors = [pix.Color { bits: 0xff0000ffu32 }, pix.Color { bits: 0x80ff0000u32 }, pix.Color { bits: 0xff0000ffu32 }]
+        let a = editor(1.0)
+        a.doc.set_palette(colors.to_vec(), "Load palette")
+        a.save_palette_to(file)?
+        assert a.palette_path == .Some(file.clone()) && a.notice is .Some(n) && !n.bad && n.text == "Saved the palette warm.png"
+        assert a.export_path is .None && a.recent.is_empty()
+
+        // Into another document, where one undo takes it back.
+        let b = editor(1.0)
+        let was = b.doc.palette.clone()
+        b.load_palette_from(file)?
+        assert b.doc.palette == colors.to_vec() && b.doc.dirty() && b.notice is .Some(n) && n.text == "Loaded the palette warm.png"
+        assert b.palette_folder() == pix.folder(file)
+        send(mut b, .Undo)
+        assert b.doc.palette == was
+
+        // An ordinary image isn't a palette, and changes nothing.
+        b.export_to(wide)?
+        let why = try { b.load_palette_from(wide)?; "" } catch { t => b.words.trouble(t) }
+        assert why == "wide.png didn't open. A palette image must have a single row of 1 to 256 pixels."
+        let fi = in_finnish(App.new(pix.Document.new(8, 8)))
+        let miksi = try { fi.load_palette_from(wide)?; "" } catch { t => fi.words.trouble(t) }
+        assert miksi == "wide.png ei auennut. Palettikuvassa on oltava yksi rivi ja siinä 1–256 pikseliä."
+        assert b.doc.palette == was && b.palette_path == .Some(file.clone())
+
+        // Where the system's dialog doesn't ask about replacing a file, the editor does, and goes on with the palette then.
+        std.sys.Fs.write_atomic(wide, std.bytes.of_str("mine"))?
+        a.dialog = .Overwrite { path: wide.clone(), job: .SavePalette }
+        work(mut a, .CloseDialog)
+        assert read_text(wide) == "mine"
+        a.dialog = .Overwrite { path: wide.clone(), job: .SavePalette }
+        work(mut a, .Overwrite)
+        assert a.palette_path == .Some(wide.clone()) && a.agreed is .None && read_text(wide) != "mine"
+        b.load_palette_from(wide)?
+        assert b.doc.palette == colors.to_vec()
+    }
+}
+
+test "long names of files are cut in the menu" {
+    let a = editor(1.0)
+    a.recent = ["C:/pictures of the whole summer/a very long name that goes on and on, past the end of the menu.png", "C:/x/ää.png"]
+    let scene = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    wait(mut scene, mut a, mut sh, 1u64)
+    ui.dispatch_with(mut scene, mut a, .OpenMenu { menu: .File }, paint, act)
+    wait(mut scene, mut a, mut sh, 2u64)
+    let list = ui.key("window").child("menu").child("frame").child("list")
+    assert scene.rect_of(list) is .Some(_)
+    let .Some(all) = scene.rect_of(list) else { return }
+    assert all.w == FILE_LIST_W && all.y + all.h < 640.0
+    let seen: u64 = 0
+    for i in 0u64..2u64 {
+        let row = list.child("item").index(16u64 + i).child("row")
+        if scene.rect_of(row) is .Some(r) && scene.rect_of(row.child("label")) is .Some(label) && scene.rect_of(row.child("keys")) is .Some(keys) {
+            // On one line each, and with a gap between them.
+            assert label.h < 20.0 && keys.h < 20.0 && label.x + label.w + 8.0 <= keys.x && keys.x + keys.w <= r.x + r.w - 9.0
+            seen += 1u64
+        }
+    }
+    assert seen == 2u64
+    scene.close()
+}
+
+test "resting on a recent file shows its whole path beside the menu" {
+    let a = editor(1.0)
+    a.recent = ["C:/x/cat.png", "C:/y/cat.png"]
+    let scene = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    wait(mut scene, mut a, mut sh, 1u64)
+    ui.dispatch_with(mut scene, mut a, .OpenMenu { menu: .File }, paint, act)
+    wait(mut scene, mut a, mut sh, 2u64)
+    let item = ui.key("window").child("menu").child("frame").child("list").child("item")
+    let places: Vec<(f32, f32)> = []
+    for i in [17u64, 16u64, 0u64] {
+        let r = scene.rect_of(item.index(i)) ?? ui.Rect.zero()
+        assert r.w > 0.0
+        places.push((r.x + r.w * 0.5, r.y + r.h * 0.5))
+    }
+    scene.input_with(mut a, .Move { x: places[0].0, y: places[0].1 }, paint, act)
+    assert a.tip is .Some(t) && t.text == "C:/y/cat.png" && !t.open && t.x > FILE_LIST_W
+    ui.dispatch_with(mut scene, mut a, .TipDue, paint, act)
+    wait(mut scene, mut a, mut sh, 3u64)
+    let card = scene.rect_of(ui.key("window").child("tip").child("card")) ?? ui.Rect.zero()
+    assert card.w > 0.0 && card.x > FILE_LIST_W && card.x + card.w < 900.0
+    // The next file's comes at once, and the other items have none.
+    scene.input_with(mut a, .Move { x: places[1].0, y: places[1].1 }, paint, act)
+    assert a.tip is .Some(t) && t.text == "C:/x/cat.png"
+    scene.input_with(mut a, .Move { x: places[2].0, y: places[2].1 }, paint, act)
+    assert a.tip is .None
+    // Choosing a file takes the tooltip away.
+    scene.input_with(mut a, .Move { x: places[0].0, y: places[0].1 }, paint, act)
+    click(mut scene, mut a, mut sh, item.index(17u64).child("hit"))
+    assert a.tip is .None && a.menu is .Closed && a.job == .Some(.OpenRecent { path: "C:/y/cat.png" })
+    scene.close()
+}

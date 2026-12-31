@@ -45,13 +45,13 @@ fn line_v(mut v: ui.View<Msg>, key: str, h: ui.Sizing) {
     v.decorative()
 }
 
-/// Where a control's tooltip goes, and what it says.
-struct Hint { text: str, keys: str = "", below: bool = true }
+/// Where a control's tooltip goes, and what it says. Only the items of a menu have them while one is open.
+struct Hint { text: str, keys: str = "", below: bool = true, in_menu: bool = false }
 
 /// Opens the tooltip of the control declared last while the pointer rests on it.
 fn hint(mut v: ui.View<Msg>, a: App, h: Hint) {
     let up = a.tip is .Some(t) && t.text == h.text
-    let quiet = !(a.menu is .Closed) || !(a.dialog is .Closed) || a.held is .Some(_)
+    let quiet = (!h.in_menu && !(a.menu is .Closed)) || !(a.dialog is .Closed) || a.held is .Some(_)
     let below = h.below
     v.on_input_masked(ui.InputMask.of(.Move).union(ui.InputMask.of(.Leave))) { move e =>
         match e.kind {

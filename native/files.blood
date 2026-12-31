@@ -13,14 +13,14 @@ pub extern service Paths {
 
 /// Which files a dialog is for.
 @derive(Copy, Eq, Show)
-pub enum Ask { Open, SaveProject, SavePng }
+pub enum Ask { Open, OpenPalette, SaveProject, SavePng }
 
 /// What files of each kind look like that the user can choose from.
 fn Ask.patterns(a: Ask) -> Vec<str> {
     match a {
         .Open => ["*.vkpx;*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp", "*.*"]
         .SaveProject => ["*.vkpx"]
-        .SavePng => ["*.png"]
+        .OpenPalette | .SavePng => ["*.png"]
     }
 }
 
@@ -41,7 +41,7 @@ pub fn ask_file(what: Ask, title: str, folder: str, name: str, kinds: [str]) -> 
     let path = Vec.filled<u16>(PATH_MAX, 0u16)
     let start = std.sys.utf8_to_utf16_nul(name)
     for i in 0u64..std.num.min(start.len(), PATH_MAX - 1u64) { path[i] = start[i] }
-    let kind: i32 = match what { .Open => 0, .SaveProject => 1, .SavePng => 2 }
+    let kind: i32 = match what { .Open | .OpenPalette => 0, .SaveProject => 1, .SavePng => 2 }
     let patterns = what.patterns()
     let filter: Vec<u16> = []
     for i in 0u64..std.num.min(kinds.len, patterns.len()) { for text in [kinds[i].clone(), patterns[i].clone()] { for c in std.sys.utf8_to_utf16_nul(text) { filter.push(c) } } }

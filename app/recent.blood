@@ -1,0 +1,57 @@
+/// The files that were opened or saved last, which the File menu offers. They're kept in a file of their own with a path on each
+/// line, the last one first. Other windows write there too.
+namespace bloodpix
+
+const MOST_RECENT: u64 = 8
+
+/// Whether two whole paths are the same file, as far as they show it. On Windows the case of the letters makes no difference.
+fn same_path(a: str, b: str) -> bool { if std.os.target() is .Linux { a == b } else { a.lower() == b.lower() } }
+
+/// The name of the folder that a file is in, without the folders around that one.
+fn folder_name(path: str) -> str {
+    let dir = pix.folder(path)
+    if dir == "" { "" } else { pix.base_name(dir[0u64..dir.len() - 1u64]) }
+}
+
+/// Reads the list again. True if another window has changed it.
+fn App.read_recent(mut a: App) -> bool needs { std.sys.Fs } {
+    if a.recent_path == "" { return false }
+    let .Some(text) = read_settings(a.recent_path) else { return false }
+    let now: Vec<str> = []
+    for path in text.lines() { if path != "" && now.len() < MOST_RECENT { now.push(path.clone()) } }
+    if now == a.recent { return false }
+    a.recent = move now
+    true
+}
+
+/// Writes the list. Nothing is said if it can't be written, as the user loses nothing.
+fn App.write_recent(a: App) needs { std.sys.Fs } {
+    if a.recent_path == "" { return }
+    let text = ""
+    for path in a.recent { text.push("$path\n") }
+    try {
+        std.sys.Fs.make_dir_all(pix.folder(a.recent_path))?
+        std.sys.Fs.write_atomic(a.recent_path, std.bytes.of_str(text))?
+    } catch { _ => () }
+}
+
+/// Puts a file first on the list.
+fn App.note_recent(mut a: App, path: str) needs { std.sys.Fs } {
+    // A name can have a new line in it on Linux.
+    if path.contains("\n") { return }
+    let _ = a.read_recent()
+    if !a.recent.is_empty() && a.recent[0] == path { return }
+    a.recent.retain { p => !same_path(p, path) }
+    a.recent.insert(0u64, path.clone()) ?? ()
+    a.recent.truncate(MOST_RECENT)
+    a.write_recent()
+}
+
+/// Opens a file from the list. One that isn't there any more leaves the list.
+fn App.open_recent(mut a: App, path: str) needs { std.sys.Fs } {
+    a.open(path)
+    if is_there(path) { return }
+    let _ = a.read_recent()
+    a.recent.retain { p => !same_path(p, path) }
+    a.write_recent()
+}

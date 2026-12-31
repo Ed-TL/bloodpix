@@ -209,7 +209,7 @@ test "a palette is generated with the mouse and the keyboard" {
     assert a.dialog is .Closed && !a.doc.is_drawing()
     let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
     click(mut scene, mut a, mut sh, ui.key("window").child("frame").child("top").child("menus").child("Image"))
-    click(mut scene, mut a, mut sh, ui.key("window").child("menu").child("frame").child("list").child("item").index(34u64).child("hit"))
+    click(mut scene, mut a, mut sh, ui.key("window").child("menu").child("frame").child("list").child("item").index(48u64).child("hit"))
     assert reducing_now(a) == "16 = 16 None, 16"
     wait(mut scene, mut a, mut sh, 3u64)
 

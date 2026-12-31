@@ -5,9 +5,13 @@ const MENU_GAP: f32 = 2.0
 /// The menus as the top bar has them, from the left.
 const MENUS: [Menu; 6] = [Menu.File, Menu.Edit, Menu.Select, Menu.Image, Menu.Layer, Menu.View]
 const MENU_LIST_W: f32 = 248.0
+/// The same with files in it, and the most that the name of a file's folder takes of that.
+const FILE_LIST_W: f32 = 340.0
+const FOLDER_W: f32 = 110.0
 const MENU_ITEM_H: f32 = 28.0
 
-struct MenuItem { label: str, keys: str = "", enabled: bool = true, ticked: bool = false, msg: Msg }
+/// An item with a `path` is that file. It has a name instead of a text, and shows its folder in place of the keys.
+struct MenuItem { label: str, keys: str = "", path: str = "", enabled: bool = true, ticked: bool = false, msg: Msg }
 
 /// How wide its button is, which goes by its name in the language. The Finnish names are longer, so they have less room around
 /// them: the options of the tools have to fit beside them in the smallest window.
@@ -49,6 +53,12 @@ fn menu_button(mut v: ui.View<Msg>, a: App, label: str, menu: Menu) {
 fn menu_groups(a: App) -> Vec<Vec<MenuItem>> {
     let groups = english_groups(a)
     for g in mut groups { for item in mut g { item.label = a.tr(item.label) } }
+    if a.menu is .File && !a.recent.is_empty() {
+        let files: Vec<MenuItem> = []
+        for path in a.recent { files.push(MenuItem { label: pix.base_name(path), keys: folder_name(path), path: path.clone(), msg: .Ask { next: .File { path: path.clone() } } }) }
+        groups.insert(1u64, move files) ?? ()
+        groups.insert(2u64, [MenuItem { label: a.tr("Clear recent files"), msg: .ForgetRecent }]) ?? ()
+    }
     groups
 }
 
@@ -108,7 +118,11 @@ fn english_groups(a: App) -> Vec<Vec<MenuItem>> {
             [
                 MenuItem { label: "Brightness and contrast…", msg: .OpenTune { tune: .Light { brightness: 0, contrast: 0 } } },
                 MenuItem { label: "Hue and saturation…", msg: .OpenTune { tune: .Tint { hue: 0, saturation: 0 } } },
+            ],
+            [
                 MenuItem { label: "Generate palette…", msg: .OpenReduce },
+                MenuItem { label: "Open palette…", msg: .LoadPalette },
+                MenuItem { label: "Save palette…", msg: .SavePalette },
             ],
         ]
         .Layer | .Row { .. } => [
@@ -176,7 +190,7 @@ fn menu_layer(mut v: ui.View<Msg>, a: App) {
         }
         let (left, top) = if a.menu is .Row { x, y } { a.menu_corner(x, y, groups) } else { (menu_place(a.menu, finnish), TOP_H - 6.0) }
         let frame = v.style(ui.Style { pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } })
-        v.col("frame", ui.Box { style: frame, w: .Fill, h: .Fill }) { mut v => menu_list(mut v, groups) }
+        v.col("frame", ui.Box { style: frame, w: .Fill, h: .Fill }) { mut v => menu_list(mut v, a, groups) }
     }
 }
 
@@ -219,9 +233,24 @@ fn float_style(mut v: ui.View<Msg>, radius: f32, pad: f32, rise: f32) -> ui.Styl
     })
 }
 
-fn menu_list(mut v: ui.View<Msg>, groups: [Vec<MenuItem>]) {
+/// `text`, or as much of its start as fits into `wide`.
+fn cut_text(mut v: ui.View<Msg>, text: str, font: ui.Font, wide: f32) -> str {
+    if v.measure_text(text, font) <= wide { return text.clone() }
+    // The longest start that fits is looked for by halves.
+    let ends: Vec<u64> = []
+    for i in 0u64..text.len() { if text.byte(i) & 0xc0u8 != 0x80u8 { ends.push(i) } }
+    let (from, to) = (0u64, ends.len() - 1u64)
+    while from < to {
+        let half = (from + to + 1u64) / 2u64
+        if v.measure_text("${text[0u64..ends[half]]}…", font) <= wide { from = half } else { to = half - 1u64 }
+    }
+    "${text[0u64..ends[from]]}…"
+}
+
+fn menu_list(mut v: ui.View<Msg>, a: App, groups: [Vec<MenuItem>]) {
     let t = ink()
-    v.col("list", ui.Box { style: float_style(mut v, 8.0, 4.0, -4.0), w: .Fixed { pt: MENU_LIST_W }, h: .Hug }) { mut v =>
+    let wide = if a.menu is .File && !a.recent.is_empty() { FILE_LIST_W } else { MENU_LIST_W }
+    v.col("list", ui.Box { style: float_style(mut v, 8.0, 4.0, -4.0), w: .Fixed { pt: wide }, h: .Hug }) { mut v =>
         for g in 0..groups.len {
             if g > 0u64 {
                 v.col_at("line", g, ui.Box { style: v.style(ui.Style { pad: ui.Insets.xy(6.0, 4.0) }), w: .Fill, h: .Hug }) { mut v => line_h(mut v, "line") }
@@ -233,13 +262,21 @@ fn menu_list(mut v: ui.View<Msg>, groups: [Vec<MenuItem>]) {
                         let st = v.style(ui.Style { radius: 5.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(t.accent), pressed_bg: .Some(t.accent), focus_for: v.scope_id().child("hit") })
                         v.button_box("hit", "", .Fill, .Fill, st, Msg.Pick { group: g, item: i })
                         v.describe_label(item.label)
+                        if item.path != "" { hint(mut v, a, Hint { text: item.path.clone(), below: false, in_menu: true }) }
                     }
                     let row = v.style(ui.Style { pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 }, opacity: if item.enabled { 1.0 } else { 0.4 } })
                     v.row("row", ui.Box { style: row, w: .Fill, h: .Fill, align: .Center }) { mut v =>
                         v.decorative()
-                        v.text("label", item.label, text_style(mut v, 12.5, ui.FACE_REGULAR, t.text))
-                        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
                         let keys = if item.ticked { "✓   ${item.keys}" } else { item.keys.clone() }
+                        let label = item.label.clone()
+                        if item.path != "" {
+                            let small = ui.Font.sized(11.5, ui.FACE_REGULAR)
+                            keys = cut_text(mut v, keys, small, FOLDER_W)
+                            // What the paddings and a gap before the folder leave.
+                            label = cut_text(mut v, label, ui.Font.sized(12.5, ui.FACE_REGULAR), wide - 44.0 - v.measure_text(keys, small))
+                        }
+                        v.text("label", label, text_style(mut v, 12.5, ui.FACE_REGULAR, t.text))
+                        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
                         v.text("keys", keys, text_style(mut v, 11.5, ui.FACE_REGULAR, t.muted))
                     }
                 }
@@ -423,7 +460,7 @@ fn unsaved_dialog(mut v: ui.View<Msg>, a: App, next: Next) {
     let name = a.file_name()
     let why = match next {
         .New => "A new image takes its place."
-        .Open => "Opening another image takes its place."
+        .Open | .File { .. } => "Opening another image takes its place."
         .Quit => "Closing the editor drops them."
     }
     dialog_card(mut v, a.fill("Save the changes to {}?", [name])) { mut v =>

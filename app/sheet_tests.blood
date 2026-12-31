@@ -389,15 +389,15 @@ test "a file is only replaced once the user has agreed" {
         let a = App.new(pix.Document.new(8, 8))
         dab(mut a, 3, 100u64 * SEC)
         // Cancel leaves the file alone, and what was to come after saving doesn't happen either.
-        a.dialog = .Overwrite { path: project.clone(), png: false }
+        a.dialog = .Overwrite { path: project.clone(), job: .Save { ask: true } }
         a.after_save = .Some(.Quit)
         work(mut a, .CloseDialog)
         assert a.dialog is .Closed && a.after_save is .None && read_text(project) == "mine" && !a.quit
-        a.dialog = .Overwrite { path: project.clone(), png: false }
+        a.dialog = .Overwrite { path: project.clone(), job: .Save { ask: true } }
         a.after_save = .Some(.Quit)
         work(mut a, .Overwrite)
         assert a.path == .Some(project.clone()) && !a.doc.dirty() && read_text(project) != "mine" && a.quit
-        a.dialog = .Overwrite { path: png.clone(), png: true }
+        a.dialog = .Overwrite { path: png.clone(), job: .Export { ask: true } }
         work(mut a, .Overwrite)
         assert a.export_path == .Some(png.clone()) && read_text(png) != "mine" && a.agreed is .None
     }

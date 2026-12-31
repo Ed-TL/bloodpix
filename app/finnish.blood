@@ -19,6 +19,7 @@ Export PNG | Vie PNG
 Export PNG as… | Vie PNG nimellä…
 Export sprite sheet… | Vie spritearkki…
 Quit | Lopeta
+Clear recent files | Tyhjennä viimeisimmät
 Undo | Kumoa
 Redo | Tee uudelleen
 Undo {} | Kumoa: {}
@@ -39,6 +40,8 @@ Crop to selection | Rajaa valintaan
 Brightness and contrast… | Kirkkaus ja kontrasti…
 Hue and saturation… | Sävy ja kylläisyys…
 Generate palette… | Luo paletti…
+Open palette… | Avaa paletti…
+Save palette… | Tallenna paletti…
 New layer | Uusi taso
 Duplicate | Monista
 Rename | Nimeä uudelleen
@@ -118,6 +121,8 @@ Foreground colour | Edustaväri
 Background colour | Taustaväri
 Hex value | Heksa-arvo
 Palette | Paletti
+Open a palette from a file | Avaa paletti tiedostosta
+Save the palette as a file | Tallenna paletti tiedostoon
 Generate from the active layer | Luo aktiivisesta tasosta
 Add this colour | Lisää tämä väri
 Remove this colour | Poista tämä väri
@@ -344,6 +349,9 @@ Open | Avaa
 Save the project | Tallenna projekti
 Export as PNG | Vie PNG-kuvana
 Export the sprite sheet | Vie spritearkki
+Open a palette | Avaa paletti
+Save the palette | Tallenna paletti
+palette | paletti
 Projects and images | Projektit ja kuvat
 All files | Kaikki tiedostot
 Project | Projekti
@@ -354,6 +362,10 @@ PNG image | PNG-kuva
 The project wasn't saved. | Projektia ei tallennettu.
 The image wasn't exported. | Kuvaa ei viety.
 The sprite sheet wasn't exported. | Spritearkkia ei viety.
+The palette wasn't saved. | Palettia ei tallennettu.
+Loaded the palette {} | Avattiin paletti {}
+Saved the palette {} | Tallennettiin paletti {}
+A palette image must have a single row of {} to {} pixels. | Palettikuvassa on oltava yksi rivi ja siinä {}–{} pikseliä.
 Exported {} | Vietiin {}
 Exported {} and {} | Vietiin {} ja {}
 Exported {} sprite sheets | Vietiin {} spritearkkia
@@ -402,4 +414,5 @@ Add palette colour | Lisää väri palettiin
 Remove palette colour | Poista väri paletista
 Move palette colour | Siirrä paletin väriä
 Reset palette | Palauta paletti
+Load palette | Avaa paletti
 """

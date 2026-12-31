@@ -7,9 +7,9 @@ pub enum Menu { Closed, File, Edit, Select, Image, Layer, View
     Row { x: f32, y: f32 }
 }
 
-/// What waits for the question about unsaved changes.
-@derive(Copy, Eq, Show)
-pub enum Next { New, Open, Quit }
+/// What waits for the question about unsaved changes. `File` is one of the recent files.
+@derive(Eq, Show)
+pub enum Next { New, Open, File { path: str }, Quit }
 
 @derive(Eq, Show)
 pub enum Dialog {
@@ -27,8 +27,8 @@ pub enum Dialog {
     Sheet
     /// Files that are there already where the sheet would go as `path`.
     Replace { path: str, files: Vec<str> }
-    /// A file that's there already where the project would go, or the image as a PNG.
-    Overwrite { path: str, png: bool }
+    /// A file that's there already where `job` would write.
+    Overwrite { path: str, job: Job }
     /// The size and the place of the tile grid.
     Tiles
     Unsaved { next: Next }
@@ -37,8 +37,8 @@ pub enum Dialog {
 }
 
 /// Work for the main loop, which has the window and the disk.
-@derive(Copy, Eq, Show)
-pub enum Job { Open, Save { ask: bool }, Export { ask: bool }, Paste { outside: bool }, SizeNew, BringBack, DropCopy, ExportSheet, Quit }
+@derive(Eq, Show)
+pub enum Job { Open, OpenRecent { path: str }, ForgetRecent, Save { ask: bool }, Export { ask: bool }, LoadPalette, SavePalette, Paste { outside: bool }, SizeNew, BringBack, DropCopy, ExportSheet, Quit }
 
 /// A short message over the canvas.
 @derive(Eq, Show)
@@ -82,6 +82,12 @@ pub struct App {
     path: Option<str> = .None
     /// The PNG file that this image was opened from or last exported to.
     export_path: Option<str> = .None
+    /// The palette file that was used last.
+    palette_path: Option<str> = .None
+    /// The files that were opened or saved last, the file that keeps them, and whether it's to be read again.
+    recent: Vec<str> = []
+    recent_path: str = ""
+    look_recent: bool = false
     /// Time spent on the document.
     edit_ms: u64 = 0u64
     now_ns: u64 = 0u64
@@ -231,6 +237,8 @@ pub enum Msg {
     AddSwatch
     RemoveSwatch
     ResetPalette
+    LoadPalette
+    SavePalette
     CarrySwatch { from: u64, to: u64, done: bool }
 
     SelectLayer { index: u64 }
@@ -272,6 +280,7 @@ pub enum Msg {
     ToggleTiling { across: bool }
 
     Ask { next: Next }
+    ForgetRecent
     Save
     SaveAs
     Export
@@ -555,7 +564,7 @@ pub fn App.say(mut a: App, move text: str, bad: bool) {
 }
 
 /// Does `next` at once, or asks about unsaved changes first.
-fn App.leave_for(mut a: App, next: Next) {
+fn App.leave_for(mut a: App, move next: Next) {
     if a.has_card() { a.dialog = .Closed }
     if a.doc.dirty() { a.dialog = .Unsaved { next } } else { a.go(next) }
 }
@@ -569,6 +578,7 @@ pub fn App.go(mut a: App, next: Next) {
             a.job = .Some(.SizeNew)
         }
         .Open => a.job = .Some(.Open)
+        .File { path } => a.job = .Some(.OpenRecent { path: path.clone() })
         .Quit => a.job = .Some(.Quit)
     }
 }
@@ -883,7 +893,10 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if !a.tools.active() { a.tools.tiling = if across { pix.Tiling { across: !now.across, ..now } } else { pix.Tiling { down: !now.down, ..now } } }
         }
 
-        .Ask { next } => a.leave_for(next)
+        .Ask { next } => a.leave_for(move next)
+        .ForgetRecent => a.job = .Some(.ForgetRecent)
+        .LoadPalette => a.job = .Some(.LoadPalette)
+        .SavePalette => a.job = .Some(.SavePalette)
         .Save => a.job = .Some(.Save { ask: false })
         .SaveAs => a.job = .Some(.Save { ask: true })
         .Export => a.job = .Some(.Export { ask: false })
@@ -984,22 +997,23 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .SaveFirst => {
             if a.dialog is .Unsaved { next } {
-                a.after_save = .Some(next)
+                a.after_save = .Some(next.clone())
                 a.dialog = .Closed
                 a.job = .Some(.Save { ask: false })
             }
         }
         .DropChanges => {
             if a.dialog is .Unsaved { next } {
+                let then = next.clone()
                 a.dialog = .Closed
-                a.go(next)
+                a.go(then)
             }
         }
         .Overwrite => {
-            if a.dialog is .Overwrite { path, png } {
+            if a.dialog is .Overwrite { path, job } {
                 a.agreed = .Some(path.clone())
+                a.job = .Some(job.clone())
                 a.dialog = .Closed
-                a.job = .Some(if png { Job.Export { ask: true } } else { Job.Save { ask: true } })
             }
         }
         .BringBack => a.job = .Some(.BringBack)
@@ -1015,11 +1029,13 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .OpenMenu { menu } => {
             a.finish_rename()
             a.menu = menu
+            a.look_recent = menu == .File
             a.tip = .None
         }
         .Pick { group, item } => {
             let groups = menu_groups(a)
             a.menu = .Closed
+            a.tip = .None
             if group < groups.len() && item < groups[group].len() { return update(mut a, groups[group][item].msg.clone(), mut cmds) }
         }
         .Hover { text, keys, x, y, below } => {

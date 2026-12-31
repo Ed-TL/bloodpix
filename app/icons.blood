@@ -15,7 +15,7 @@ pub enum Icon {
     Merge
     Round, Square
     Undo, Redo, Swap
-    Plus, Minus, Trash, Copy, Reset, Spark
+    Plus, Minus, Trash, Copy, Reset, Spark, Folder, Disk
     Eye { open: bool }
     Lock { closed: bool }
     Close, Fit
@@ -190,6 +190,12 @@ fn draw_icon(mut v: ui.View<Msg>, icon: Icon, ink: ui.Color) {
                     let tips = [at(x, y - r), at(x + r, y), at(x, y + r), at(x - r, y)]
                     for i in 0u64..4u64 { c.quad_bezier(tips[i], at(x, y), tips[(i + 1u64) % 4u64], p.st) }
                 }
+            }
+            .Folder => p.path(mut c, [(3.0, 15.5), (3.0, 5.0), (8.0, 5.0), (9.8, 7.2), (17.0, 7.2), (17.0, 15.5)], true)
+            .Disk => {
+                p.path(mut c, [(4.0, 4.0), (13.2, 4.0), (16.0, 6.8), (16.0, 16.0), (4.0, 16.0)], true)
+                p.path(mut c, [(7.0, 16.0), (7.0, 11.4), (13.0, 11.4), (13.0, 16.0)], false)
+                p.path(mut c, [(7.4, 4.2), (7.4, 7.2), (11.6, 7.2)], false)
             }
             .Eye { open } => {
                 c.quad_bezier(at(2.8, 10.0), at(10.0, 1.8), at(17.2, 10.0), p.st)

@@ -159,6 +159,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
         // Before anything is said.
         a.system_finnish = native.speaks_finnish()
         if home is .Some((h, _)) { a.load_settings("$h/settings.toml") } else { a.set_language(.System) }
+        if home is .Some((_, h)) {
+            a.recent_path = "$h/recent.txt"
+            let _ = a.read_recent()
+        }
         if start.file is .Some(path) {
             a.open(native.full_path(path))
         } else if copied_size() is .Some((w, h)) {

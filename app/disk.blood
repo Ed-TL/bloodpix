@@ -22,6 +22,7 @@ fn App.do_pending(mut a: App) -> bool needs { native.Dialogs, native.Clipboard, 
         a.save_settings()
         done = true
     }
+    if std.mem.replace(mut a.look_recent, false) && a.read_recent() { done = true }
     // A file made during a gesture would miss the pixels being moved, and one made while something is tried out would have
     // that in it, so jobs wait for the end of both.
     if !a.tools.active() && !a.doc.is_trying() && std.mem.take(mut a.job) is .Some(job) {
@@ -46,6 +47,11 @@ fn App.run(mut a: App, job: Job) needs { native.Dialogs, native.Clipboard, std.s
             let near = if a.path is .Some(p) { pix.folder(p) } else { "" }
             if a.ask(.Open, a.tr("Open"), near, "", [a.tr("Projects and images"), a.tr("All files")]) is .Some(path) { a.open(path) }
         }
+        .OpenRecent { path } => a.open_recent(path)
+        .ForgetRecent => {
+            a.recent.clear()
+            a.write_recent()
+        }
         .Save { ask } => {
             let next = std.mem.take(mut a.after_save)
             let done = a.save(ask)
@@ -56,6 +62,8 @@ fn App.run(mut a: App, job: Job) needs { native.Dialogs, native.Clipboard, std.s
             if done && next is .Some(n) { if n is .Quit { a.quit = true } else { a.go(n) } }
         }
         .Export { ask } => a.export(ask)
+        .LoadPalette => a.load_palette()
+        .SavePalette => a.save_palette()
         .Paste { outside } => a.paste(outside)
         .SizeNew => { if a.dialog is .New { w: _, h: _ } && copied_size() is .Some((w, h)) { a.dialog = .New { w: "$w", h: "$h" } } }
         .BringBack => {
@@ -93,6 +101,7 @@ fn App.load(mut a: App, path: str) needs { std.sys.Fs } fails { Trouble } {
         a.import_path = .Some(path.clone())
         if path.lower().ends_with(".png") { a.export_path = .Some(path.clone()) }
     }
+    a.note_recent(path)
 }
 
 /// Saves the project, and asks where if it has no file yet or `ask`. False if it wasn't saved.
@@ -110,6 +119,7 @@ fn App.save_to(mut a: App, path: str) needs { std.sys.Fs } fails { Trouble } {
     let _ = try { std.sys.Fs.write_durable(path, bytes, .Stable)? } catch { _ => fail Trouble { what: "{} can't be written.", name: pix.base_name(path) } }
     a.path = .Some(path.clone())
     a.doc.mark_saved()
+    a.note_recent(path)
 }
 
 /// Where the image belongs as a PNG: where it went last, or else next to the file it came from. Nothing if it has no file yet.
@@ -151,16 +161,21 @@ fn is_there(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.exists(pa
 
 /// Asks for a file to write, starting from the names the document has already.
 fn App.ask_where(mut a: App, title: str, ext: str) -> Option<str> needs { native.Dialogs, std.sys.Fs } {
-    if std.mem.take(mut a.agreed) is .Some(path) { return .Some(path) }
     let project = ext == PROJECT_EXT
     let near = if project { a.path.clone() } else { a.png_path() }
     let name = if !project && near is .Some(p) { pix.stem(pix.base_name(p)) } else if a.path is .Some(p) { pix.stem(pix.base_name(p)) } else { a.file_name() }
-    let what: native.Ask = if project { .SaveProject } else { .SavePng }
-    let .Some(path) = a.ask_path(what, title, if near is .Some(p) { pix.folder(p) } else { "" }, "$name.$ext", ext) else { return .None }
     // The document's own file may be replaced without asking.
     let own = if project { a.path.clone() } else { a.export_path.clone() }
+    a.ask_new(title, if near is .Some(p) { pix.folder(p) } else { "" }, "$name.$ext", ext, own, if project { Job.Save { ask: true } } else { Job.Export { ask: true } })
+}
+
+/// Asks for a file to write, in `dir` at first. If there's one already that nobody has asked about and that isn't `own`, the
+/// editor asks, and `job` comes back here once the user has agreed.
+fn App.ask_new(mut a: App, title: str, dir: str, name: str, ext: str, own: Option<str>, move job: Job) -> Option<str> needs { native.Dialogs, std.sys.Fs } {
+    if std.mem.take(mut a.agreed) is .Some(path) { return .Some(path) }
+    let .Some(path) = a.ask_path(if ext == PROJECT_EXT { .SaveProject } else { .SavePng }, title, dir, name, ext) else { return .None }
     if dialogs_ask() || own == .Some(path.clone()) || !is_there(path) { return .Some(path) }
-    a.dialog = .Overwrite { path, png: !project }
+    a.dialog = .Overwrite { path, job: move job }
     .None
 }
 
@@ -187,4 +202,40 @@ fn App.ask_path(mut a: App, what: native.Ask, title: str, near: str, name: str, 
         start = pix.base_name(path)
     }
     .None
+}
+
+// ---- Palette files
+
+/// The folder where the dialogs for palettes start: where the last one was, or else the image's.
+fn App.palette_folder(a: App) -> str {
+    for from in [a.palette_path.clone(), a.path.clone(), a.import_path.clone()] { if from is .Some(p) { return pix.folder(p) } }
+    ""
+}
+
+fn App.load_palette(mut a: App) needs { native.Dialogs, std.sys.Fs } {
+    let .Some(path) = a.ask(.OpenPalette, a.tr("Open a palette"), a.palette_folder(), "", [a.tr("PNG image")]) else { return }
+    try { a.load_palette_from(path)? } catch { t => a.say(a.words.trouble(t), true) }
+}
+
+/// Takes the palette in a file, which can be undone.
+fn App.load_palette_from(mut a: App, path: str) needs { std.sys.Fs } fails { Trouble } {
+    let name = pix.base_name(path)
+    let bytes = try { std.sys.Fs.read_regular_bounded(path, pix.MAX_FILE_BYTES)? } catch { _ => fail Trouble { what: "{} can't be read.", name } }
+    let colors = try { pix.palette_from_file(bytes)? } catch { e => fail Trouble { what: "{} didn't open.", name, why: e.why } }
+    a.doc.set_palette(move colors, "Load palette")
+    a.palette_path = .Some(path.clone())
+    a.say(a.fill("Loaded the palette {}", [name]), false)
+}
+
+fn App.save_palette(mut a: App) needs { native.Dialogs, std.sys.Fs } {
+    let name = if a.palette_path is .Some(p) { pix.stem(pix.base_name(p)) } else { a.tr("palette") }
+    let .Some(path) = a.ask_new(a.tr("Save the palette"), a.palette_folder(), "$name.png", "png", .None, .SavePalette) else { return }
+    try { a.save_palette_to(path)? } catch { t => a.say(a.words.trouble(t), true) }
+}
+
+fn App.save_palette_to(mut a: App, path: str) needs { std.sys.Fs } fails { Trouble } {
+    let bytes = try { pix.palette_png(a.doc.palette)? } catch { e => fail Trouble { what: "The palette wasn't saved.", why: e.why } }
+    let _ = try { std.sys.Fs.write_atomic(path, bytes)? } catch { _ => fail Trouble { what: "{} can't be written.", name: pix.base_name(path) } }
+    a.palette_path = .Some(path.clone())
+    a.say(a.fill("Saved the palette {}", [pix.base_name(path)]), false)
 }

@@ -137,6 +137,8 @@ fn palette_part(mut v: ui.View<Msg>, a: App) {
         v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
             heading(mut v, a.tr("Palette"))
             v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+            icon_button(mut v, a, "load", 26.0, .Folder, false, true, Hint { text: a.tr("Open a palette from a file") }, Msg.LoadPalette)
+            icon_button(mut v, a, "save", 26.0, .Disk, false, true, Hint { text: a.tr("Save the palette as a file") }, Msg.SavePalette)
             icon_button(mut v, a, "generate", 26.0, .Spark, false, true, Hint { text: a.tr("Generate from the active layer") }, Msg.OpenReduce)
             icon_button(mut v, a, "add", 26.0, .Plus, false, true, Hint { text: a.tr("Add this colour") }, Msg.AddSwatch)
             icon_button(mut v, a, "remove", 26.0, .Trash, false, found is .Some(_) && a.doc.palette.len() > 1u64, Hint { text: a.tr("Remove this colour") }, Msg.RemoveSwatch)
