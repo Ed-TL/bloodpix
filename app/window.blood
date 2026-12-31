@@ -100,12 +100,8 @@ fn shortcuts(mut v: ui.View<Msg>) {
     // The brackets need AltGr on Nordic keyboards.
     v.key(letter(44u32), none, Msg.StepBrush { by: -1 })
     v.key(letter(46u32), none, Msg.StepBrush { by: 1 })
-    v.key(letter(48u32), none, Msg.Fit)
-    v.key(letter(49u32), none, Msg.ActualSize)
-    v.key(letter(43u32), none, Msg.Zoom { steps: 1 })
-    v.key(letter(43u32), shift, Msg.Zoom { steps: 1 })
-    v.key(letter(61u32), none, Msg.Zoom { steps: 1 })
-    v.key(letter(45u32), none, Msg.Zoom { steps: -1 })
+    view_keys(mut v)
+    v.key(letter(39u32), ctrl, Msg.ToggleTiles)
     v.key(letter(39u32), ctrl_shift, Msg.ToggleGrid)
     v.key(letter(122u32), ctrl, Msg.Undo)
     v.key(letter(121u32), ctrl, Msg.Redo)
@@ -118,6 +114,17 @@ fn shortcuts(mut v: ui.View<Msg>) {
     v.key(letter(101u32), ctrl_shift, Msg.ExportAs)
     v.key(letter(113u32), ctrl, Msg.Ask { next: .Quit })
     v.key(.Escape, none, Msg.Escape)
+}
+
+/// The keys that move the view. A number field with the keyboard takes the digits first.
+fn view_keys(mut v: ui.View<Msg>) {
+    let none = ui.Mods {}
+    v.key(letter(48u32), none, Msg.Fit)
+    v.key(letter(49u32), none, Msg.ActualSize)
+    v.key(letter(43u32), none, Msg.Zoom { steps: 1 })
+    v.key(letter(43u32), ui.Mods { shift: true }, Msg.Zoom { steps: 1 })
+    v.key(letter(61u32), none, Msg.Zoom { steps: 1 })
+    v.key(letter(45u32), none, Msg.Zoom { steps: -1 })
 }
 
 /// How far Shift and an arrow key move the selected pixels.
@@ -145,12 +152,13 @@ fn status_bar(mut v: ui.View<Msg>, a: App) {
     let st = v.style(ui.Style { pad: ui.Insets { left: 14.0, top: 0.0, right: 6.0, bottom: 0.0 } })
     v.row("status", ui.Box { style: st, w: .Fill, h: .Fixed { pt: STATUS_H - 1.0 }, align: .Center, gap: 16.0 }) { mut v =>
         let quiet = number_style(mut v, 11.5, t.muted, .Left)
-        v.text("size", "${a.doc.w} × ${a.doc.h}", quiet)
+        let (w, h) = a.scene_size()
+        v.text("size", "$w × $h", quiet)
         if a.pointer is .Some((x, y)) {
             let p = a.pixel(x, y)
-            if p.x >= 0 && p.y >= 0 && p.x < a.doc.w && p.y < a.doc.h { v.text("place", "${p.x}, ${p.y}", quiet) }
+            if p.x >= 0 && p.y >= 0 && p.x < w && p.y < h { v.text("place", "${p.x}, ${p.y}", quiet) }
         }
-        if !a.doc.selection.is_empty() { v.text("selection", selection_text(a.doc.selection), quiet) }
+        if !a.doc.selection.is_empty() && !a.sheet.open { v.text("selection", selection_text(a.doc.selection), quiet) }
         v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
         v.text("time", time_text(a.edit_ms), quiet)
         v.row("zoom", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 2.0 }) { mut v =>

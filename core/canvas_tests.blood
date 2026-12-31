@@ -161,7 +161,7 @@ test "redrawing the changed part gives the same picture as drawing it all" {
         let c = Canvas {}
         let t = Tools { fg: RED }
         t.set_brush_size(4)
-        let look = Look { pose, grid: true, cursor: .Some(Cursor { at: pt(3, 3), brush: t.brush, tint: .Some(RED) }) }
+        let look = Look { pose, grid: true, tiles: .Some(TileGrid { x: 2, y: 1, w: 9, h: 14 }), cursor: .Some(Cursor { at: pt(3, 3), brush: t.brush, tint: .Some(RED) }) }
         assert c.draw(mut d, 90, 70, look)
         for step in 0i64..14 {
             // Strokes, undo, a moving brush, and a layer switched off and on.

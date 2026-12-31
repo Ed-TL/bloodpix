@@ -7,11 +7,15 @@ namespace pix
 @derive(Copy, Eq)
 pub struct Cursor { at: Point, brush: Brush, tint: Option<Color> }
 
+/// A grid of tiles over the image: where one of its corners is, and how large the tiles are.
+@derive(Copy, Eq, Show)
+pub struct TileGrid { x: i64 = 0, y: i64 = 0, w: i64 = 16, h: i64 = 16 }
+
 /// Everything besides the document that the canvas's look depends on. `scale` is screen pixels per point. `march` is how
 /// far the outline's dashes have moved, in 256ths of the way from one dash to the next. `home` is the copy that has the outline
 /// when not all of them do, counted in images from the original.
 @derive(Copy, Eq)
-pub struct Look { pose: Pose, scale: f64 = 1.0, grid: bool = false, cursor: Option<Cursor> = .None, march: u32 = 0u32, frame: Option<Frame> = .None, tiling: Tiling = Tiling {}, home: Point = Point {} }
+pub struct Look { pose: Pose, scale: f64 = 1.0, grid: bool = false, tiles: Option<TileGrid> = .None, cursor: Option<Cursor> = .None, march: u32 = 0u32, frame: Option<Frame> = .None, tiling: Tiling = Tiling {}, home: Point = Point {} }
 
 /// A screen pixel of the outline: its place in the picture, and how far along its loop it is, in the same 256ths.
 @derive(Copy)
@@ -31,6 +35,10 @@ pub struct Canvas {
     priv columns: Vec<u64> = []
     priv checks: Vec<u32> = []
     priv rules: Vec<bool> = []
+    /// Which screen columns have a line of the tile grid.
+    priv tile_rules: Vec<bool> = []
+    /// Everything is drawn next time, whether it changed or not.
+    priv whole: bool = false
     priv tinted: Vec<bool> = []
     /// Where each kind of row was drawn, for copying it to where the image repeats.
     priv kept: Vec<i64> = []
@@ -52,6 +60,12 @@ pub struct Canvas {
 /// An empty canvas. The first `draw` gives it its size.
 pub fn Canvas.new() -> Canvas { Canvas {} }
 
+/// Lets the next `draw` be of another document.
+pub fn Canvas.forget(mut c: Canvas) { c.levels.clear() }
+
+/// Lets the next `draw` draw everything, also if nothing changed.
+pub fn Canvas.redo(mut c: Canvas) { c.whole = true }
+
 /// Around the image. The window's own fill behind the canvas is the same.
 pub const BACKDROP: u32 = 0xff181413u32
 priv const CHECK_DARK: u32 = 0xff3d3633u32
@@ -61,6 +75,9 @@ priv const SHADOW_PT: f64 = 14.0
 priv const SHADOW_ALPHA: f64 = 0.45
 /// The zoom from which the grid shows. Below it, lines would cover too much of each pixel.
 priv const GRID_ZOOM: f64 = 5.0
+priv const TILE_INK: u32 = 0xff3caaffu32
+/// The narrowest tiles that get their grid, in points on the screen.
+priv const LEAST_TILE_PT: f64 = 4.0
 
 /// `a` moved towards `b` by `t` of 256, channel by channel. The result is opaque.
 @inline
@@ -248,8 +265,8 @@ fn cursor_area(look: Look, cursor: Cursor) -> Rect {
 /// Brings the canvas up to date. False if nothing changed, so there's nothing to upload. `path` is a lasso being drawn, by
 /// its pixel corners. It only grows, or starts over empty.
 pub fn Canvas.draw(mut c: Canvas, mut d: Document, w: i64, h: i64, look: Look, path: [Point] = []) -> bool requires w > 0 && h > 0 {
-    let all = w != c.w || h != c.h || c.levels.is_empty()
-        || look.pose != c.look.pose || look.scale != c.look.scale || look.grid != c.look.grid || look.tiling != c.look.tiling
+    let all = std.mem.replace(mut c.whole, false) || w != c.w || h != c.h || c.levels.is_empty()
+        || look.pose != c.look.pose || look.scale != c.look.scale || look.grid != c.look.grid || look.tiles != c.look.tiles || look.tiling != c.look.tiling
     let damage = d.take_damage()
     let changed = Rect {}
     if c.levels.is_empty() || c.levels[0].w != d.w || c.levels[0].h != d.h { damage = .All }
@@ -279,6 +296,7 @@ pub fn Canvas.draw(mut c: Canvas, mut d: Document, w: i64, h: i64, look: Look, p
         c.columns = Vec.filled<u64>(w.to_u64(), 0u64)
         c.checks = Vec.filled<u32>(w.to_u64(), 0u32)
         c.rules = Vec.filled<bool>(w.to_u64(), false)
+        c.tile_rules = Vec.filled<bool>(w.to_u64(), false)
         c.tinted = Vec.filled<bool>(w.to_u64(), false)
     }
     c.make_shade((SHADOW_PT * look.scale).round().to_i64())
@@ -681,6 +699,20 @@ fn shown_there(at: i64, origin: f64, zoom: f64, side: i64, repeats: bool) -> i64
     if repeats { i } else { std.num.clamp(i, 0i64, side - 1) }
 }
 
+/// The tile grid, if its tiles are large enough on the screen for their lines to be told apart.
+fn Look.tiles_shown(look: Look) -> Option<TileGrid> {
+    let t = look.tiles?
+    if std.num.min(t.w, t.h).to_f64() * look.pose.zoom >= LEAST_TILE_PT * look.scale { .Some(t) } else { .None }
+}
+
+/// Whether a line of the tile grid is at the near edge of an image column or row after `before`, up to `i`. The lines are `step`
+/// apart, and one of them is at `from`. Each copy of the image has the same ones.
+@inline
+fn has_line(before: i64, i: i64, from: i64, step: i64, side: i64) -> bool {
+    for k in before + 1..i + 1 { if (k.rem_floor(side) - from).rem_floor(step) == 0 { return true } }
+    false
+}
+
 /// Draws part `area` of the screen from one level of the image, without the brush.
 fn Canvas.redraw(mut c: Canvas, d: Document, level: u64, area: Rect) {
     let r = area.clip(c.w, c.h)
@@ -695,6 +727,8 @@ fn Canvas.redraw(mut c: Canvas, d: Document, level: u64, area: Rect) {
     let halvings = level.to_i64()
     let lw = c.levels[level].w
     let grid = c.look.grid && pose.zoom >= GRID_ZOOM
+    let lined = c.look.tiles_shown() is .Some(_)
+    let tile = c.look.tiles_shown() ?? TileGrid {}
     let check = checker(pose.zoom, c.look.scale)
     let from = r.x0.to_u64()
     let to = r.x1.to_u64()
@@ -707,6 +741,7 @@ fn Canvas.redraw(mut c: Canvas, d: Document, level: u64, area: Rect) {
         let i = shown_there(x, pose.x, pose.zoom, d.w, tiling.across)
         c.columns[x.to_u64()] = ((if tiling.across { i.rem_floor(d.w) } else { i }) >> halvings).to_u64()
         c.rules[x.to_u64()] = i != before
+        c.tile_rules[x.to_u64()] = lined && has_line(before, i, tile.x, tile.w, d.w)
         before = i
         c.checks[x.to_u64()] = if ((x.to_f64() + 0.5 - pose.x) / check).floor().to_i64() % 2 == 0 { 0u32 } else { 0xffffffffu32 }
     }
@@ -718,7 +753,7 @@ fn Canvas.redraw(mut c: Canvas, d: Document, level: u64, area: Rect) {
     let keeps = tiling.down && r.y1 - r.y0 > d.h * 2
     if keeps {
         c.kept.clear()
-        for _ in 0i64..c.levels[level].h * 4 { c.kept.push(-1) }
+        for _ in 0i64..c.levels[level].h * 8 { c.kept.push(-1) }
     }
     // The image row above, counted on through the copies.
     let last_row: i64 = -1
@@ -739,12 +774,13 @@ fn Canvas.redraw(mut c: Canvas, d: Document, level: u64, area: Rect) {
         let square = ((y.to_f64() + 0.5 - pose.y) / check).floor().to_i64()
         let kind = (if tiling.down { square } else { std.num.max(square, 0i64) }).rem_floor(2).to_u64()
         let ruled = grid && i != last_row
+        let edged = lined && has_line(last_row, i, tile.y, tile.h, d.h)
         last_row = i
         // The same row on another copy can look different, as the brush may be on only one.
         let own = if tiling.down { i.div_floor(d.h) * d.h + row } else { row }
-        let place = row.to_u64() * 4u64 + kind * 2u64 + (if ruled { 1u64 } else { 0u64 })
+        let place = row.to_u64() * 8u64 + kind * 4u64 + (if ruled { 2u64 } else { 0u64 }) + (if edged { 1u64 } else { 0u64 })
         let bare = keeps && !c.has_brush(y)
-        let same: i64 = if !ruled && drawn_row[kind] == own { drawn[kind] } else if bare { c.kept[place] } else { -1 }
+        let same: i64 = if !ruled && !edged && drawn_row[kind] == own { drawn[kind] } else if bare { c.kept[place] } else { -1 }
         if same >= 0 {
             c.bytes.copy_within(at + from * 4u64, (same * c.w * 4).to_u64() + from * 4u64, (to - from) * 4u64)
             continue
@@ -772,9 +808,14 @@ fn Canvas.redraw(mut c: Canvas, d: Document, level: u64, area: Rect) {
                 if ruled || c.rules[i] { c.line[i] = rule(c.line[i]) }
             }
         }
+        if lined {
+            for i in in0.to_u64()..in1.to_u64() {
+                if edged || c.tile_rules[i] { c.line[i] = mix(c.line[i], TILE_INK, 128u32) }
+            }
+        }
         c.tint_line(y, in0, in1)
         put_line(mut c.bytes, c.line, at, from, to)
-        if !ruled {
+        if !ruled && !edged {
             drawn[kind] = y
             drawn_row[kind] = own
         }

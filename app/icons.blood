@@ -19,6 +19,7 @@ pub enum Icon {
     Eye { open: bool }
     Lock { closed: bool }
     Close, Fit
+    Next { back: bool }
 }
 
 const ICON_WIDTH: f32 = 1.5
@@ -216,6 +217,10 @@ fn draw_icon(mut v: ui.View<Msg>, icon: Icon, ink: ui.Color) {
                 p.path(mut c, [(12.5, 4.0), (16.0, 4.0), (16.0, 7.5)], false)
                 p.path(mut c, [(16.0, 12.5), (16.0, 16.0), (12.5, 16.0)], false)
                 p.path(mut c, [(7.5, 16.0), (4.0, 16.0), (4.0, 12.5)], false)
+            }
+            .Next { back } => {
+                let (x0, x1): (f32, f32) = if back { (12.0, 8.0) } else { (8.0, 12.0) }
+                p.path(mut c, [(x0, 5.5), (x1, 10.0), (x0, 14.5)], false)
             }
         }
     }

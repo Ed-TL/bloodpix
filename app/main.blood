@@ -12,7 +12,7 @@ fn shell(a: App, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     sh.on_close(Msg.Ask { next: .Quit })
     if a.view.moving() { sh.frame() }
     if a.sized_ns != 0u64 { sh.at("sized", a.sized_ns + SIZE_CHECK_NS, Msg.Sized) }
-    if a.focused && a.has_outline() { sh.at("march", (a.now_ns / MARCH_NS + 1u64) * MARCH_NS, Msg.March) }
+    if a.focused && a.has_outline() && a.sheet.docs.is_empty() { sh.at("march", (a.now_ns / MARCH_NS + 1u64) * MARCH_NS, Msg.March) }
     if a.dialog.has_numbers() && !a.numbers_ready { sh.at("size", a.now_ns, Msg.NumbersOpen) }
     if a.tip is .Some(t) && !t.open { sh.at("tip", t.since_ns + TIP_DELAY_NS, Msg.TipDue) }
     if a.copy_due() is .Some(t) { sh.at("copy", t, Msg.CopyDue) }
@@ -45,12 +45,23 @@ fn show_canvas(mut a: App, mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.Wi
         return
     }
     show_picker(mut a, mut r)
-    let look = a.look()
-    if !a.canvas.draw(mut a.doc, w.to_i64(), h.to_i64(), look, a.tools.path) { return }
+    if !a.draw_scene(w.to_i64(), h.to_i64()) { return }
     let bytes = a.canvas.bytes
     let (cw, ch) = (a.canvas.w.to_u64(), a.canvas.h.to_u64())
     let _ = r.with_window(WIN) { mut sh => let _ = sh.upload_external(CANVAS_SLOT, bytes, cw, ch, .Rgba8) }
     r.invalidate(WIN)
+}
+
+/// Draws the image, or the sprite sheet while its card is open. False if nothing changed.
+fn App.draw_scene(mut a: App, w: i64, h: i64) -> bool {
+    if a.sheet.docs.is_empty() {
+        let look = a.look()
+        return a.canvas.draw(mut a.doc, w, h, look, a.tools.path)
+    }
+    let look = pix.Look { pose: a.view.at, scale: a.scale, grid: a.grid }
+    if !a.canvas.draw(mut a.sheet.docs[0], w, h, look) { return false }
+    a.canvas.mark_frames(a.sheet.made.sheets[a.sheet.shown].frames, a.sheet.picked)
+    true
 }
 
 /// Draws the colour panel's pictures again when their colours change.

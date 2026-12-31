@@ -23,6 +23,12 @@ pub enum Dialog {
     Tune { tune: pix.Tune, one: str, two: str }
     /// A new palette, which the canvas shows on the active layer all the while. `colors` is how many it may have, as it's typed.
     Reduce { how: pix.Reduce, colors: str }
+    /// The sprite sheet, which the canvas shows instead of the image.
+    Sheet
+    /// Files that are there already where the sheet would go as `path`.
+    Replace { path: str, files: Vec<str> }
+    /// The size and the place of the tile grid.
+    Tiles
     Unsaved { next: Next }
     /// A copy of unsaved work that was left behind.
     Rescue { found: Found }
@@ -30,7 +36,7 @@ pub enum Dialog {
 
 /// Work for the main loop, which has the window and the disk.
 @derive(Copy, Eq, Show)
-pub enum Job { Open, Save { ask: bool }, Export { ask: bool }, Paste { outside: bool }, SizeNew, BringBack, DropCopy, Quit }
+pub enum Job { Open, Save { ask: bool }, Export { ask: bool }, Paste { outside: bool }, SizeNew, BringBack, DropCopy, ExportSheet, Quit }
 
 /// A short message over the canvas.
 @derive(Eq, Show)
@@ -68,6 +74,9 @@ pub struct App {
     canvas: pix.Canvas
     picker: Picker
     grid: bool = false
+    /// The grid of tiles, which is also what a sprite sheet cuts its frames with, and whether it shows.
+    tiles: pix.TileGrid = pix.TileGrid {}
+    show_tiles: bool = false
     path: Option<str> = .None
     /// The PNG file that this image was opened from or last exported to.
     export_path: Option<str> = .None
@@ -136,6 +145,16 @@ pub struct App {
     /// The copy of the unsaved work, and those that were left behind and haven't been asked about.
     rescue: Rescue = Rescue {}
     left_copies: Vec<Found> = []
+    /// How sprite sheets are made, apart from the grid of their frames, and whether a JSON file goes with each.
+    sheeting: pix.Sheeting = pix.Sheeting {}
+    sheet_json: bool = true
+    sheet: SheetWork = SheetWork {}
+    /// Where this image's sheet went last, and every file that was written with it.
+    sheet_path: Option<str> = .None
+    sheet_files: Vec<Written> = []
+    /// The number of a card that has the keyboard, and its field.
+    count_at: Option<CountPart> = .None
+    count_field: ui.TextField = ui.TextField {}
 }
 
 pub enum Msg {
@@ -231,6 +250,7 @@ pub enum Msg {
     ActualSize
     Zoom { steps: i64 }
     ToggleGrid
+    ToggleTiles
     /// Repeats the image sideways if `across`, or else up and down, or stops that.
     ToggleTiling { across: bool }
 
@@ -270,6 +290,22 @@ pub enum Msg {
     StepColors { by: i64 }
     SetDither { dither: pix.Dither }
     ApplyReduce
+    /// Opens the card for exporting a sprite sheet.
+    OpenSheet
+    SetSheeting { how: pix.Sheeting }
+    SetSheetJson { on: bool }
+    /// Shows the next sheet, or the one before, when there's one for each layer.
+    TurnSheet { by: i64 }
+    /// Asks where the sheet goes. `replace` is the answer to the question about files that are there already.
+    ExportSheet { replace: bool }
+    /// Opens the card for the tile grid.
+    OpenTiles
+    TilesDone { show: bool }
+    /// One of the numbers in those cards has got the keyboard, or lost it.
+    AtCount { part: CountPart }
+    AwayCount { part: CountPart }
+    EditCount { part: CountPart, change: ui.FieldChange }
+    StepCount { part: CountPart, by: i64 }
     /// A number field of the card has got the keyboard.
     AtNumber { part: NumberPart }
     /// It has lost it to a press on nothing.
@@ -325,6 +361,8 @@ pub fn App.show(mut a: App, move doc: pix.Document, path: Option<str>) {
     a.path = path.clone()
     a.export_path = .None
     a.import_path = .None
+    a.sheet_path = .None
+    a.sheet_files.clear()
     a.edit_ms = 0u64
     // Another document can have the same revision.
     a.rescue.revision = .None
@@ -362,7 +400,7 @@ pub fn App.grabs(a: App) -> bool {
     if a.panning || a.space || a.tools.is_moving() { return true }
     let .Some((x, y)) = a.pointer else { return false }
     // The pointer only moves the view then.
-    if a.is_trying() { return true }
+    if a.has_card() { return true }
     if a.tools.active() || a.grip() is .Some(_) { return false }
     let p = a.pixel(x, y)
     let s = a.doc.selection.area
@@ -380,7 +418,7 @@ fn App.stage(a: App) -> pix.Stage { pix.Stage { pose: a.view.at, w: a.view.w, h:
 pub fn App.grip(a: App) -> Option<pix.Grip> {
     if a.tools.grip() is .Some(g) { return .Some(g) }
     let .Some((x, y)) = a.pointer else { return .None }
-    if a.panning || a.space || a.tools.active() || a.is_trying() { return .None }
+    if a.panning || a.space || a.tools.active() || a.has_card() { return .None }
     let .Some(f) = a.tools.frame(a.doc, a.stage()) else { return .None }
     f.grip_at(x, y, a.scale)
 }
@@ -413,8 +451,8 @@ pub fn App.look(a: App) -> pix.Look {
     }
     let frame: Option<pix.Frame> = .None
     // While something is tried out, its handles would only cover colours that are being looked at.
-    if !a.is_trying() && a.tools.frame(a.doc, a.stage()) is .Some(f) { frame = .Some(pix.Frame { hot: a.grip(), ..f }) }
-    pix.Look { pose: a.view.at, scale: a.scale, grid: a.grid, cursor, march: a.march, frame, tiling: a.tools.tiling, home: a.tools.home }
+    if !a.has_card() && a.tools.frame(a.doc, a.stage()) is .Some(f) { frame = .Some(pix.Frame { hot: a.grip(), ..f }) }
+    pix.Look { pose: a.view.at, scale: a.scale, grid: a.grid, tiles: if a.show_tiles { .Some(a.tiles) } else { .None }, cursor, march: a.march, frame, tiling: a.tools.tiling, home: a.tools.home }
 }
 
 /// The colour that the colour panel edits.
@@ -441,7 +479,15 @@ fn App.point(a: App, x: f64, y: f64) -> pix.Point {
 }
 
 /// The pixel of the image that shows there, also on a copy. Beside them all, it's one that the image doesn't have.
-pub fn App.pixel(a: App, x: f64, y: f64) -> pix.Point { a.tools.tiling.wrap(a.point(x, y), a.doc.w, a.doc.h) }
+pub fn App.pixel(a: App, x: f64, y: f64) -> pix.Point { if a.sheet.open { a.point(x, y) } else { a.tools.tiling.wrap(a.point(x, y), a.doc.w, a.doc.h) } }
+
+/// The size of what the canvas shows: the image, or a sprite sheet.
+pub fn App.scene_size(a: App) -> (i64, i64) { if a.sheet.docs.is_empty() { (a.doc.w, a.doc.h) } else { (a.sheet.docs[0].w, a.sheet.docs[0].h) } }
+
+fn App.fit_view(mut a: App) {
+    let (w, h) = a.scene_size()
+    a.view.fit(w, h, FIT_PAD * a.scale)
+}
 
 /// The exact place on the image, in pixels, of one in the canvas area.
 fn App.spot(a: App, x: f64, y: f64) -> pix.Spot { pix.Spot { x: (x - a.view.at.x) / a.view.at.zoom, y: (y - a.view.at.y) / a.view.at.zoom } }
@@ -462,9 +508,7 @@ pub fn App.resize(mut a: App, w: f64, h: f64, scale: f64) {
     a.scale = scale
     a.sized_ns = std.num.max(a.now_ns, 1u64)
     a.view.resize(w, h)
-    if a.fitted {
-        a.view.fit(a.doc.w, a.doc.h, FIT_PAD * scale)
-    }
+    if a.fitted { a.fit_view() }
 }
 
 /// Moves the clock on: the easing of the view and the time spent on the document.
@@ -489,7 +533,7 @@ pub fn App.say(mut a: App, move text: str, bad: bool) {
 
 /// Does `next` at once, or asks about unsaved changes first.
 fn App.leave_for(mut a: App, next: Next) {
-    if a.is_trying() { a.dialog = .Closed }
+    if a.has_card() { a.dialog = .Closed }
     if a.doc.dirty() { a.dialog = .Unsaved { next } } else { a.go(next) }
 }
 
@@ -549,10 +593,15 @@ fn whole_number(text: str) -> Option<i64> {
 }
 
 pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    let had_card = a.has_card()
     let wakes = !(msg is .TipDue | .NoticeOver | .Sized | .March | .CopyDue)
     if wakes { a.input_ns = a.now_ns }
     match move msg {
-        .Down { button, x, y, mods } => a.press(button, x.to_f64() * a.scale, y.to_f64() * a.scale, mods)
+        .Down { button, x, y, mods } => {
+            a.press(button, x.to_f64() * a.scale, y.to_f64() * a.scale, mods)
+            a.sheet.pressed = a.pointer
+            a.sheet.pressed_fitted = a.fitted
+        }
         .Move { x, y, mods } => {
             a.follow(x.to_f64() * a.scale, y.to_f64() * a.scale, mods)
             // The canvas gets the keys back when the pointer returns to it, so that Space and Alt work.
@@ -561,6 +610,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Up { button, x, y, mods } => {
             a.release(button, x.to_f64() * a.scale, y.to_f64() * a.scale, mods)
             if a.is_trying() { a.numbers_ready = false }
+            if a.sheet.open { a.pick_frame() }
         }
         .Stop => a.stop_gesture()
         .Leave => {
@@ -770,7 +820,8 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Redo => { if !a.tools.active() && a.held is .None { let _ = a.doc.redo() } }
         .Fit => {
             a.fitted = true
-            a.view.ease_fit(a.doc.w, a.doc.h, FIT_PAD * a.scale)
+            let (w, h) = a.scene_size()
+            a.view.ease_fit(w, h, FIT_PAD * a.scale)
         }
         .ActualSize => {
             a.fitted = false
@@ -783,6 +834,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.view.step_zoom(steps, x, y)
         }
         .ToggleGrid => a.grid = !a.grid
+        .ToggleTiles => a.show_tiles = !a.show_tiles
         .ToggleTiling { across } => {
             let now = a.tools.tiling
             if !a.tools.active() { a.tools.tiling = if across { pix.Tiling { across: !now.across, ..now } } else { pix.Tiling { down: !now.down, ..now } } }
@@ -804,7 +856,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .AtNumber { part } => a.numbers_at = part
         .BackToNumber => a.numbers_ready = false
         .GoRound { back } => {
-            if back { cmds.focus(a.card_end_id()) } else {
+            if back { cmds.focus(a.card_end_id()) } else if a.dialog is .Sheet { cmds.focus(sheet_start_id()) } else if a.dialog is .Tiles { cmds.focus(tiles_start_id()) } else {
                 a.numbers_at = .First
                 a.numbers_ready = false
             }
@@ -821,6 +873,36 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.apply_reduce()
             cmds.focus(canvas_id())
         }
+        .OpenSheet => {
+            a.open_sheet()
+            if a.sheet.open { cmds.focus(a.card_end_id()) }
+        }
+        // Enter exports then.
+        .SetSheeting { how } => {
+            a.set_sheeting(how)
+            cmds.focus(a.card_end_id())
+        }
+        .SetSheetJson { on } => {
+            a.sheet_json = on
+            cmds.focus(a.card_end_id())
+        }
+        .TurnSheet { by } => a.turn_sheet(by)
+        .ExportSheet { replace } => { if !a.sheet.docs.is_empty() && replace == (a.dialog is .Replace { .. }) { a.job = .Some(.ExportSheet) } }
+        .OpenTiles => {
+            if a.tools.active() || a.is_typing() { return }
+            a.show_tiles = true
+            a.dialog = .Tiles
+            cmds.focus(tiles_start_id())
+        }
+        .TilesDone { show } => {
+            a.show_tiles = show
+            a.dialog = .Closed
+            cmds.focus(canvas_id())
+        }
+        .AtCount { part } => a.at_count(part)
+        .AwayCount { part } => { if a.count_at == .Some(part) { a.count_at = .None } }
+        .EditCount { part, change } => a.edit_count(part, change)
+        .StepCount { part, by } => a.step_count(part, by)
         .NumbersOpen => ()
         .EditNumber { part, change } => return a.edit_number(part, change)
         .NewWidth { text } => a.type_side(move text, true)
@@ -873,8 +955,10 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .BringBack => a.job = .Some(.BringBack)
         .DropCopy => a.job = .Some(.DropCopy)
         .CloseDialog => {
-            a.dialog = .Closed
-            cmds.focus(canvas_id())
+            // The question about files goes back to the sheet.
+            let back = a.dialog is .Replace { .. }
+            a.dialog = if back { .Sheet } else { .Closed }
+            cmds.focus(if back { a.card_end_id() } else { canvas_id() })
         }
 
         .OpenMenu { menu } => {
@@ -903,6 +987,9 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         a.doc.cancel_stroke()
         a.stop_gesture()
     }
+    if a.sheet.open && !(a.dialog is .Sheet | .Replace { .. }) { a.leave_sheet() }
+    // The button that dragged the view can still be down.
+    if had_card && !a.has_card() { a.stop_gesture() }
     // And if that was taken back by something else, the card goes with it.
     if a.is_trying() && !a.doc.is_trying() {
         a.dialog = .Closed
@@ -1265,7 +1352,7 @@ fn App.follow(mut a: App, x: f64, y: f64, mods: ui.Mods) {
     a.pointer = .Some((x, y))
     a.alt = mods.opt
     if a.panning {
-        if was is .Some((wx, wy)) {
+        if was is .Some((wx, wy)) && (x != wx || y != wy) {
             a.fitted = false
             a.view.pan((x - wx).round(), (y - wy).round())
         }

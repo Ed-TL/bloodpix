@@ -1,0 +1,242 @@
+/// Sprite sheets: which frames there are, where they go, their pixels and their JSON.
+namespace pix
+
+/// A number below `n`, for making things up. The same ones every time.
+fn any(mut seed: u32, n: u32) -> i64 {
+    seed = seed.wrapping_mul(1664525u32).wrapping_add(1013904223u32)
+    ((seed >> 8u32) % n).to_i64()
+}
+
+/// A document with up to four layers of random boxes, some of them hidden, faint or clear, and often with frames that repeat.
+fn made_up(mut seed: u32) -> Document {
+    let d = Document.new(any(mut seed, 40u32) + 1, any(mut seed, 40u32) + 1)
+    let n = any(mut seed, 4u32).to_u64() + 1u64
+    for i in 0u64..n {
+        if i > 0u64 { let _ = d.add_layer() }
+        for _ in 0i64..any(mut seed, 5u32) {
+            let color = if any(mut seed, 3u32) == 0 { Color.rgba(200u8, 40u8, 10u8, 90u8) } else { tint(any(mut seed, 3u32).to_u64()) }
+            let (x, y, w, h) = (any(mut seed, 40u32), any(mut seed, 40u32), any(mut seed, 14u32), any(mut seed, 14u32))
+            for py in y..std.num.min(y + h, d.h) { for px in x..std.num.min(x + w, d.w) {
+                let at = d.layers[i].image.index(px, py)
+                d.layers[i].image.px[at] = color.bits
+            } }
+        }
+        if any(mut seed, 4u32) == 0 { d.layers[i].visible = false }
+        if any(mut seed, 3u32) == 0 { d.layers[i].opacity = any(mut seed, 256u32).to_u8() }
+        // The same picture on two layers.
+        if i > 0u64 && any(mut seed, 4u32) == 0 {
+            d.layers[i].image = d.layers[i - 1u64].image.part(d.layers[i].image.bounds())
+            d.layers[i].opacity = d.layers[i - 1u64].opacity
+        }
+    }
+    d
+}
+
+fn made_up_how(mut seed: u32) -> Sheeting {
+    let room: [i64; 4] = [0, 0, 1, 3]
+    Sheeting {
+        source: if any(mut seed, 3u32) == 0 { .Layers } else { .Cells }
+        frame_w: any(mut seed, 12u32) + 1, frame_h: any(mut seed, 12u32) + 1
+        origin_x: room[any(mut seed, 4u32).to_u64()], origin_y: room[any(mut seed, 4u32).to_u64()]
+        arrangement: [Arrangement.Packed, Arrangement.Packed, Arrangement.Grid, Arrangement.Row, Arrangement.Column][any(mut seed, 5u32).to_u64()]
+        best_fit: any(mut seed, 2u32) == 0, columns: any(mut seed, 9u32) + 1, rows: any(mut seed, 9u32) + 1
+        power_of_two: any(mut seed, 4u32) == 0, square: any(mut seed, 4u32) == 0
+        merge: any(mut seed, 2u32) == 0, skip_empty: any(mut seed, 2u32) == 0
+        layers: if any(mut seed, 3u32) == 0 { .All } else { .Visible }, separate: any(mut seed, 3u32) == 0
+        trim: [SheetTrim.None, SheetTrim.Each, SheetTrim.Together][any(mut seed, 3u32).to_u64()]
+        padding: room[any(mut seed, 4u32).to_u64()], margin: room[any(mut seed, 4u32).to_u64()]
+        inner: room[any(mut seed, 4u32).to_u64()], extrusion: room[any(mut seed, 4u32).to_u64()]
+        max_w: if any(mut seed, 4u32) == 0 { 64 } else { 4096 }, max_h: if any(mut seed, 4u32) == 0 { 64 } else { 4096 }
+    }
+}
+
+/// The pixel that a frame has at `x`, `y` from its corner, worked out from the layers one by one.
+fn wanted_pixel(d: Document, how: Sheeting, only: Option<u64>, f: SheetFrame, x: i64, y: i64) -> u32 {
+    if how.source == .Layers {
+        let l = d.layers[f.layer ?? 99u64]
+        return faded(l.image.at(x, y).bits, l.opacity.to_u32())
+    }
+    let out: u32 = 0
+    for i in 0u64..d.layers.len() {
+        let l = d.layers[i]
+        if only is .Some(n) && n != i { continue }
+        if how.layers == .Visible && !l.visible { continue }
+        out = blend_over(out, l.image.at(f.at.x + x, f.at.y + y).bits, l.opacity.to_u32())
+    }
+    out
+}
+
+test "every frame of any sheet has its own pixels, apart from the others, and nothing else is drawn" {
+    let seed: u32 = 11
+    let made: u64 = 0
+    for round in 0i64..400i64 {
+        let d = made_up(mut seed)
+        let how = made_up_how(mut seed)
+        let out = try { d.sheets(how, [])? } catch { _ => continue }
+        made += 1u64
+        for s in out.sheets {
+            assert s.image.w <= how.max_w && s.image.h <= how.max_h && s.names.len() == s.frames.len()
+            if how.power_of_two { assert next_side(s.image.w, true) == s.image.w && next_side(s.image.h, true) == s.image.h }
+            if how.square { assert s.image.w == s.image.h }
+            let only: Option<u64> = if how.separate && how.source == .Cells { s.frames[0].layer } else { .None }
+            // Which frame each pixel of the sheet belongs to.
+            let owner = Vec.filled<i64>(s.image.px.len(), -1)
+            for i in 0u64..s.frames.len() {
+                let f = s.frames[i]
+                let same: i64 = if f.same_as is .Some(n) { n.to_i64() } else { i.to_i64() }
+                assert same <= i.to_i64() && s.frames[same.to_u64()].cell == f.cell && s.frames[same.to_u64()].place == f.place
+                assert f.place.w() == f.part.w() && f.place.h() == f.part.h() && f.cell.w() == f.part.w() + 2 * (how.inner + how.extrusion)
+                assert f.cell.x0 >= how.margin && f.cell.y0 >= how.margin && f.cell.x1 + how.margin <= s.image.w && f.cell.y1 + how.margin <= s.image.h
+                for y in f.cell.y0..f.cell.y1 {
+                    for x in f.cell.x0..f.cell.x1 {
+                        let at = s.image.index(x, y)
+                        assert owner[at] == -1 || owner[at] == same
+                        owner[at] = same
+                        let (px, py) = (x - f.place.x0, y - f.place.y0)
+                        let e = how.extrusion
+                        let inside = px >= -e && py >= -e && px < f.place.w() + e && py < f.place.h() + e
+                        let (cx, cy) = (f.part.x0 + std.num.clamp(px, 0i64, f.part.w() - 1), f.part.y0 + std.num.clamp(py, 0i64, f.part.h() - 1))
+                        assert s.image.px[at] == (if inside { wanted_pixel(d, how, only, f, cx, cy) } else { 0u32 })
+                    }
+                }
+                // Nothing visible was cut off, and no more is left than there has to be.
+                let seen = Rect {}
+                for y in 0i64..f.h { for x in 0i64..f.w { if wanted_pixel(d, how, only, f, x, y) != 0u32 { seen = seen.join(Rect { x0: x, y0: y, x1: x + 1, y1: y + 1 }) } } }
+                assert f.part.common(seen) == seen && (!how.skip_empty || !seen.is_empty())
+                if how.trim == .Each && !seen.is_empty() { assert f.part == seen }
+                if how.trim == .None { assert f.part == (Rect { x0: 0, y0: 0, x1: f.w, y1: f.h }) }
+                // The room between frames.
+                let wide = Rect { x0: f.cell.x0 - how.padding, y0: f.cell.y0 - how.padding, x1: f.cell.x1 + how.padding, y1: f.cell.y1 + how.padding }
+                for g in s.frames { assert g.cell == f.cell || wide.common(g.cell).is_empty() }
+            }
+            for at in 0u64..owner.len() { if owner[at] == -1 { assert s.image.px[at] == 0u32 } }
+        }
+    }
+    assert made > 200u64
+}
+
+/// A document with a 4 by 4 box of the colour `tint(of[i])` in each cell, three in a row. Those at 9 stay clear.
+fn cells_of(of: [u64]) -> Document {
+    let d = Document.new(12, (of.len.to_i64() + 2) / 3 * 4)
+    for i in 0u64..of.len {
+        if of[i] == 9u64 { continue }
+        let (x, y) = ((i % 3u64).to_i64() * 4, (i / 3u64).to_i64() * 4)
+        for py in y..y + 4 { for px in x..x + 4 {
+            let at = d.layers[0].image.index(px, py)
+            d.layers[0].image.px[at] = tint(of[i]).bits
+        } }
+    }
+    d
+}
+
+const CELLS: Sheeting = Sheeting { source: FrameSource.Cells, frame_w: 4, frame_h: 4, arrangement: Arrangement.Row }
+
+test "cells are cut from left to right and from the top down" {
+    let d = cells_of([0u64, 1u64, 2u64, 3u64, 9u64, 0u64])
+    let s = d.sheets(CELLS, [])?.sheets[0]
+    assert s.image.w == 24 && s.image.h == 4 && s.frames.len() == 6u64 && s.name == ""
+    assert s.frames[4].column == 1 && s.frames[4].row == 1 && s.frames[4].place == (Rect { x0: 16, y0: 0, x1: 20, y1: 4 })
+    for (x, c) in [(0i64, tint(0u64)), (4, tint(1u64)), (8, tint(2u64)), (12, tint(3u64)), (16, CLEAR), (20, tint(0u64))] { assert s.image.at(x + 1, 2) == c }
+    let turned = d.sheets(Sheeting { arrangement: .Column, ..CELLS }, [])?.sheets[0]
+    assert turned.image.w == 4 && turned.image.h == 24 && turned.image.at(1, 13) == tint(3u64)
+    let grid = d.sheets(Sheeting { arrangement: .Grid, columns: 4, rows: 3, padding: 1, ..CELLS }, [])?
+    assert grid.sheets[0].image.w == 19 && grid.sheets[0].image.h == 14 && grid.sheets[0].frames[5].place.x0 == 5 && grid.sheets[0].frames[5].place.y0 == 5 && grid.notes.is_empty()
+    let more = d.sheets(Sheeting { arrangement: .Grid, columns: 2, rows: 1, ..CELLS }, [])?
+    assert more.sheets[0].image.h == 12 && more.notes.len() == 1u64
+}
+
+test "frames that look the same share a place, and empty ones can be left out" {
+    let d = cells_of([0u64, 1u64, 0u64, 9u64, 9u64, 1u64])
+    let merged = d.sheets(Sheeting { merge: true, ..CELLS }, [])?
+    let s = merged.sheets[0]
+    assert s.image.w == 12 && s.frames.len() == 6u64 && merged.notes == ["3 frames look like others and share their places."]
+    let twins: Vec<Option<u64>> = []
+    for f in s.frames { twins.push(f.same_as) }
+    assert twins == [Option<u64>.None, .None, .Some(0u64), .None, .Some(3u64), .Some(1u64)] && s.frames[5].place == s.frames[1].place
+    let full = d.sheets(Sheeting { merge: true, skip_empty: true, ..CELLS }, [])?
+    assert full.sheets[0].image.w == 8 && full.sheets[0].frames.len() == 4u64 && full.notes.len() == 2u64 && full.sheets[0].frames[3].column == 2 && full.sheets[0].frames[3].row == 1
+}
+
+test "a layer can be a frame, from the bottom up, as faint as it's on the image" {
+    let d = stack(3u64)
+    d.layers[1].opacity = 128u8
+    d.layers[2].visible = false
+    let how = Sheeting { arrangement: .Row }
+    let s = d.sheets(how, [])?.sheets[0]
+    assert s.image.w == 8 && s.names == ["A", "B"] && s.image.at(0, 0) == tint(0u64) && s.image.at(4, 0).a() == 128u8 && s.image.at(4, 0).r() == tint(1u64).r()
+    let all = d.sheets(Sheeting { layers: .All, ..how }, [])?.sheets[0]
+    assert all.names == ["A", "B", "C"] && all.frames[2].layer == .Some(2u64) && all.frames[2].row == 2
+    let some = d.sheets(Sheeting { layers: .Chosen, ..how }, [d.layers[2].id, d.layers[0].id])?.sheets[0]
+    assert some.names == ["A", "C"]
+    // Separate sheets are only for cells.
+    assert d.sheets(Sheeting { separate: true, ..how }, [])?.sheets.len() == 1u64
+}
+
+test "each layer can have a sheet of its own, and files with names of their own" {
+    let d = stack(4u64)
+    for (i, name) in [(0u64, "Top Layer"), (1u64, "top_layer"), (2u64, "a/b:c"), (3u64, "Yö")] { d.layers[i].name = name.clone() }
+    let how = Sheeting { source: .Cells, frame_w: 2, frame_h: 3, separate: true, ..CELLS }
+    let out = d.sheets(how, [])?
+    assert out.sheets.len() == 4u64 && out.endings() == ["_Top_Layer", "_top_layer_2", "_a_b_c", "_Yö"]
+    for i in 0u64..4u64 { assert out.sheets[i].image.at(3, 2) == tint(i) && out.sheets[i].frames[1].layer == .Some(i) && out.sheets[i].names[1] == d.layers[i].name }
+    assert d.sheets(Sheeting { separate: false, ..how }, [])?.endings() == [""]
+    // Projects can have layers without a name.
+    d.layers[0].name = ""
+    d.layers[1].name = ""
+    assert d.sheets(how, [])?.endings() == ["_Layer", "_Layer_2", "_a_b_c", "_Yö"]
+    // One without anything in it is left out.
+    d.layers[1].image.erase(d.layers[1].image.bounds())
+    let less = d.sheets(Sheeting { skip_empty: true, ..how }, [])?
+    assert less.sheets.len() == 3u64 && less.notes == ["2 empty frames were left out."]
+}
+
+test "packing makes a small sheet that isn't a strip, and one that fits" {
+    let how = Sheeting { source: .Cells }
+    for (w, h, sheet_w, sheet_h) in [(64i64, 48i64, 64i64, 48i64), (128, 64, 128, 64), (16, 512, 128, 64), (16, 16, 16, 16), (80, 16, 48, 32), (48, 16, 48, 16), (112, 80, 96, 96)] {
+        let s = Document.new(w, h).sheets(how, [])?.sheets[0]
+        assert "${s.image.w} ${s.image.h}" == "$sheet_w $sheet_h"
+    }
+    let d = Document.new(64, 48)
+    // A strip as high as this isn't possible, though it would be smaller.
+    let wide = d.sheets(Sheeting { max_w: 200, max_h: 16, ..how }, [])?.sheets[0]
+    assert wide.image.w == 192 && wide.image.h == 16
+    let both = d.sheets(Sheeting { power_of_two: true, square: true, ..how }, [])?.sheets[0]
+    assert both.image.w == 64 && both.image.h == 64
+}
+
+test "packing keeps to the most pixels that an image can have" {
+    let sizes = Vec.filled<Point>(1898u64, Point { x: 315, y: 107 })
+    let (places, size) = pack(Sheeting { max_w: 8192, max_h: 8192 }, sizes, 315)
+    assert places.len() == 1898u64 && size_ok(size.x, size.y)
+}
+
+test "packing many narrow rows looks through only some of them" {
+    let sizes = Vec.filled<Point>(16384u64, Point { x: 2, y: 1 })
+    sizes[0] = Point { x: 1, y: 1 }
+    let order: Vec<u64> = []
+    for i in 1u64..16384u64 { order.push(i) }
+    order.push(0u64)
+    let (places, size) = shelve(Sheeting {}, sizes, order, 3)
+    // The last one still finds room beside another.
+    assert size == Point { x: 3, y: 16383 } && places[0].x == 2
+}
+
+fn why(d: Document, how: Sheeting) -> str { try { let _ = d.sheets(how, [])?; "" } catch { e => e.why } }
+
+test "what can't be made says why" {
+    let d = cells_of([9u64, 9u64, 9u64])
+    assert why(d, Sheeting { frame_w: 13, ..CELLS }) == "No whole frame fits in the image."
+    assert why(d, Sheeting { origin_x: 12, frame_w: 1, ..CELLS }) == "No whole frame fits in the image." && why(d, Sheeting { origin_x: 11, frame_w: 1, ..CELLS }) == ""
+    assert why(d, Sheeting { skip_empty: true, ..CELLS }) == "All frames are empty."
+    assert why(d, Sheeting { max_w: 8, ..CELLS }) == "The sheet would be 12 × 4, and the most is 8 × 4096."
+    assert why(d, Sheeting { layers: .Chosen, ..CELLS }) == "No layers are selected."
+    d.layers[0].visible = false
+    assert why(d, CELLS) == "All layers are hidden."
+    let many = stack(3u64)
+    assert why(many, Sheeting { frame_w: 2, frame_h: 3, separate: true, margin: 3400, max_w: 8192, max_h: 8192, ..CELLS }) == "The sheets would take too much memory together."
+    let large = Document.new(200, 200)
+    assert why(large, Sheeting { frame_w: 1, frame_h: 1, ..CELLS }) == "That makes 40000 frames. A sheet can have 16384."
+    // Numbers outside their limits count as the nearest ones inside.
+    let odd = Sheeting { frame_w: 0, frame_h: -3, origin_x: -1, columns: 0, padding: -5, extrusion: 9_000_000, max_w: 1_000_000, ..CELLS }.limited()
+    assert odd.frame_w == 1 && odd.frame_h == 1 && odd.origin_x == 0 && odd.columns == 1 && odd.padding == 0 && odd.extrusion == MAX_SPACING && odd.max_w == MAX_SIDE
+}

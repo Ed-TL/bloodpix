@@ -59,6 +59,7 @@ fn menu_groups(a: App) -> Vec<Vec<MenuItem>> {
             [
                 MenuItem { label: "Export PNG", keys: "Ctrl+E", msg: .Export },
                 MenuItem { label: "Export PNG as…", keys: "Ctrl+Shift+E", msg: .ExportAs },
+                MenuItem { label: "Export sprite sheet…", msg: .OpenSheet },
             ],
             [MenuItem { label: "Quit", keys: "Ctrl+Q", msg: .Ask { next: .Quit } }],
         ]
@@ -127,6 +128,10 @@ fn menu_groups(a: App) -> Vec<Vec<MenuItem>> {
             ],
             [
                 MenuItem { label: "Pixel grid", keys: "Ctrl+Shift+'", ticked: a.grid, msg: .ToggleGrid },
+                MenuItem { label: "Tile grid", keys: "Ctrl+'", ticked: a.show_tiles, msg: .ToggleTiles },
+                MenuItem { label: "Tile grid size…", msg: .OpenTiles },
+            ],
+            [
                 MenuItem { label: "Tile horizontally", ticked: a.tools.tiling.across, msg: .ToggleTiling { across: true } },
                 MenuItem { label: "Tile vertically", ticked: a.tools.tiling.down, msg: .ToggleTiling { across: false } },
             ],
@@ -232,6 +237,12 @@ fn dialog_layer(mut v: ui.View<Msg>, a: App) {
         .Sprite { w, h, .. } => sprite_dialog(mut v, a, w, h)
         .Tune { tune, .. } => tune_card(mut v, a, tune)
         .Reduce { how, .. } => reduce_card(mut v, a, how)
+        .Sheet => sheet_card(mut v, a)
+        .Replace { files, .. } => {
+            sheet_card(mut v, a)
+            replace_dialog(mut v, files)
+        }
+        .Tiles => tiles_card(mut v, a)
         .Unsaved { next } => unsaved_dialog(mut v, a, next)
         .Rescue { found } => rescue_dialog(mut v, found)
     }

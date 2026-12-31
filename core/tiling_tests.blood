@@ -269,7 +269,7 @@ test "with copies too, redrawing the changed part gives the same picture as draw
         let c = Canvas {}
         let t = Tools { fg: RED, tiling }
         t.set_brush_size(4)
-        let look = Look { pose, scale, grid: true, tiling, cursor: .Some(Cursor { at: pt(3, 3), brush: t.brush, tint: .Some(RED) }) }
+        let look = Look { pose, scale, grid: true, tiles: .Some(TileGrid { x: 1, y: 3, w: 8, h: 5 }), tiling, cursor: .Some(Cursor { at: pt(3, 3), brush: t.brush, tint: .Some(RED) }) }
         assert c.draw(mut d, 90, 70, look)
         for step in 0i64..12 {
             if step == 7 { d.select(Selection {}) }

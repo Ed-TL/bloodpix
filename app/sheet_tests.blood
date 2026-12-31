@@ -1,0 +1,378 @@
+/// Exporting sprite sheets, and the tile grid, driven by the messages the window sends.
+namespace bloodpix
+
+/// A picture of 40 by 30 with a mark in some of its cells of 10 by 10.
+fn with_cells() -> App {
+    let a = editor(1.0)
+    for (x, y) in [(3i64, 4i64), (13, 4), (25, 6), (33, 24)] { drag(mut a, .Left, (x, y), (x, y), NONE) }
+    a.tiles = pix.TileGrid { w: 10, h: 10 }
+    a
+}
+
+/// What the canvas shows now without the pointer, drawn whole.
+fn scene_now(mut a: App) -> Vec<u8> {
+    a.pointer = .None
+    a.canvas.redo()
+    let _ = a.draw_scene(600, 400)
+    a.canvas.bytes.clone()
+}
+
+fn sheet_sides(a: App) -> str { if a.sheet.docs.is_empty() { a.sheet.why.clone() } else { "${a.sheet.docs[0].w} × ${a.sheet.docs[0].h}, ${a.sheet.made.sheets[a.sheet.shown].frames.len()}" } }
+
+test "the card shows the sheet, and closing it shows the image as it was" {
+    let a = with_cells()
+    let (view, revision) = (a.view, a.doc.revision)
+    let before = scene_now(mut a)
+    send(mut a, .OpenSheet)
+    // One layer would be one frame, so these are cells.
+    assert a.sheet.open && sheet_sides(a) == "40 × 30, 12" && a.scene_size() == (40i64, 30i64) && a.fitted
+    assert a.view != view && scene_now(mut a) != before
+    send(mut a, .SetSheeting { how: pix.Sheeting { arrangement: .Row, ..a.sheeting } })
+    assert sheet_sides(a) == "120 × 10, 12" && a.view.shows(120, 10)
+    // The wheel and dragging move only the sheet.
+    send(mut a, .Wheel { x: 300.0, y: 200.0, steps: 2.0, mods: NONE })
+    drag(mut a, .Middle, (3, 4), (9, 9), NONE)
+    assert !a.fitted
+    send(mut a, .CloseDialog)
+    assert !a.sheet.open && a.sheet.docs.is_empty() && a.view == view && !a.fitted && a.draw_scene(600, 400)
+    assert scene_now(mut a) == before && a.doc.revision == revision && a.doc.history.undo.len() == 4u64
+    // The options are still there the next time.
+    send(mut a, .OpenSheet)
+    assert sheet_sides(a) == "120 × 10, 12"
+}
+
+test "closing the card fits the image to a window that has changed" {
+    let a = with_cells()
+    send(mut a, .Fit)
+    a.view.settle()
+    send(mut a, .OpenSheet)
+    a.resize(800.0, 500.0, 1.0)
+    send(mut a, .CloseDialog)
+    let want = a.view
+    want.fit(40, 30, FIT_PAD)
+    assert a.fitted && a.view == want
+    // It gives way to the question about unsaved changes too.
+    send(mut a, .OpenSheet)
+    send(mut a, .Ask { next: .Quit })
+    assert a.dialog is .Unsaved { .. } && !a.sheet.open && a.view == want
+}
+
+test "a click picks a frame, and a drag moves the view" {
+    let a = with_cells()
+    send(mut a, .OpenSheet)
+    let was = a.view
+    drag(mut a, .Middle, (25, 6), (25, 6), NONE)
+    assert a.sheet.picked == .Some(2u64) && a.view == was && a.fitted
+    assert a.sheet_note() == "Frame 2: column 2, row 0. It's at 20, 0 and 10 × 10."
+    drag(mut a, .Middle, (25, 6), (31, 6), NONE)
+    assert a.sheet.picked == .Some(2u64) && a.view != was && !a.fitted
+    // Beside the sheet, and after a change of it, there's none.
+    drag(mut a, .Middle, (-4, -4), (-4, -4), NONE)
+    assert a.sheet.picked is .None
+    drag(mut a, .Middle, (3, 4), (3, 4), NONE)
+    assert a.sheet.picked == .Some(0u64)
+    send(mut a, .SetSheeting { how: pix.Sheeting { merge: true, skip_empty: true, trim: .Each, ..a.sheeting } })
+    assert a.sheet.picked is .None && a.sheet_size_text() == "1 × 1, 4 frames in 1 place"
+    send(mut a, .Fit)
+    a.view.settle()
+    drag(mut a, .Middle, (0, 0), (0, 0), NONE)
+    assert a.sheet_note() == "Frame 0: column 0, row 0. It's at 0, 0 and 1 × 1. Cut from 10 × 10, starting at 3, 4. Frames 1, 2, 3 look the same."
+}
+
+test "when there's no sheet, the card says why and the image shows" {
+    let a = with_cells()
+    a.tiles = pix.TileGrid { w: 64, h: 64 }
+    send(mut a, .OpenSheet)
+    assert a.sheet.open && a.sheet.docs.is_empty() && sheet_sides(a) == "No whole frame fits in the image." && a.scene_size() == (40i64, 30i64)
+    send(mut a, .ExportSheet { replace: false })
+    assert a.job is .None && a.draw_scene(600, 400)
+    a.set_count(.TileW, 20)
+    a.set_count(.TileH, 15)
+    assert sheet_sides(a) == "40 × 30, 4"
+    send(mut a, .ExportSheet { replace: false })
+    assert a.job is .Some(.ExportSheet)
+}
+
+test "each layer's sheet can be looked at" {
+    let a = with_cells()
+    send(mut a, .AddLayer)
+    drag(mut a, .Left, (3, 14), (3, 14), NONE)
+    send(mut a, .OpenSheet)
+    assert sheet_sides(a) == "40 × 60, 2"
+    send(mut a, .SetSheeting { how: pix.Sheeting { source: .Cells, separate: true, skip_empty: true, ..a.sheeting } })
+    assert a.sheet.made.sheets.len() == 2u64 && a.sheet.shown == 0u64 && a.sheet.made.sheets[0].frames.len() == 4u64
+    send(mut a, .TurnSheet { by: -1 })
+    assert a.sheet.shown == 0u64
+    send(mut a, .TurnSheet { by: 1 })
+    send(mut a, .TurnSheet { by: 1 })
+    assert a.sheet.shown == 1u64 && sheet_sides(a) == "10 × 10, 1"
+    // Only the selected layer.
+    send(mut a, .SetSheeting { how: pix.Sheeting { layers: .Chosen, ..a.sheeting } })
+    assert a.sheet.made.sheets.len() == 1u64 && a.sheet.shown == 0u64 && sheet_sides(a) == "10 × 10, 1"
+}
+
+test "a grid starts out as the cells are in the image, and keeps what's chosen" {
+    let a = with_cells()
+    send(mut a, .OpenSheet)
+    send(mut a, .SetSheeting { how: pix.Sheeting { arrangement: .Grid, ..a.sheeting } })
+    assert a.sheeting.columns == 4 && a.sheeting.rows == 3 && sheet_sides(a) == "40 × 30, 12"
+    a.set_count(.Columns, 6)
+    a.set_count(.Rows, 2)
+    send(mut a, .SetSheeting { how: pix.Sheeting { arrangement: .Packed, ..a.sheeting } })
+    send(mut a, .SetSheeting { how: pix.Sheeting { arrangement: .Grid, ..a.sheeting } })
+    assert sheet_sides(a) == "60 × 20, 12"
+    a.sheeting = pix.Sheeting {}
+    for _ in 0u64..4u64 { send(mut a, .AddLayer) }
+    send(mut a, .SetSheeting { how: pix.Sheeting { arrangement: .Grid, ..a.sheeting } })
+    assert a.sheeting.columns == 3 && a.sheeting.rows == 2
+}
+
+test "the tile grid shows, and is what the frames are cut with" {
+    let a = with_cells()
+    assert a.look().tiles is .None
+    send(mut a, .ToggleTiles)
+    assert a.look().tiles == .Some(pix.TileGrid { w: 10, h: 10 })
+    send(mut a, .ToggleTiles)
+    send(mut a, .OpenTiles)
+    assert a.look().tiles is .Some(_) && a.grabs() && a.tiles_note().starts_with("4 × 3 whole tiles.")
+    a.set_count(.TileX, 5)
+    a.set_count(.TileW, 0)
+    assert a.tiles == pix.TileGrid { x: 5, y: 0, w: 1, h: 10 }
+    a.set_count(.TileW, 35)
+    send(mut a, .TilesDone { show: true })
+    assert a.dialog is .Closed && a.show_tiles
+    send(mut a, .OpenSheet)
+    assert sheet_sides(a) == "35 × 30, 3"
+    // The other way around too.
+    a.set_count(.TileH, 15)
+    send(mut a, .CloseDialog)
+    assert a.look().tiles == .Some(pix.TileGrid { x: 5, y: 0, w: 35, h: 15 }) && a.doc.history.undo.len() == 4u64
+    send(mut a, .OpenTiles)
+    send(mut a, .TilesDone { show: false })
+    assert !a.show_tiles
+}
+
+fn read_text(path: str) -> str needs { std.sys.Fs } { try { std.text.from_utf8_lossy(std.sys.Fs.read_regular_bounded(path, 1_000_000u64)?) } catch { _ => "nothing" } }
+
+test "the sheet and its JSON file are written, and no other file is lost without asking" {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, native.Dialogs, FakeClipboard } {
+        let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
+        defer dir.close_quiet()
+        let (png, json) = (dir.join("cat.png")?, dir.join("cat.json")?)
+        let a = with_cells()
+        let project = dir.join("cat.vkpx")?
+        a.path = .Some(project.clone())
+        send(mut a, .OpenSheet)
+        std.sys.Fs.write_atomic(json, std.bytes.of_str("mine"))?
+        assert a.sheet_losses(png) == [json.clone()]
+        // Without a JSON file there's nothing to lose. Windows asks about the image itself, however its name is written.
+        send(mut a, .SetSheetJson { on: false })
+        std.sys.Fs.write_atomic(png, std.bytes.of_str("old"))?
+        assert a.sheet_losses(png).is_empty() && a.sheet_losses(dir.join("CAT.PNG")?).is_empty()
+        send(mut a, .SetSheetJson { on: true })
+
+        a.dialog = .Replace { path: png.clone(), files: [json.clone()] }
+        // Enter on the card below doesn't answer, and Cancel goes back to it.
+        work(mut a, .ExportSheet { replace: false })
+        assert a.dialog is .Replace { .. } && read_text(json) == "mine"
+        work(mut a, .CloseDialog)
+        assert a.dialog is .Sheet && a.sheet.open && read_text(png) == "old"
+        a.dialog = .Replace { path: png.clone(), files: [json.clone()] }
+        let want = a.sheet.made.sheets[0].to_json("cat.png")
+        let picture = a.sheet.made.sheets[0].image.px.clone()
+        work(mut a, .ExportSheet { replace: true })
+        assert a.dialog is .Closed && !a.sheet.open && a.sheet_path == .Some(png.clone()) && read_text(json) == want
+        assert a.notice is .Some(n) && n.text == "Exported cat.png and cat.json" && !n.bad
+        assert pix.Image.from_file_bytes(std.sys.Fs.read_regular_bounded(png, 1_000_000u64)?)?.px == picture
+        // The project is as unsaved as it was, and its own PNG goes elsewhere.
+        assert a.doc.dirty() && a.export_path is .None && !on_disk(project)
+
+        // The next time these are its own files, until somebody else changes one of them.
+        send(mut a, .OpenSheet)
+        assert a.sheet_losses(png).is_empty() && a.sheet_losses(dir.join("dog.png")?).is_empty()
+        std.sys.Fs.write_atomic(json, std.bytes.of_str("theirs"))?
+        assert a.sheet_losses(png) == [json.clone()]
+        // One that comes while the question is open is asked about too.
+        a.dialog = .Replace { path: png.clone(), files: [dir.join("cat_2.json")?] }
+        work(mut a, .ExportSheet { replace: true })
+        assert a.dialog is .Replace { files, .. } && files == [json.clone()] && read_text(json) == "theirs"
+        work(mut a, .ExportSheet { replace: true })
+        assert a.dialog is .Closed && read_text(json) == want
+        send(mut a, .OpenSheet)
+        // Another image has to ask again.
+        a.show(pix.Document.new(32, 32), .None)
+        assert a.sheet_path is .None && a.sheet_files.is_empty()
+    }
+}
+
+test "each layer's sheet has its own files, and a failure is told" {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, native.Dialogs, FakeClipboard } {
+        let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
+        defer dir.close_quiet()
+        let a = with_cells()
+        send(mut a, .AddLayer)
+        send(mut a, .OpenSheet)
+        send(mut a, .SetSheeting { how: pix.Sheeting { source: .Cells, separate: true, ..a.sheeting } })
+        let base = dir.join("cat.png")?
+        for name in ["cat_Layer_1.png", "cat_Layer_1.json", "cat_Layer_2.png"] { std.sys.Fs.write_atomic(dir.join(name)?, std.bytes.of_str("mine"))? }
+        assert a.sheet_losses(base).len() == 3u64
+        a.write_sheets(base)
+        assert a.notice is .Some(n) && n.text == "Exported 2 sprite sheets" && !on_disk(base)
+        for name in ["cat_Layer_1.png", "cat_Layer_1.json", "cat_Layer_2.png", "cat_Layer_2.json"] { assert on_disk(dir.join(name)?) && read_text(dir.join(name)?) != "mine" }
+        send(mut a, .OpenSheet)
+        a.write_sheets(dir.join("nowhere/cat.png")?)
+        assert a.notice is .Some(n) && n.bad && a.sheet.open && a.dialog is .Sheet
+    }
+}
+
+test "one layer has no sheet of its own, also when that was asked for with more of them" {
+    let a = with_cells()
+    send(mut a, .AddLayer)
+    send(mut a, .OpenSheet)
+    send(mut a, .SetSheeting { how: pix.Sheeting { source: .Cells, separate: true, ..a.sheeting } })
+    a.set_count(.Padding, 2)
+    assert a.sheet.made.sheets.len() == 2u64 && a.sheeting.separate
+    send(mut a, .CloseDialog)
+    send(mut a, .DeleteLayer)
+    send(mut a, .OpenSheet)
+    a.set_count(.Padding, 1)
+    assert a.sheet.made.endings() == [""] && a.sheeting.separate
+}
+
+test "closing a card in the middle of a drag lets go of the view" {
+    for open in [Msg.OpenSheet, Msg.OpenTiles, Msg.OpenReduce] {
+        let a = with_cells()
+        send(mut a, open.clone())
+        let (x, y) = middle_of(a, 3, 4)
+        send(mut a, .Down { button: .Middle, x, y, mods: NONE })
+        send(mut a, .Move { x: x + 9.0, y, mods: NONE })
+        send(mut a, .CloseDialog)
+        assert a.dialog is .Closed && a.held is .None && !a.panning
+        let view = a.view
+        send(mut a, .Move { x: x + 30.0, y, mods: NONE })
+        send(mut a, .Up { button: .Left, x: x + 30.0, y, mods: NONE })
+        assert a.view == view
+        let steps = a.doc.history.undo.len()
+        drag(mut a, .Left, (5, 20), (8, 20), NONE)
+        assert a.doc.history.undo.len() == steps + 1u64
+    }
+}
+
+test "a file is only written over if Windows has asked about its whole name" {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
+        defer dir.close_quiet()
+        let (typed, there) = (dir.join("cat.txt")?, dir.join("cat.txt.png")?)
+        assert with_ext(typed, "png") == there && !is_unasked(typed, there)
+        std.sys.Fs.write_atomic(there, std.bytes.of_str("mine"))?
+        assert is_unasked(typed, there) && !is_unasked(there, there)
+    }
+}
+fn sheet_part(name: str) -> ui.Id { card_id("sheet").child("options").child("list").child(name) }
+fn count_id(row: str, name: str) -> ui.Id { sheet_part(row).child(name).child("value") }
+
+test "the options work with the mouse and the keyboard" {
+    let a = with_cells()
+    let scene = ui.Scene.open<Msg>(2048u64, 1280.0, 1100.0)
+    let sh = ui.FakeShell {}
+    wait(mut scene, mut a, mut sh, 1u64)
+    click(mut scene, mut a, mut sh, ui.key("window").child("frame").child("top").child("menus").child("File"))
+    click(mut scene, mut a, mut sh, ui.key("window").child("menu").child("frame").child("list").child("item").index(34u64).child("hit"))
+    assert a.sheet.open
+    wait(mut scene, mut a, mut sh, 2u64)
+    let last = card_id("sheet").child("buttons").child("apply")
+    assert scene.focused() == last
+    // Tab goes on from the last button to the first choice, and never to what's behind the card.
+    tab(mut scene, mut a, mut sh)
+    assert scene.focused() == sheet_start_id()
+    for _ in 0u64..60u64 {
+        tab(mut scene, mut a, mut sh)
+        if scene.focused() == last { break }
+    }
+    assert scene.focused() == last
+
+    click(mut scene, mut a, mut sh, sheet_part("arrangement").child("choices").index(2u64).child("hit"))
+    assert a.sheeting.arrangement == .Row && sheet_sides(a) == "120 × 10, 12" && scene.focused() == last
+    click(mut scene, mut a, mut sh, sheet_part("boxes").child("empty").child("action"))
+    assert a.sheeting.skip_empty && sheet_sides(a) == "40 × 10, 4"
+    // Typing replaces the number that was there. Something else than a digit does nothing.
+    click(mut scene, mut a, mut sh, count_id("room", "one"))
+    scene.input_with(mut a, .Key { key: .Tab, mods: ui.Mods { shift: true } }, paint, act)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    tab(mut scene, mut a, mut sh)
+    assert scene.focused() == count_id("room", "one") && a.count_at == .Some(.Padding)
+    type_in(mut scene, mut a, mut sh, "3")
+    assert a.sheeting.padding == 3 && sheet_sides(a) == "49 × 10, 4"
+    type_in(mut scene, mut a, mut sh, "x")
+    assert a.count_field.value == "3" && a.sheeting.padding == 3
+    scene.input_with(mut a, .Key { key: .Up }, paint, act)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    assert a.sheeting.padding == 4 && a.count_field.value == "4"
+    scene.input_with(mut a, .Key { key: .Down, mods: ui.Mods { shift: true } }, paint, act)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    assert a.sheeting.padding == 0 && a.count_field.value == "0"
+    // One past the limit becomes the limit, and nothing at all isn't a number.
+    type_in(mut scene, mut a, mut sh, "99999")
+    assert a.sheeting.padding == pix.MAX_SPACING && a.count_field.value == "${pix.MAX_SPACING}"
+    for _ in 0u64..4u64 { scene.input_with(mut a, .Key { key: .Backspace }, paint, act) }
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    assert a.sheeting.padding == 4 && a.count_field.value == ""
+    tab(mut scene, mut a, mut sh)
+    assert a.count_at == .Some(.Margin) && a.count(.Padding) == 4
+    // Enter exports from a field too, and Escape closes the card.
+    scene.input_with(mut a, .Key { key: .Enter }, paint, act)
+    assert a.job is .Some(.ExportSheet)
+    a.job = .None
+    scene.input_with(mut a, .Key { key: .Escape }, paint, act)
+    assert a.dialog is .Closed && !a.sheet.open && a.count_at is .None
+    scene.close()
+}
+
+test "the tile grid's numbers are typed over the image" {
+    let a = with_cells()
+    let scene = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
+    let sh = ui.FakeShell {}
+    wait(mut scene, mut a, mut sh, 1u64)
+    ui.dispatch_with(mut scene, mut a, .OpenTiles, paint, act)
+    wait(mut scene, mut a, mut sh, 2u64)
+    assert scene.focused() == tiles_start_id() && a.count_field.selected() == "10"
+    type_in(mut scene, mut a, mut sh, "8")
+    tab(mut scene, mut a, mut sh)
+    type_in(mut scene, mut a, mut sh, "5")
+    assert a.tiles == pix.TileGrid { w: 8, h: 5 } && a.look().tiles == .Some(a.tiles)
+    // From the first field back to the last button, and on from there to the first field.
+    for _ in 0u64..2u64 { scene.input_with(mut a, .Key { key: .Tab, mods: ui.Mods { shift: true } }, paint, act); let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint) }
+    assert scene.focused() == card_id("tiles").child("buttons").child("apply")
+    tab(mut scene, mut a, mut sh)
+    assert scene.focused() == tiles_start_id()
+    scene.input_with(mut a, .Key { key: .Enter }, paint, act)
+    assert a.dialog is .Closed && a.show_tiles
+    scene.close()
+}
+
+test "the question about files answers to Escape, and Enter doesn't replace them" {
+    let a = with_cells()
+    let scene = ui.Scene.open<Msg>(2048u64, 1280.0, 900.0)
+    let sh = ui.FakeShell {}
+    wait(mut scene, mut a, mut sh, 1u64)
+    ui.dispatch_with(mut scene, mut a, .OpenSheet, paint, act)
+    wait(mut scene, mut a, mut sh, 2u64)
+    a.dialog = .Replace { path: "cat.png", files: ["cat.json", "cat_2.json"] }
+    // Any message draws the window again.
+    ui.dispatch_with(mut scene, mut a, .Unhover, paint, act)
+    wait(mut scene, mut a, mut sh, 3u64)
+    assert scene.rect_of(dialog_part("buttons").child("replace")) is .Some(_)
+    for key in [ui.KeyIn.Enter, ui.KeyIn.Space] {
+        scene.input_with(mut a, .Key { key }, paint, act)
+        assert a.job is .None && a.dialog is .Replace { .. }
+    }
+    scene.input_with(mut a, .Key { key: .Escape }, paint, act)
+    assert a.dialog is .Sheet && a.sheet.open
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    a.dialog = .Replace { path: "cat.png", files: ["cat.json"] }
+    ui.dispatch_with(mut scene, mut a, .Unhover, paint, act)
+    wait(mut scene, mut a, mut sh, 4u64)
+    click(mut scene, mut a, mut sh, dialog_part("buttons").child("replace"))
+    assert a.job is .Some(.ExportSheet)
+    scene.close()
+}

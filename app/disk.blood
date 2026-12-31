@@ -74,6 +74,7 @@ fn App.run(mut a: App, job: Job) needs { native.Dialogs, native.Clipboard, std.s
                 a.offer_copy()
             }
         }
+        .ExportSheet => a.export_sheet()
         .Quit => a.quit = true
     }
 }
@@ -134,11 +135,28 @@ fn App.export(mut a: App, ask: bool) needs { native.Dialogs, std.sys.Fs } {
 }
 
 /// Asks for a file to write, starting from the names the document has already.
-fn App.ask_where(mut a: App, title: str, ext: str) -> Option<str> needs { native.Dialogs } {
+fn App.ask_where(mut a: App, title: str, ext: str) -> Option<str> needs { native.Dialogs, std.sys.Fs } {
     let project = ext == PROJECT_EXT
     let near = if project { a.path.clone() } else { a.png_path() }
     let name = if !project && near is .Some(p) { stem(base_name(p)) } else if a.path is .Some(p) { stem(base_name(p)) } else { a.file_name() }
     let what: native.Ask = if project { .SaveProject } else { .SavePng }
-    let picked = try { native.ask_file(what, title, if near is .Some(p) { folder(p) } else { "" }, "$name.$ext")? } catch { _ => { a.say("The file dialog didn't open.", true); return .None } }
-    if picked is .Some(p) { .Some(with_ext(p, ext)) } else { .None }
+    a.ask_path(what, title, if near is .Some(p) { folder(p) } else { "" }, "$name.$ext", ext)
+}
+
+/// Whether there's a file at `path` that Windows hasn't asked about, as the dialog gave another name.
+fn is_unasked(typed: str, path: str) -> bool needs { std.sys.Fs } { path != typed && (try { std.sys.Fs.exists(path)? } catch { _ => true }) }
+
+/// Shows the dialog for a file to write. If the name needs its extension and that file is there already, the dialog comes again
+/// with the whole name, so that Windows asks about replacing it.
+fn App.ask_path(mut a: App, what: native.Ask, title: str, near: str, name: str, ext: str) -> Option<str> needs { native.Dialogs, std.sys.Fs } {
+    let (dir, start) = (near.clone(), name.clone())
+    while true {
+        let picked = try { native.ask_file(what, title, dir, start)? } catch { _ => { a.say("The file dialog didn't open.", true); return .None } }
+        let .Some(typed) = picked else { return .None }
+        let path = with_ext(typed, ext)
+        if !is_unasked(typed, path) { return .Some(path) }
+        dir = folder(path)
+        start = base_name(path)
+    }
+    .None
 }

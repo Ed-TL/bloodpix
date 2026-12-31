@@ -1,0 +1,479 @@
+/// Exporting sprite sheets, and the tile grid that their frames are cut with: what the cards show, and what the controls do.
+/// The canvas shows the sheet meanwhile.
+namespace bloodpix
+
+/// A number of these cards. The first four are the tile grid's.
+@derive(Copy, Eq, Show)
+pub enum CountPart { TileW, TileH, TileX, TileY, Columns, Rows, Padding, Margin, Inner, Extrusion, MostW, MostH }
+
+/// The sheets while their card is open.
+pub struct SheetWork {
+    open: bool = false
+    made: pix.Sheets = pix.Sheets { sheets: [], notes: [] }
+    /// Why there are none.
+    why: str = ""
+    /// The one that shows, as a document for the canvas. Nothing if there's none, and then the image shows.
+    docs: Vec<pix.Document> = []
+    shown: u64 = 0u64
+    /// The frame that was clicked.
+    picked: Option<u64> = .None
+    /// Where the pointer went down last.
+    pressed: Option<(f64, f64)> = .None
+    pressed_fitted: bool = false
+    /// The view of the image, for when the card closes.
+    was: pix.View = pix.View {}
+    was_fitted: bool = false
+}
+
+/// How far the pointer can move between press and release for a click, in points.
+const CLICK_PT: f64 = 4.0
+/// How high the faded lower edge of the options is.
+const FADE_PT: f32 = 24.0
+
+/// The first control of each card, for giving it the keyboard.
+fn sheet_start_id() -> ui.Id { card_id("sheet").child("options").child("list").child("source").child("choices").index(0u64).child("hit") }
+fn tiles_start_id() -> ui.Id { card_id("tiles").child("size").child("one").child("value") }
+
+// ---- The cards
+
+fn sheet_card(mut v: ui.View<Msg>, a: App) {
+    let how = a.sheeting
+    let cells = how.source == .Cells
+    let layers = a.doc.layers.len() > 1u64
+    try_card(mut v, "sheet", "Export sprite sheet", true, Msg.ExportSheet { replace: false }, { mut v =>
+        view_keys(mut v)
+        v.stack("options", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.scroll("list", ui.Box { style: v.style(ui.Style { scroll_fade_top: 16u8 }), w: .Fill, h: .Fill, gap: 14.0, pad: ui.Insets { left: RING_ROOM, top: RING_ROOM, right: RING_ROOM, bottom: FADE_PT } }) { mut v =>
+                choice_row(mut v, "source", "A frame is", [
+                    Choice { label: "a grid cell", on: cells, msg: .SetSheeting { how: pix.Sheeting { source: .Cells, ..how } } }
+                    Choice { label: "a layer", on: !cells, msg: .SetSheeting { how: pix.Sheeting { source: .Layers, ..how } } }
+                ])
+                if cells { tile_counts(mut v, a) }
+                if layers {
+                    choice_row(mut v, "layers", "Layers", [
+                        Choice { label: "Visible", on: how.layers == .Visible, msg: .SetSheeting { how: pix.Sheeting { layers: .Visible, ..how } } }
+                        Choice { label: "All", on: how.layers == .All, msg: .SetSheeting { how: pix.Sheeting { layers: .All, ..how } } }
+                        Choice { label: "Selected", on: how.layers == .Chosen, msg: .SetSheeting { how: pix.Sheeting { layers: .Chosen, ..how } } }
+                    ])
+                }
+                if layers && cells { option_box(mut v, "separate", "A sheet for each layer", how.separate, pix.Sheeting { separate: !how.separate, ..how }) }
+                choice_row(mut v, "arrangement", "Layout", [
+                    Choice { label: "Packed", on: how.arrangement == .Packed, msg: .SetSheeting { how: pix.Sheeting { arrangement: .Packed, ..how } } }
+                    Choice { label: "Grid", on: how.arrangement == .Grid, msg: .SetSheeting { how: pix.Sheeting { arrangement: .Grid, ..how } } }
+                    Choice { label: "Row", on: how.arrangement == .Row, msg: .SetSheeting { how: pix.Sheeting { arrangement: .Row, ..how } } }
+                    Choice { label: "Column", on: how.arrangement == .Column, msg: .SetSheeting { how: pix.Sheeting { arrangement: .Column, ..how } } }
+                ])
+                if how.arrangement == .Grid { count_pair(mut v, a, "grid", ("Columns", .Columns), ("Rows", .Rows)) }
+                choice_row(mut v, "trim", "Cut clear edges", [
+                    Choice { label: "No", on: how.trim == .None, msg: .SetSheeting { how: pix.Sheeting { trim: .None, ..how } } }
+                    Choice { label: "Each", on: how.trim == .Each, msg: .SetSheeting { how: pix.Sheeting { trim: .Each, ..how } } }
+                    Choice { label: "All alike", on: how.trim == .Together, msg: .SetSheeting { how: pix.Sheeting { trim: .Together, ..how } } }
+                ])
+                count_pair(mut v, a, "room", ("Between frames", .Padding), ("Around the sheet", .Margin))
+                count_pair(mut v, a, "edges", ("Around frames", .Inner), ("Repeat edges", .Extrusion))
+                v.col("boxes", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                    option_box(mut v, "merge", "Merge equal frames", how.merge, pix.Sheeting { merge: !how.merge, ..how })
+                    option_box(mut v, "empty", "Leave out empty frames", how.skip_empty, pix.Sheeting { skip_empty: !how.skip_empty, ..how })
+                    if how.arrangement == .Packed { option_box(mut v, "tight", "Fill the tightest rows", how.best_fit, pix.Sheeting { best_fit: !how.best_fit, ..how }) }
+                    option_box(mut v, "power", "Sides are powers of two", how.power_of_two, pix.Sheeting { power_of_two: !how.power_of_two, ..how })
+                    option_box(mut v, "square", "Square sheet", how.square, pix.Sheeting { square: !how.square, ..how })
+                    ui.kit.checkbox(mut v, "json", "Write a JSON file too", if a.sheet_json { .Checked } else { .Unchecked }, Msg.SetSheetJson { on: !a.sheet_json }, DARK)
+                }
+                count_pair(mut v, a, "most", ("Width at most", .MostW), ("Height at most", .MostH))
+            }
+            // The list goes on under this, so that it's seen that there's more.
+            v.col("fade", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+                v.decorative()
+                let gradient = ui.Gradient { from: float_ink().with_alpha(0.0), to: float_ink(), vertical: true }
+                v.rect("edge", ui.Box { style: v.style(ui.Style { gradient: .Some(gradient) }), w: .Fill, h: .Fixed { pt: FADE_PT } })
+            }
+        }
+        sheet_facts(mut v, a)
+    }) { mut v =>
+        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+        dialog_button(mut v, "cancel", "Cancel", .Secondary, false, Msg.CloseDialog)
+        dialog_button(mut v, "apply", "Export…", .Primary, a.sheet.docs.is_empty(), Msg.ExportSheet { replace: false })
+    }
+}
+
+fn option_box(mut v: ui.View<Msg>, key: str, label: str, on: bool, how: pix.Sheeting) {
+    ui.kit.checkbox(mut v, key, label, if on { .Checked } else { .Unchecked }, Msg.SetSheeting { how }, DARK)
+}
+
+/// What the sheet has come to: its size, which one it is, and what there is to say about it or about the clicked frame.
+fn sheet_facts(mut v: ui.View<Msg>, a: App) {
+    v.col("facts", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets.xy(RING_ROOM, 0.0) }) { mut v =>
+        let n = a.sheet.made.sheets.len()
+        if n > 1u64 {
+            v.row("which", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 4.0 }) { mut v =>
+                v.text_box("name", "${a.sheet.shown + 1u64} of $n: ${a.sheet.made.sheets[a.sheet.shown].name}", .Fill, .Hug, text_style(mut v, 12.5, ui.FACE_REGULAR, ink().text))
+                icon_button(mut v, a, "back", 24.0, .Next { back: true }, false, a.sheet.shown > 0u64, Hint { text: "The sheet before" }, Msg.TurnSheet { by: -1 })
+                icon_button(mut v, a, "next", 24.0, .Next { back: false }, false, a.sheet.shown + 1u64 < n, Hint { text: "The next sheet" }, Msg.TurnSheet { by: 1 })
+            }
+        }
+        if n > 0u64 { v.text("size", a.sheet_size_text(), text_style(mut v, 12.5, ui.FACE_REGULAR, ink().text)) }
+        size_note(mut v, if a.sheet.why == "" { .None } else { .Some(a.sheet.why.clone()) }, a.sheet_note())
+    }
+}
+
+fn tiles_card(mut v: ui.View<Msg>, a: App) {
+    try_card(mut v, "tiles", "Tile grid", false, Msg.TilesDone { show: true }, { mut v =>
+        view_keys(mut v)
+        tile_counts(mut v, a)
+        card_note(mut v, a.tiles_note())
+    }) { mut v =>
+        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+        dialog_button(mut v, "hide", "Hide", .Secondary, false, Msg.TilesDone { show: false })
+        dialog_button(mut v, "apply", "Done", .Primary, false, Msg.TilesDone { show: true })
+    }
+}
+
+/// The size of the tiles and where the first one starts.
+fn tile_counts(mut v: ui.View<Msg>, a: App) {
+    count_pair(mut v, a, "size", ("Width", .TileW), ("Height", .TileH))
+    count_pair(mut v, a, "start", ("From the left", .TileX), ("From the top", .TileY))
+}
+
+/// Two numbers side by side, each with its name above.
+fn count_pair(mut v: ui.View<Msg>, a: App, key: str, one: (str, CountPart), two: (str, CountPart)) {
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        count_box(mut v, a, "one", one.0, one.1)
+        count_box(mut v, a, "two", two.0, two.1)
+    }
+}
+
+fn count_box(mut v: ui.View<Msg>, a: App, key: str, label: str, part: CountPart) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+        v.text("label", label, text_style(mut v, 12.0, ui.FACE_REGULAR, ink().muted))
+        let spec = ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: field_style(mut v, "value", 12.5, true) }
+        if a.count_at == .Some(part) {
+            v.text_field("value", label, a.count_field, spec) { move change => Msg.EditCount { part, change } }
+        } else {
+            let f = ui.TextField {}
+            f.set("${a.count(part)}")
+            v.text_field("value", label, f, spec) { move change => Msg.EditCount { part, change } }
+        }
+        step_keys(mut v, .Up, .Down, { by => Msg.StepCount { part, by } })
+        if part == .TileW && a.dialog is .Tiles { v.on_key(.Tab, ui.Mods { shift: true }, Msg.GoRound { back: true }) }
+        v.on_input_masked(ui.InputMask.of(.Focus).union(ui.InputMask.of(.Blur))) { move e => .Send(if e.kind is .Focus { Msg.AtCount { part } } else { Msg.AwayCount { part } }) }
+    }
+}
+
+fn replace_dialog(mut v: ui.View<Msg>, files: [str]) {
+    let t = ink()
+    let names = base_name(files[0])
+    for i in 1u64..std.num.min(files.len, 6u64) { names = "$names\n${base_name(files[i])}" }
+    if files.len > 6u64 { names = "$names\nand ${files.len - 6u64} more" }
+    dialog_card(mut v, if files.len == 1u64 { "Replace this file?" } else { "Replace these ${files.len} files?" }) { mut v =>
+        v.text("why", "The sheet would be written over what's there now.", text_style(mut v, 13.0, ui.FACE_REGULAR, t.muted))
+        v.text("names", names, text_style(mut v, 13.0, ui.FACE_REGULAR, t.text))
+        dialog_end(mut v, "replace", "Replace", true, Msg.ExportSheet { replace: true })
+    }
+}
+
+// ---- What they say
+
+fn App.sheet_size_text(a: App) -> str {
+    let s = a.sheet.made.sheets[a.sheet.shown]
+    let places: u64 = 0
+    for f in s.frames { if f.same_as is .None { places += 1u64 } }
+    let n = s.frames.len()
+    let frames = if n == 1u64 { "1 frame" } else { "$n frames" }
+    "${s.image.w} × ${s.image.h}, $frames${if places == n { "" } else if places == 1u64 { " in 1 place" } else { " in $places places" }}"
+}
+
+/// About the clicked frame, or else about all of them.
+fn App.sheet_note(a: App) -> str {
+    if a.sheet.picked is .Some(i) { return a.frame_note(i) }
+    let out = ""
+    for n in a.sheet.made.notes { out = "$out$n " }
+    if a.sheet.docs.is_empty() { out } else { "${out}Click a frame to see its numbers." }
+}
+
+fn App.frame_note(a: App, i: u64) -> str {
+    let s = a.sheet.made.sheets[a.sheet.shown]
+    let f = s.frames[i]
+    let from = if a.sheeting.source == .Layers { "layer ${s.names[i]}" } else { "column ${f.column}, row ${f.row}" }
+    let out = "Frame $i: $from. It's at ${f.place.x0}, ${f.place.y0} and ${f.place.w()} × ${f.place.h()}."
+    if f.part.w() != f.w || f.part.h() != f.h { out = "$out Cut from ${f.w} × ${f.h}, starting at ${f.part.x0}, ${f.part.y0}." }
+    let twins: Vec<u64> = []
+    for k in 0u64..s.frames.len() { if s.frames[k].same_as == .Some(i) { twins.push(k) } }
+    if twins.is_empty() { return out }
+    if twins.len() == 1u64 { return "$out Frame ${twins[0]} looks the same." }
+    let names = "${twins[0]}"
+    for k in 1u64..std.num.min(twins.len(), 8u64) { names = "$names, ${twins[k]}" }
+    "$out Frames $names${if twins.len() > 8u64 { " and ${twins.len() - 8u64} more" } else { "" }} look the same."
+}
+
+fn App.tiles_note(a: App) -> str {
+    let columns = (a.doc.w - a.tiles.x) / a.tiles.w
+    let rows = (a.doc.h - a.tiles.y) / a.tiles.h
+    if columns < 1 || rows < 1 { return "No whole tile fits in the image." }
+    "$columns × $rows whole tiles. A sprite sheet cuts its frames with the same grid."
+}
+
+// ---- Numbers
+
+/// The lowest that a number can be.
+fn CountPart.least(p: CountPart) -> i64 { match p { .TileW | .TileH | .Columns | .Rows | .MostW | .MostH => 1, _ => 0 } }
+
+fn App.count(a: App, part: CountPart) -> i64 {
+    let s = a.sheeting
+    match part {
+        .TileW => a.tiles.w
+        .TileH => a.tiles.h
+        .TileX => a.tiles.x
+        .TileY => a.tiles.y
+        .Columns => s.columns
+        .Rows => s.rows
+        .Padding => s.padding
+        .Margin => s.margin
+        .Inner => s.inner
+        .Extrusion => s.extrusion
+        .MostW => s.max_w
+        .MostH => s.max_h
+    }
+}
+
+/// Changes a number, or takes the nearest that it can be.
+fn App.set_count(mut a: App, part: CountPart, n: i64) {
+    let was = a.sheet_how()
+    let how = (match part {
+        .TileW => pix.Sheeting { frame_w: n, ..was }
+        .TileH => pix.Sheeting { frame_h: n, ..was }
+        .TileX => pix.Sheeting { origin_x: n, ..was }
+        .TileY => pix.Sheeting { origin_y: n, ..was }
+        .Columns => pix.Sheeting { columns: n, ..was }
+        .Rows => pix.Sheeting { rows: n, ..was }
+        .Padding => pix.Sheeting { padding: n, ..was }
+        .Margin => pix.Sheeting { margin: n, ..was }
+        .Inner => pix.Sheeting { inner: n, ..was }
+        .Extrusion => pix.Sheeting { extrusion: n, ..was }
+        .MostW => pix.Sheeting { max_w: n, ..was }
+        .MostH => pix.Sheeting { max_h: n, ..was }
+    }).limited()
+    if how == was { return }
+    a.tiles = pix.TileGrid { x: how.origin_x, y: how.origin_y, w: how.frame_w, h: how.frame_h }
+    a.sheeting = pix.Sheeting { separate: a.sheeting.separate, ..how }
+    a.make_sheets()
+}
+
+/// Its field has got the keyboard. All of the number is selected, so that typing replaces it.
+fn App.at_count(mut a: App, part: CountPart) {
+    if a.count_at == .Some(part) { return }
+    a.count_at = .Some(part)
+    a.show_count(part)
+}
+
+fn App.show_count(mut a: App, part: CountPart) {
+    a.count_field.set("${a.count(part)}")
+    a.count_field.select_all()
+}
+
+fn App.edit_count(mut a: App, part: CountPart, change: ui.FieldChange) {
+    a.at_count(part)
+    let .Some(text) = edited(mut a.count_field, change, .Count) else { return }
+    let n = tune_number(text) ?? 0i64
+    // Until there's a number that it can be, the last one counts.
+    if text == "" || n < part.least() { return }
+    a.set_count(part, n)
+    if a.count(part) != n { a.count_field.set("${a.count(part)}") }
+}
+
+fn App.step_count(mut a: App, part: CountPart, by: i64) {
+    a.set_count(part, a.count(part) + by)
+    a.count_at = .Some(part)
+    a.show_count(part)
+}
+
+// ---- Making the sheets
+
+/// How the sheets are made now, with the tile grid as the grid of the frames.
+fn App.sheet_how(a: App) -> pix.Sheeting { pix.Sheeting { frame_w: a.tiles.w, frame_h: a.tiles.h, origin_x: a.tiles.x, origin_y: a.tiles.y, separate: a.sheeting.separate && a.doc.layers.len() > 1u64, ..a.sheeting } }
+
+fn App.open_sheet(mut a: App) {
+    if a.tools.active() || a.is_typing() { return }
+    // One layer would be one frame.
+    if a.doc.layers.len() == 1u64 { a.sheeting.source = .Cells }
+    a.view.settle()
+    a.sheet = SheetWork { open: true, was: a.view, was_fitted: a.fitted }
+    a.dialog = .Sheet
+    a.fitted = true
+    a.make_sheets()
+}
+
+/// Goes back to the image, as it was before the card.
+fn App.leave_sheet(mut a: App) {
+    a.stop_gesture()
+    let (w, h) = (a.view.w, a.view.h)
+    a.view = a.sheet.was
+    a.view.resize(w, h)
+    a.fitted = a.sheet.was_fitted
+    if a.fitted { a.fit_image() }
+    a.sheet = SheetWork {}
+    a.count_at = .None
+    a.canvas.forget()
+}
+
+fn App.fit_image(mut a: App) { a.view.fit(a.doc.w, a.doc.h, FIT_PAD * a.scale) }
+
+/// Makes the sheets again, if their card is open.
+fn App.make_sheets(mut a: App) {
+    if !a.sheet.open { return }
+    a.sheet.why = ""
+    a.sheet.picked = .None
+    a.sheet.made = try { a.doc.sheets(a.sheet_how(), a.chosen_layers())? } catch { e => {
+        a.sheet.why = e.why.clone()
+        pix.Sheets { sheets: [], notes: [] }
+    } }
+    if a.sheet.shown >= a.sheet.made.sheets.len() { a.sheet.shown = 0u64 }
+    a.show_sheet()
+}
+
+/// Puts the sheet on the canvas, in view.
+fn App.show_sheet(mut a: App) {
+    a.sheet.docs.clear()
+    if a.sheet.shown < a.sheet.made.sheets.len() {
+        let m = a.sheet.made.sheets[a.sheet.shown].image
+        a.sheet.docs.push(pix.Document.from_image(pix.Image { w: m.w, h: m.h, px: m.px.clone() }))
+    }
+    a.canvas.forget()
+    let (w, h) = a.scene_size()
+    if !a.view.shows(w, h) { a.fitted = true }
+    if a.fitted { a.fit_view() }
+}
+
+fn App.set_sheeting(mut a: App, how: pix.Sheeting) {
+    let grid = how.arrangement == .Grid && a.sheeting.arrangement != .Grid
+    a.sheeting = how
+    // A grid starts out with the cells as they are in the image, or with the layers in as many rows as columns.
+    if grid && how.columns == 1 && how.rows == 1 {
+        let n = a.doc.layers.len().to_i64()
+        let columns = if how.source == .Cells { (a.doc.w - a.tiles.x) / a.tiles.w } else { n.to_f64().sqrt().ceil().to_i64() }
+        let rows = if how.source == .Cells { (a.doc.h - a.tiles.y) / a.tiles.h } else { (n + columns - 1) / columns }
+        a.sheeting = (pix.Sheeting { columns, rows, ..how }).limited()
+    }
+    a.make_sheets()
+}
+
+fn App.turn_sheet(mut a: App, by: i64) {
+    let to = a.sheet.shown.to_i64() + by
+    if to < 0 || to >= a.sheet.made.sheets.len().to_i64() { return }
+    a.sheet.shown = to.to_u64()
+    a.sheet.picked = .None
+    a.show_sheet()
+}
+
+/// The button was let go. If that was a click, the frame there is picked, or none if there's no frame.
+fn App.pick_frame(mut a: App) {
+    let .Some((x0, y0)) = std.mem.take(mut a.sheet.pressed) else { return }
+    let .Some((x, y)) = a.pointer else { return }
+    if a.sheet.docs.is_empty() || (x - x0).abs() + (y - y0).abs() > CLICK_PT * a.scale { return }
+    let p = a.point(x, y)
+    // The hand can have shaken a little.
+    if a.sheet.pressed_fitted {
+        a.fitted = true
+        a.fit_view()
+    }
+    a.sheet.picked = .None
+    let frames = a.sheet.made.sheets[a.sheet.shown].frames.view_of()
+    for i in 0u64..frames.len {
+        let r = frames[i].cell
+        if frames[i].same_as is .None && p.x >= r.x0 && p.y >= r.y0 && p.x < r.x1 && p.y < r.y1 { a.sheet.picked = .Some(i) }
+    }
+    a.canvas.redo()
+}
+
+// ---- Files
+
+/// The files of the sheets when `path` is where the user wants them: an image for each, and its JSON file after it if there is one.
+fn App.sheet_targets(a: App, path: str) -> Vec<(str, Option<str>)> {
+    let base = path[0u64..path.len() - 4u64].clone()
+    let out: Vec<(str, Option<str>)> = []
+    for end in a.sheet.made.endings() { out.push(("$base$end.png", if a.sheet_json { .Some("$base$end.json") } else { .None })) }
+    out
+}
+
+/// Asks where the sheet goes: where it went last, or else next to the image.
+fn App.ask_sheet(mut a: App) -> Option<str> needs { native.Dialogs, std.sys.Fs } {
+    let near: Option<str> = if a.sheet_path is .Some(p) { .Some(p.clone()) } else { a.png_path() }
+    let name = if a.sheet_path is .Some(p) { base_name(p) } else if near is .Some(p) { "${stem(base_name(p))}_sheet.png" } else { "sheet.png" }
+    a.ask_path(.SavePng, "Export the sprite sheet", if near is .Some(p) { folder(p) } else { "" }, name, "png")
+}
+
+/// A file that was written: its path in small letters, and its size and a checksum of what's in it.
+@derive(Eq, Show)
+pub struct Written { path: str, size: u64, sum: u64 }
+
+/// Whether the file is still as it was written here.
+fn App.is_ours(a: App, file: str) -> bool needs { std.sys.Fs } {
+    for w in a.sheet_files {
+        if w.path != file.lower() { continue }
+        let now = try { std.sys.Fs.read_regular_bounded(file, w.size + 1u64)? } catch { _ => return false }
+        return now.len() == w.size && std.hash.xxh64(now, 0u64) == w.sum
+    }
+    false
+}
+
+/// Files that are there already and that nobody has agreed to lose. Windows has asked about `path` itself.
+fn App.sheet_losses(a: App, path: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for (png, json) in a.sheet_targets(path) {
+        for file in [png.clone(), if json is .Some(j) { j.clone() } else { png.clone() }] {
+            if file.lower() == path.lower() || out.contains(file) { continue }
+            let there = try { std.sys.Fs.exists(file)? } catch { _ => true }
+            if there && !a.is_ours(file) { out.push(file.clone()) }
+        }
+    }
+    out
+}
+
+fn App.export_sheet(mut a: App) needs { native.Dialogs, std.sys.Fs } {
+    if a.sheet.docs.is_empty() { return }
+    let agreed: Vec<str> = []
+    let there: Option<str> = .None
+    if a.dialog is .Replace { path, files } {
+        there = .Some(path.clone())
+        agreed = files.clone()
+    }
+    let path = if there is .Some(p) { p.clone() } else {
+        let .Some(picked) = a.ask_sheet() else { return }
+        picked
+    }
+    // More of them can have come while the question was open.
+    let losses = a.sheet_losses(path)
+    if (losses.any { file => !agreed.contains(file) }) {
+        a.dialog = .Replace { path, files: move losses }
+        return
+    }
+    a.dialog = .Sheet
+    a.write_sheets(path)
+}
+
+/// Writes the files and closes the card. If one can't be written, the card stays.
+fn App.write_sheets(mut a: App, path: str) needs { std.sys.Fs } {
+    let targets = a.sheet_targets(path)
+    // All of them are made before the first one is written.
+    let files: Vec<(str, Vec<u8>)> = []
+    for i in 0u64..targets.len() {
+        let s = a.sheet.made.sheets[i]
+        let bytes = try { s.image.to_png()? } catch { e => return a.say("The sprite sheet wasn't exported. ${e.why}", true) }
+        files.push((targets[i].0.clone(), move bytes))
+        if targets[i].1 is .Some(json) {
+            let text: Vec<u8> = []
+            text.push_bytes(std.bytes.of_str(s.to_json(base_name(targets[i].0))))
+            files.push((json.clone(), move text))
+        }
+    }
+    for (file, bytes) in files {
+        let _ = try { std.sys.Fs.write_atomic(file, bytes)? } catch { _ => return a.say("${base_name(file)} can't be written.", true) }
+        let name = file.lower()
+        a.sheet_files.retain { w => w.path != name }
+        a.sheet_files.push(Written { path: name, size: bytes.len(), sum: std.hash.xxh64(bytes, 0u64) })
+    }
+    a.sheet_path = .Some(path.clone())
+    let first = base_name(targets[0].0)
+    a.say(if targets.len() > 1u64 { "Exported ${targets.len()} sprite sheets" } else if targets[0].1 is .Some(j) { "Exported $first and ${base_name(j)}" } else { "Exported $first" }, false)
+    a.dialog = .Closed
+    a.leave_sheet()
+}

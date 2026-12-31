@@ -1,0 +1,57 @@
+/// How a sprite sheet is marked on the canvas: an outline around each frame, and its number.
+namespace pix
+
+/// The narrowest frames that get an outline, in points on the screen.
+priv const LEAST_FRAME_PT: f64 = 6.0
+priv const LABEL_BACK: u32 = 0xff181413u32
+/// The digits, 3 dots wide and 5 high. The lowest bit is the top left dot, and the next one is to its right.
+priv const DIGITS: [u32; 10] = [0x7b6fu32, 0x749au32, 0x73e7u32, 0x79e7u32, 0x49edu32, 0x79cfu32, 0x7bcfu32, 0x4927u32, 0x7befu32, 0x79efu32]
+
+/// Outlines the frames over a picture of the sheet that `draw` has just drawn whole, and numbers them where there's room. `hot`
+/// stands out.
+pub fn Canvas.mark_frames(mut c: Canvas, frames: [SheetFrame], hot: Option<u64>) {
+    let line = std.num.max(c.look.scale.round().to_i64(), 1i64)
+    let least = LEAST_FRAME_PT * c.look.scale
+    for i in 0u64..frames.len {
+        if frames[i].same_as is .Some(_) { continue }
+        let r = on_screen(c.look.pose, frames[i].place)
+        if r.w().to_f64() < least || r.h().to_f64() < least { continue }
+        if r.x1 + line <= 0 || r.y1 + line <= 0 || r.x0 >= c.w || r.y0 >= c.h { continue }
+        c.fill_edges(r, line, 0, TILE_INK)
+        c.label_frame(r, i, line * 2)
+    }
+    if hot is .Some(i) && i < frames.len { c.fill_edges(on_screen(c.look.pose, frames[i].place), line * 2, line, FRAME_INK) }
+}
+
+/// A line around `r`, which starts `out` pixels outside of it. The far sides are just past `r`, so that frames side by side share
+/// a line.
+fn Canvas.fill_edges(mut c: Canvas, r: Rect, line: i64, out: i64, ink: u32) {
+    let o = Rect { x0: r.x0 - out, y0: r.y0 - out, x1: r.x1 + line, y1: r.y1 + line }
+    c.fill(Rect { y1: o.y0 + line, ..o }, ink)
+    c.fill(Rect { y0: o.y1 - line, ..o }, ink)
+    c.fill(Rect { x1: o.x0 + line, ..o }, ink)
+    c.fill(Rect { x0: o.x1 - line, ..o }, ink)
+}
+
+fn Canvas.fill(mut c: Canvas, r: Rect, ink: u32) {
+    let on = r.clip(c.w, c.h)
+    for y in on.y0..on.y1 { for x in on.x0..on.x1 { c.set_pixel(((y * c.w + x) * 4).to_u64(), ink) } }
+}
+
+/// Writes `n` into the corner of a frame at `r`, if that leaves most of the frame to be seen. `dot` is the side of the digits' dots.
+fn Canvas.label_frame(mut c: Canvas, r: Rect, n: u64, dot: i64) {
+    let text = "$n"
+    let (w, h) = ((text.len().to_i64() * 4 + 1) * dot, 7 * dot)
+    if r.w() < w * 2 || r.h() < h * 2 { return }
+    // Beside the outline.
+    let (x, y) = (r.x0 + dot / 2, r.y0 + dot / 2)
+    c.fill(Rect { x0: x, y0: y, x1: x + w, y1: y + h }, LABEL_BACK)
+    for i in 0u64..text.len() {
+        let bits = DIGITS[(text.byte(i) - 48u8).to_u64()]
+        for k in 0i64..15 {
+            if (bits >> k.to_u32()) & 1u32 == 0u32 { continue }
+            let (px, py) = (x + (1 + i.to_i64() * 4 + k % 3) * dot, y + (1 + k / 3) * dot)
+            c.fill(Rect { x0: px, y0: py, x1: px + dot, y1: py + dot }, TILE_INK)
+        }
+    }
+}

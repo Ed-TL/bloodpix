@@ -128,10 +128,10 @@ test "the View menu has both directions, and shows which are on" {
     let scene = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
     let sh = ui.FakeShell {}
     let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
-    for (item, want) in [(17u64, pix.Tiling { across: true }), (18u64, pix.Tiling { across: true, down: true }), (17u64, pix.Tiling { down: true })] {
+    for (item, want) in [(32u64, pix.Tiling { across: true }), (33u64, pix.Tiling { across: true, down: true }), (32u64, pix.Tiling { down: true })] {
         click(mut scene, mut a, mut sh, ui.key("window").child("frame").child("top").child("menus").child("View"))
         let groups = menu_groups(a)
-        assert groups[1][1].ticked == a.tools.tiling.across && groups[1][2].ticked == a.tools.tiling.down
+        assert groups[2][0].ticked == a.tools.tiling.across && groups[2][1].ticked == a.tools.tiling.down
         click(mut scene, mut a, mut sh, ui.key("window").child("menu").child("frame").child("list").child("item").index(item).child("hit"))
         assert a.tools.tiling == want && a.menu is .Closed
     }

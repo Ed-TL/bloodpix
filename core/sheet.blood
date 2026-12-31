@@ -1,0 +1,523 @@
+/// Sprite sheets: the frames of a document packed into one image, or into one for each layer, and where each of them went.
+/// The JSON is the same as vkpix's, and so are the layouts, apart from packed ones, which vkpix often makes into long strips.
+namespace pix
+
+/// What a frame is: a whole layer, or a cell of a grid over the image.
+@derive(Copy, Eq, Show)
+pub enum FrameSource { Layers, Cells }
+
+/// How the frames are laid out. `Packed` looks for the smallest sheet, and the others keep the frames in order.
+@derive(Copy, Eq, Show)
+pub enum Arrangement { Packed, Grid, Row, Column }
+
+/// Which layers are in the sheet. `Chosen` are the ones given to `Document.sheets`.
+@derive(Copy, Eq, Show)
+pub enum SheetLayers { Visible, All, Chosen }
+
+/// What's cut off the frames: nothing, the clear edges of each one, or the edges that are clear in all of them.
+@derive(Copy, Eq, Show)
+pub enum SheetTrim { None, Each, Together }
+
+/// How sheets are made.
+@derive(Copy, Eq, Show)
+pub struct Sheeting {
+    source: FrameSource = .Layers
+    /// The size of the cells, and where the first one starts.
+    frame_w: i64 = 16
+    frame_h: i64 = 16
+    origin_x: i64 = 0
+    origin_y: i64 = 0
+    arrangement: Arrangement = .Packed
+    /// Packed frames go to the fullest row with room, instead of the first.
+    best_fit: bool = false
+    /// The size of the `Grid` arrangement. It gets more rows if the frames need them.
+    columns: i64 = 1
+    rows: i64 = 1
+    power_of_two: bool = false
+    square: bool = false
+    /// Frames that look the same share a place, and clear ones are left out.
+    merge: bool = false
+    skip_empty: bool = false
+    layers: SheetLayers = .Visible
+    /// Makes a sheet of each layer. Only for cells.
+    separate: bool = false
+    trim: SheetTrim = .None
+    /// The room between frames, around the sheet, and around each frame.
+    padding: i64 = 0
+    margin: i64 = 0
+    inner: i64 = 0
+    /// How many times the edge pixels of a frame are repeated outwards, so that scaling doesn't mix in what's beside it.
+    extrusion: i64 = 0
+    max_w: i64 = 4096
+    max_h: i64 = 4096
+}
+
+/// The most frames in a sheet.
+pub const MAX_FRAMES: i64 = 16384
+pub const MAX_SPACING: i64 = 4096
+/// The most pixels in all sheets together, which are half a gigabyte.
+priv const MOST_PIXELS: i64 = 128_000_000
+
+/// The same with every number inside its limits.
+pub fn Sheeting.limited(s: Sheeting) -> Sheeting {
+    let side: fn(i64) -> i64 = { n => std.num.clamp(n, 1i64, MAX_SIDE) }
+    let room: fn(i64) -> i64 = { n => std.num.clamp(n, 0i64, MAX_SPACING) }
+    Sheeting {
+        frame_w: side(s.frame_w), frame_h: side(s.frame_h)
+        origin_x: std.num.clamp(s.origin_x, 0i64, MAX_SIDE), origin_y: std.num.clamp(s.origin_y, 0i64, MAX_SIDE)
+        columns: std.num.clamp(s.columns, 1i64, MAX_FRAMES), rows: std.num.clamp(s.rows, 1i64, MAX_FRAMES)
+        padding: room(s.padding), margin: room(s.margin), inner: room(s.inner), extrusion: room(s.extrusion)
+        max_w: side(s.max_w), max_h: side(s.max_h)
+        ..s
+    }
+}
+
+/// A frame and its place. All of its rectangles are half open.
+@derive(Copy, Eq, Show)
+pub struct SheetFrame {
+    /// The layer that it's from, if it's from one, and where in the grid.
+    layer: Option<u64>
+    column: i64
+    row: i64
+    /// Its corner in the image and its size before anything was cut off, and the part that was left, from that corner.
+    at: Point = Point {}
+    w: i64
+    h: i64
+    part: Rect
+    /// Everything that it takes in the sheet, and only its pixels.
+    cell: Rect = Rect {}
+    place: Rect = Rect {}
+    /// The frame that looks the same, whose place this one shares.
+    same_as: Option<u64> = .None
+}
+
+pub struct Sheet {
+    /// The layer's name if there's a sheet for each.
+    name: str
+    image: Image
+    frames: Vec<SheetFrame>
+    /// The names of the frames' layers, or empty ones.
+    names: Vec<str>
+}
+
+pub struct Sheets {
+    sheets: Vec<Sheet>
+    /// What the user might not expect about them.
+    notes: Vec<str>
+}
+
+/// Why there's no sheet.
+@derive(Eq, Show)
+pub struct NoSheet { why: str }
+
+/// What's counted over all sheets for the notes.
+struct SheetTally { empty: u64 = 0u64, same: u64 = 0u64, more_rows: bool = false, pixels: i64 = 0 }
+
+/// Makes the sheets. `chosen` are ids of layers.
+pub fn Document.sheets(d: Document, asked: Sheeting, chosen: [u64]) -> Sheets fails { NoSheet } {
+    let how = asked.limited()
+    let layers: Vec<u64> = []
+    for i in 0u64..d.layers.len() {
+        let l = d.layers[i]
+        let wanted = match how.layers {
+            .All => true
+            .Visible => l.visible && l.opacity > 0u8
+            .Chosen => chosen.any { id => id == l.id }
+        }
+        if wanted { layers.push(i) }
+    }
+    if layers.is_empty() { fail NoSheet { why: if how.layers == .Visible { "All layers are hidden." } else { "No layers are selected." } } }
+    let out = Sheets { sheets: [], notes: [] }
+    let tally = SheetTally {}
+    if how.source == .Layers {
+        let frames: Vec<SheetFrame> = []
+        for i in layers { frames.push(SheetFrame { layer: .Some(i), column: 0, row: frames.len().to_i64(), w: d.w, h: d.h, part: Rect { x0: 0, y0: 0, x1: d.w, y1: d.h } }) }
+        if d.make_sheet(how, "", Image { w: 0, h: 0, px: [] }, move frames, mut tally)? is .Some(s) { out.sheets.push(move s) }
+    } else {
+        let cells = d.cells(how)?
+        if (d.w - cells.x0) % how.frame_w != 0 || (d.h - cells.y0) % how.frame_h != 0 { out.notes.push("The frames don't fill the image evenly. What's left over at its edges isn't in the sheet.") }
+        for n in 0u64..(if how.separate { layers.len() } else { 1u64 }) {
+            let from = if how.separate { layers[n..n + 1u64] } else { layers[0u64..layers.len()] }
+            // vkpix counts them from the bottom, and says 0 when there are many.
+            let layer: Option<u64> = if from.len == 1u64 { .Some(from[0]) } else { .None }
+            let frames: Vec<SheetFrame> = []
+            for row in 0i64..cells.h() / how.frame_h {
+                for column in 0i64..cells.w() / how.frame_w {
+                    let (x, y) = (cells.x0 + column * how.frame_w, cells.y0 + row * how.frame_h)
+                    frames.push(SheetFrame { layer, column, row, at: Point { x, y }, w: how.frame_w, h: how.frame_h, part: Rect { x0: 0, y0: 0, x1: how.frame_w, y1: how.frame_h } })
+                }
+            }
+            let name = if how.separate { d.layers[layers[n]].name.clone() } else { "" }
+            if d.make_sheet(how, name, d.blended(from, cells), move frames, mut tally)? is .Some(s) { out.sheets.push(move s) }
+        }
+    }
+    if out.sheets.is_empty() { fail NoSheet { why: "All frames are empty." } }
+    if tally.empty > 0u64 { out.notes.push(if tally.empty == 1u64 { "One empty frame was left out." } else { "${tally.empty} empty frames were left out." }) }
+    if tally.same > 0u64 { out.notes.push(if tally.same == 1u64 { "One frame looks like another and shares its place." } else { "${tally.same} frames look like others and share their places." }) }
+    if tally.more_rows { out.notes.push("There are more frames than places in the grid, so it has more rows.") }
+    out
+}
+
+/// The part of the image that whole cells cover.
+fn Document.cells(d: Document, how: Sheeting) -> Rect fails { NoSheet } {
+    let (x, y) = (how.origin_x, how.origin_y)
+    let columns = (d.w - x) / how.frame_w
+    let rows = (d.h - y) / how.frame_h
+    if columns < 1 || rows < 1 { fail NoSheet { why: "No whole frame fits in the image." } }
+    if columns * rows > MAX_FRAMES { fail NoSheet { why: "That makes ${columns * rows} frames. A sheet can have $MAX_FRAMES." } }
+    Rect { x0: x, y0: y, x1: x + columns * how.frame_w, y1: y + rows * how.frame_h }
+}
+
+/// The layers `from` over each other, whether they show or not. Only `r` is looked at.
+fn Document.blended(d: Document, from: [u64], r: Rect) -> Image {
+    let out = Image.new(d.w, d.h)
+    for n in from {
+        let opacity = d.layers[n].opacity.to_u32()
+        for y in r.y0..r.y1 {
+            for i in out.index(r.x0, y)..out.index(r.x1, y) {
+                let p = d.layers[n].image.px[i]
+                if p >> 24u32 != 0u32 { out.px[i] = blend_over(out.px[i], p, opacity) }
+            }
+        }
+    }
+    out
+}
+
+// ---- The pixels of a frame
+
+/// `p` as it looks on a layer of this opacity. All clear pixels are the same.
+@inline
+fn faded(p: u32, opacity: u32) -> u32 {
+    let a = (p >> 24u32) * opacity / 255u32
+    if a == 0u32 { 0u32 } else { (p & 0xffffffu32) | (a << 24u32) }
+}
+
+/// The image that the frame is cut from, and how opaque it's there: its layer, or the layers in `flat`, which are blended already.
+fn Document.source_of(d: Document, flat: Image, f: SheetFrame) -> [u32] { if flat.w == 0 && f.layer is .Some(n) { d.layers[n].image.px.view_of() } else { flat.px.view_of() } }
+fn Document.fading_of(d: Document, flat: Image, f: SheetFrame) -> u32 { if flat.w == 0 && f.layer is .Some(n) { d.layers[n].opacity.to_u32() } else { 255u32 } }
+
+/// Where pixel `x`, `y` of what's left of the frame is in an image `w` wide.
+@inline
+fn SheetFrame.index(f: SheetFrame, w: i64, x: i64, y: i64) -> u64 { ((f.at.y + f.part.y0 + y) * w + f.at.x + f.part.x0 + x).to_u64() }
+
+/// The smallest rectangle in the frame with everything that isn't clear.
+fn SheetFrame.used(f: SheetFrame, px: [u32], w: i64, opacity: u32) -> Rect {
+    let out = Rect {}
+    for y in 0i64..f.h {
+        let base = f.index(w, 0, y)
+        let (x0, x1) = (0i64, f.w)
+        while x0 < x1 && faded(px[base + x0.to_u64()], opacity) == 0u32 { x0 += 1 }
+        while x1 > x0 && faded(px[base + (x1 - 1).to_u64()], opacity) == 0u32 { x1 -= 1 }
+        if x0 < x1 { out = out.join(Rect { x0, y0: y, x1, y1: y + 1 }) }
+    }
+    out
+}
+
+/// The same number for frames that look the same.
+fn SheetFrame.hash(f: SheetFrame, px: [u32], w: i64, opacity: u32) -> u64 {
+    let h = (f.part.w() * 65536 + f.part.h()).to_u64()
+    for y in 0i64..f.part.h() {
+        let base = f.index(w, 0, y)
+        for x in 0u64..f.part.w().to_u64() { h = (h ^ faded(px[base + x], opacity).to_u64()).wrapping_mul(1_099_511_628_211u64) }
+    }
+    h
+}
+
+fn Document.look_same(d: Document, flat: Image, a: SheetFrame, b: SheetFrame) -> bool {
+    if a.part.w() != b.part.w() || a.part.h() != b.part.h() { return false }
+    let (one, two) = (d.source_of(flat, a), d.source_of(flat, b))
+    let (fade, other) = (d.fading_of(flat, a), d.fading_of(flat, b))
+    for y in 0i64..a.part.h() {
+        let (i, k) = (a.index(d.w, 0, y), b.index(d.w, 0, y))
+        for x in 0u64..a.part.w().to_u64() { if faded(one[i + x], fade) != faded(two[k + x], other) { return false } }
+    }
+    true
+}
+
+/// Puts what's left of the frame at its place, and repeats its edge pixels `more` times outwards.
+fn Image.put(mut out: Image, f: SheetFrame, px: [u32], w: i64, opacity: u32, more: i64) {
+    let (wide, high) = (f.part.w(), f.part.h())
+    for dy in -more..high + more {
+        let from = f.index(w, 0, std.num.clamp(dy, 0i64, high - 1))
+        let to = out.index(f.place.x0, f.place.y0 + dy)
+        for x in 0u64..wide.to_u64() { out.px[to + x] = faded(px[from + x], opacity) }
+        let (first, last) = (out.px[to], out.px[to + (wide - 1).to_u64()])
+        for k in 0u64..more.to_u64() {
+            out.px[to - k - 1u64] = first
+            out.px[to + wide.to_u64() + k] = last
+        }
+    }
+}
+// ---- One sheet
+
+/// Cuts, compares, lays out and draws the frames. `flat` has the pixels of cells, and is empty if the frames are layers. Nothing
+/// if all of them are left out.
+fn Document.make_sheet(d: Document, how: Sheeting, name: str, flat: Image, move all: Vec<SheetFrame>, mut tally: SheetTally) -> Option<Sheet> fails { NoSheet } {
+    let used: Vec<Rect> = []
+    let together = Rect {}
+    if how.trim != .None || how.skip_empty {
+        for f in all {
+            let r = f.used(d.source_of(flat, f), d.w, d.fading_of(flat, f))
+            used.push(r)
+            together = together.join(r)
+        }
+    }
+    let frames: Vec<SheetFrame> = []
+    for i in 0u64..all.len() {
+        let f = all[i]
+        if how.skip_empty && used[i].is_empty() {
+            tally.empty += 1u64
+            continue
+        }
+        let part = match how.trim { .None => f.part, .Each => used[i], .Together => together }
+        frames.push(SheetFrame { part: if part.is_empty() { f.part } else { part }, ..f })
+    }
+    if frames.is_empty() { return .None }
+
+    // Those that get a place of their own.
+    let own: Vec<u64> = []
+    let known = Map.new<u64, u64>()
+    for i in 0u64..frames.len() {
+        if how.merge {
+            let f = frames[i]
+            let hash = f.hash(d.source_of(flat, f), d.w, d.fading_of(flat, f))
+            let first: Option<u64> = try { .Some(known.get(hash)?) } catch { _ => .None }
+            if first is .Some(n) && d.look_same(flat, frames[n], f) {
+                frames[i].same_as = first
+                tally.same += 1u64
+                continue
+            }
+            if first is .None { known.insert(hash, i) }
+        }
+        own.push(i)
+    }
+
+    let edge = how.inner + how.extrusion
+    let sizes: Vec<Point> = []
+    for i in own { sizes.push(Point { x: frames[i].part.w() + edge * 2, y: frames[i].part.h() + edge * 2 }) }
+    let (places, size) = lay_out(how, sizes, mut tally)
+    let (w, h) = how.sheet_size(size)
+    if w > how.max_w || h > how.max_h { fail NoSheet { why: "The sheet would be $w × $h, and the most is ${how.max_w} × ${how.max_h}." } }
+    if !size_ok(w, h) { fail NoSheet { why: "The sheet would be too large." } }
+    tally.pixels += w * h
+    if tally.pixels > MOST_PIXELS { fail NoSheet { why: "The sheets would take too much memory together." } }
+
+    let sheet = Image.new(w, h)
+    for k in 0u64..own.len() {
+        let (x, y) = (places[k].x + how.margin, places[k].y + how.margin)
+        let cell = Rect { x0: x, y0: y, x1: x + sizes[k].x, y1: y + sizes[k].y }
+        let place = Rect { x0: cell.x0 + edge, y0: cell.y0 + edge, x1: cell.x1 - edge, y1: cell.y1 - edge }
+        let f = SheetFrame { cell, place, ..frames[own[k]] }
+        frames[own[k]] = f
+        sheet.put(f, d.source_of(flat, f), d.w, d.fading_of(flat, f), how.extrusion)
+    }
+    let names: Vec<str> = []
+    for i in 0u64..frames.len() {
+        if frames[i].same_as is .Some(n) { frames[i] = SheetFrame { cell: frames[n].cell, place: frames[n].place, ..frames[i] } }
+        names.push(if flat.w == 0 && frames[i].layer is .Some(n) { d.layers[n].name.clone() } else { name.clone() })
+    }
+    .Some(Sheet { name: name.clone(), image: move sheet, frames: move frames, names: move names })
+}
+/// The whole sheet for frames that take `size`.
+fn Sheeting.sheet_size(how: Sheeting, size: Point) -> (i64, i64) {
+    let w = next_side(size.x + how.margin * 2, how.power_of_two)
+    let h = next_side(size.y + how.margin * 2, how.power_of_two)
+    if how.square { (std.num.max(w, h), std.num.max(w, h)) } else { (w, h) }
+}
+
+/// `n`, or the next power of two that's at least as large.
+fn next_side(n: i64, power: bool) -> i64 {
+    if !power { return n }
+    let out: i64 = 1
+    while out < n { out *= 2 }
+    out
+}
+
+// ---- Laying out
+
+/// Places for frames of `sizes`, and the size of all of it.
+fn lay_out(how: Sheeting, sizes: [Point], mut tally: SheetTally) -> (Vec<Point>, Point) {
+    let places: Vec<Point> = []
+    let most = Point {}
+    for s in sizes { most = Point { x: std.num.max(most.x, s.x), y: std.num.max(most.y, s.y) } }
+    match how.arrangement {
+        .Packed => return pack(how, sizes, most.x)
+        .Row => {
+            let x: i64 = 0
+            for s in sizes {
+                places.push(Point { x, y: 0 })
+                x += s.x + how.padding
+            }
+            (move places, Point { x: x - how.padding, y: most.y })
+        }
+        .Column => {
+            let y: i64 = 0
+            for s in sizes {
+                places.push(Point { x: 0, y })
+                y += s.y + how.padding
+            }
+            (move places, Point { x: most.x, y: y - how.padding })
+        }
+        .Grid => {
+            let needed = (sizes.len.to_i64() + how.columns - 1) / how.columns
+            if needed > how.rows { tally.more_rows = true }
+            let rows = std.num.max(how.rows, needed)
+            for i in 0i64..sizes.len.to_i64() { places.push(Point { x: i % how.columns * (most.x + how.padding), y: i / how.columns * (most.y + how.padding) }) }
+            (move places, Point { x: how.columns * (most.x + how.padding) - how.padding, y: rows * (most.y + how.padding) - how.padding })
+        }
+    }
+}
+
+/// The most widths that are tried, and the most frames that are placed while trying them.
+priv const MOST_TRIES: i64 = 40
+priv const MOST_PLACED: i64 = 150_000
+/// The most rows with room that are looked through for each frame. The oldest ones have the least.
+priv const MOST_OPEN: u64 = 200u64
+
+/// Tries widths around that of a square, and takes the sheet that wastes the least and isn't a long strip. One that's too large
+/// only counts if they all are. Of two as good, the wider one.
+fn pack(how: Sheeting, sizes: [Point], widest: i64) -> (Vec<Point>, Point) {
+    // The highest first, and then the widest.
+    let order: Vec<u64> = []
+    let area: i64 = 0
+    for i in 0u64..sizes.len {
+        order.push(i)
+        area += (sizes[i].x + how.padding) * (sizes[i].y + how.padding)
+    }
+    order.sort_by { a, b => if sizes[a].y != sizes[b].y { sizes[b].y.cmp(sizes[a].y) } else { sizes[b].x.cmp(sizes[a].x) } }
+    let most = std.num.max(widest, how.max_w - how.margin * 2)
+    let tries: Vec<i64> = [widest, most]
+    // Those that a whole number of the widest frames fills, from a third of the square's side to three times it.
+    let step = widest + how.padding
+    let even = std.num.max((area.to_f64().sqrt() / step.to_f64()).round().to_i64(), 1i64)
+    let (from, to) = (std.num.max(even / 3, 1i64), std.num.min(even * 3, sizes.len.to_i64()))
+    let room = std.num.clamp(MOST_PLACED / sizes.len.to_i64(), 8i64, MOST_TRIES)
+    let stride = std.num.max((to - from + room) / room, 1i64)
+    // The square's own is always one of them.
+    let k = even - (even - from) / stride * stride
+    while k <= to {
+        tries.push(k * step - how.padding)
+        k += stride
+    }
+    let best: Option<(Vec<Point>, Point)> = .None
+    // How good it is: whether it's too large, and its area, which counts for more the longer it is.
+    let score = (true, 0.0f64)
+    for width in tries {
+        if width > most { continue }
+        let (places, size) = shelve(how, sizes, order, width)
+        let (w, h) = how.sheet_size(size)
+        let long = std.num.max(w, h).to_f64() / std.num.min(w, h).to_f64()
+        let now = (w > how.max_w || h > how.max_h || !size_ok(w, h), w.to_f64() * h.to_f64() * (0.9 + 0.1 * long))
+        if best is .None || now.0 < score.0 || (now.0 == score.0 && now.1 <= score.1) {
+            score = now
+            best = .Some((move places, size))
+        }
+    }
+    move best ?? ([], Point {})
+}
+struct Shelf { y: i64, used: i64 }
+
+/// Fills rows of at most `width`, which every frame fits in. The first frame of a row is its highest.
+fn shelve(how: Sheeting, sizes: [Point], order: [u64], width: i64) -> (Vec<Point>, Point) {
+    let places = Vec.filled<Point>(sizes.len, Point {})
+    let narrowest = MAX_SIDE * 4
+    for s in sizes { narrowest = std.num.min(narrowest, s.x) }
+    // Only the rows that still have room for the narrowest frame.
+    let open: Vec<Shelf> = []
+    let bottom: i64 = 0
+    let size = Point {}
+    for i in order {
+        let s = sizes[i]
+        let at: Option<u64> = .None
+        for k in 0u64..open.len() {
+            if open[k].used + s.x > width { continue }
+            if at is .Some(b) && open[k].used <= open[b].used { continue }
+            at = .Some(k)
+            if !how.best_fit { break }
+        }
+        let k = if at is .Some(b) { b } else {
+            if open.len() == MOST_OPEN { let _ = open.try_remove(0u64) }
+            open.push(Shelf { y: bottom, used: 0 })
+            size.y = bottom + s.y
+            bottom += s.y + how.padding
+            open.len() - 1u64
+        }
+        places[i] = Point { x: open[k].used, y: open[k].y }
+        size.x = std.num.max(size.x, open[k].used + s.x)
+        open[k].used += s.x + how.padding
+        if open[k].used + narrowest > width { open.retain { shelf => shelf.used + narrowest <= width } }
+    }
+    (move places, size)
+}
+
+// ---- Files
+
+/// What the name of each sheet's file has after the name that the user gave: nothing, or the layer's name. No two are the
+/// same, also where capitals don't count.
+pub fn Sheets.endings(s: Sheets) -> Vec<str> {
+    let out: Vec<str> = []
+    let taken: Vec<str> = []
+    for sheet in s.sheets {
+        if sheet.name == "" && s.sheets.len() == 1u64 {
+            out.push("")
+            continue
+        }
+        let name = "_${if sheet.name == "" { "Layer" } else { file_part(sheet.name) }}"
+        let end = name.clone()
+        let n: u64 = 2
+        while taken.contains(end.lower()) {
+            end = "${name}_$n"
+            n += 1u64
+        }
+        taken.push(end.lower())
+        out.push(end)
+    }
+    out
+}
+
+/// `name` with `_` for spaces and what file names can't have.
+fn file_part(name: str) -> str {
+    let out: Vec<u8> = []
+    for i in 0u64..name.len() {
+        let c = name.byte(i)
+        let bad = c <= 32u8 || std.bytes.of_str("<>:\"/\\|?*").contains(c)
+        out.push(if bad { 95u8 } else { c })
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// The places of the frames, for the program that draws them. `file` is the name of the sheet's image.
+pub fn Sheet.to_json(s: Sheet, file: str) -> str {
+    let out: Vec<u8> = []
+    out.push_bytes(std.bytes.of_str("{\n  \"frames\": ["))
+    for i in 0u64..s.frames.len() {
+        let f = s.frames[i]
+        let twin = if f.same_as is .Some(n) { "      \"duplicateOf\": $n,\n" } else { "" }
+        out.push_bytes(std.bytes.of_str("${if i == 0u64 { "" } else { "," }}\n    {\n      \"cell\": ${box_json(f.cell)},\n      \"column\": ${f.column},\n$twin"))
+        out.push_bytes(std.bytes.of_str("      \"frame\": ${box_json(f.place)},\n      \"index\": $i,\n      \"name\": ${quoted(s.names[i])},\n"))
+        out.push_bytes(std.bytes.of_str("      \"original\": {\n        \"height\": ${f.h},\n        \"width\": ${f.w}\n      },\n      \"row\": ${f.row},\n      \"sourceLayer\": ${f.layer ?? 0u64},\n"))
+        out.push_bytes(std.bytes.of_str("      \"trimOffset\": {\n        \"x\": ${f.part.x0},\n        \"y\": ${f.part.y0}\n      },\n"))
+        out.push_bytes(std.bytes.of_str("      \"trimmed\": {\n        \"height\": ${f.part.h()},\n        \"width\": ${f.part.w()}\n      }\n    }"))
+    }
+    let layer = if s.name == "" { "" } else { "    \"layer\": ${quoted(s.name)},\n" }
+    out.push_bytes(std.bytes.of_str("\n  ],\n  \"sheet\": {\n    \"height\": ${s.image.h},\n    \"image\": ${quoted(file)},\n$layer    \"width\": ${s.image.w}\n  }\n}\n"))
+    std.text.from_utf8_lossy(out)
+}
+fn box_json(r: Rect) -> str { "{\n        \"height\": ${r.h()},\n        \"width\": ${r.w()},\n        \"x\": ${r.x0},\n        \"y\": ${r.y0}\n      }" }
+
+/// `text` as a JSON string.
+fn quoted(text: str) -> str {
+    let out: Vec<u8> = []
+    out.push(34u8)
+    for i in 0u64..text.len() {
+        let c = text.byte(i)
+        let short: str = match c { 34u8 => "\\\"", 92u8 => "\\\\", 8u8 => "\\b", 9u8 => "\\t", 10u8 => "\\n", 12u8 => "\\f", 13u8 => "\\r", _ => "" }
+        if short != "" { out.push_bytes(std.bytes.of_str(short)) } else if c < 32u8 {
+            out.push_bytes(std.bytes.of_str("\\u00"))
+            out.push(if c < 16u8 { 48u8 } else { 49u8 })
+            out.push(std.bytes.of_str("0123456789abcdef")[(c % 16u8).to_u64()])
+        } else { out.push(c) }
+    }
+    out.push(34u8)
+    std.text.from_utf8_lossy(out)
+}

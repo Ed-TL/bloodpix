@@ -6,7 +6,7 @@ const NEW_SWATCH: f32 = 12.0
 const NEW_COLUMNS: u64 = 16u64
 
 fn reduce_card(mut v: ui.View<Msg>, a: App, how: pix.Reduce) {
-    try_card(mut v, "reduce", "Generate palette", Msg.ApplyReduce, { mut v =>
+    try_card(mut v, "reduce", "Generate palette", false, Msg.ApplyReduce, { mut v =>
         let s = Scale { value: how.colors, low: 1, high: pix.MAX_PALETTE.to_i64(), doubles: true }
         number_row(mut v, "first", "Colours", s, a.numbers.first, .First, { value, done => Msg.SetColors { value, done } }, { by => Msg.StepColors { by } })
         dither_picker(mut v, how.dither)
@@ -25,26 +25,9 @@ fn dither_picker(mut v: ui.View<Msg>, now: pix.Dither) {
         v.text("label", "Dithering", text_style(mut v, 12.5, ui.FACE_REGULAR, ink().text))
         for r in 0u64..3u64 {
             v.row_ix(r, ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-                for i in r * 2u64..r * 2u64 + 2u64 { dither_button(mut v, i, pix.DITHERS[i], pix.DITHERS[i] == now) }
+                for i in r * 2u64..r * 2u64 + 2u64 { choice_button(mut v, i, pix.DITHERS[i].label(), pix.DITHERS[i] == now, Msg.SetDither { dither: pix.DITHERS[i] }) }
             }
         }
-    }
-}
-
-fn dither_button(mut v: ui.View<Msg>, i: u64, dither: pix.Dither, on: bool) {
-    let t = ink()
-    v.stack_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 26.0 } }) { mut v =>
-        let st = v.style(ui.Style {
-            font: ui.Font.aligned(11.5, ui.FACE_REGULAR, .Center)
-            color: .Some(if on { t.text } else { t.muted }), hover_color: .Some(t.text)
-            bg: .Some(if on { edge_ink() } else { raised_ink() }), hover_bg: .Some(edge_ink()), pressed_bg: .Some(edge_ink())
-            border_w: 1.0, border: .Some(if on { t.accent } else { ui.Color.clear() })
-            // The longest name needs nearly all of the width.
-            pad: ui.Insets.xy(2.0, 5.0)
-            radius: 6.0, focus_for: v.scope_id().child("hit")
-        })
-        v.button_box("hit", dither.label(), .Fill, .Fill, st, Msg.SetDither { dither })
-        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
     }
 }
 

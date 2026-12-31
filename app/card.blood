@@ -1,5 +1,5 @@
-/// The card over the side panel where something is tried out on the image: an adjustment of the colours or a new palette. The
-/// canvas shows the result all the while.
+/// The card over the side panel where something is tried out on the image: an adjustment of the colours or a new palette, or
+/// what a sprite sheet or the tile grid is like. The canvas shows the result all the while.
 namespace bloodpix
 
 /// It covers the side panel from edge to edge, but nothing of the canvas.
@@ -8,6 +8,8 @@ const CARD_PAD: f32 = 16.0
 const CARD_GAP: f32 = 8.0
 /// The room inside it.
 const CARD_ROOM: f32 = CARD_W - 2.0 * CARD_PAD
+/// What scrolls in a tall card is this much wider than the rest on each side, as it cuts off the rings around its controls.
+const RING_ROOM: f32 = 4.0
 /// How far Shift and an arrow key take a number.
 const FAR_STEP: i64 = 10
 
@@ -16,16 +18,27 @@ fn card_id(key: str) -> ui.Id { ui.key("window").child(key).child("side").child(
 fn card_field_id(key: str, part: NumberPart) -> ui.Id { card_id(key).child(if part == .First { "first" } else { "second" }).child("head").child("value") }
 
 /// The name of the open card.
-fn App.card_key(a: App) -> str { if a.dialog is .Reduce { .. } { "reduce" } else { "tune" } }
+fn App.card_key(a: App) -> str {
+    match a.dialog {
+        .Reduce { .. } => "reduce"
+        .Sheet | .Replace { .. } => "sheet"
+        .Tiles => "tiles"
+        _ => "tune"
+    }
+}
 
 /// The button that Shift+Tab goes to from the first field.
 fn App.card_end_id(a: App) -> ui.Id { card_id(a.card_key()).child("buttons").child("apply") }
 
-/// Whether the card is open.
+/// Whether a card is open that changes the image for as long as it's open.
 pub fn App.is_trying(a: App) -> bool { a.dialog is .Tune { .. } | .Reduce { .. } }
 
-/// The card itself. `buttons` go at its end, and the last of them has to be "apply". Enter does what `apply` says.
-fn try_card(mut v: ui.View<Msg>, key: str, title: str, move apply: Msg, body: |mut ui.View<Msg>| -> (), buttons: |mut ui.View<Msg>| -> ()) {
+/// Whether any card is open. The pointer only moves the view then.
+pub fn App.has_card(a: App) -> bool { a.is_trying() || a.dialog is .Sheet | .Replace { .. } | .Tiles }
+
+/// The card itself, as high as the window if it's `tall`. `buttons` go at its end, and the last of them has to be "apply".
+/// Enter does what `apply` says.
+fn try_card(mut v: ui.View<Msg>, key: str, title: str, tall: bool, move apply: Msg, body: |mut ui.View<Msg>| -> (), buttons: |mut ui.View<Msg>| -> ()) {
     v.stack(key, ui.Box { style: v.style(ui.Style { overlay: true, blocks_input: true }), w: .Fill, h: .Fill }) { mut v =>
         v.key(.Escape, ui.Mods {}, Msg.CloseDialog)
         v.key(.Enter, ui.Mods {}, apply.clone())
@@ -39,13 +52,14 @@ fn try_card(mut v: ui.View<Msg>, key: str, title: str, move apply: Msg, body: |m
             }
             shade(mut v, "status", .Fill, .Fixed { pt: STATUS_H })
         }
-        let place = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: TOP_H + CARD_GAP, right: CARD_GAP, bottom: 0.0 } })
+        let place = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: TOP_H + CARD_GAP, right: CARD_GAP, bottom: if tall { CARD_GAP } else { 0.0 } } })
         v.col("side", ui.Box { style: place, w: .Fill, h: .Fill, align: .End }) { mut v =>
-            v.col("card", ui.Box { style: float_style(mut v, 12.0, CARD_PAD, 8.0), w: .Fixed { pt: CARD_W }, h: .Hug, gap: 14.0 }) { mut v =>
+            let ring = if tall { RING_ROOM } else { 0.0f32 }
+            v.col("card", ui.Box { style: float_style(mut v, 12.0, CARD_PAD - ring, 8.0), w: .Fixed { pt: CARD_W }, h: if tall { .Fill } else { .Hug }, gap: 14.0 }) { mut v =>
                 v.describe_dialog()
-                v.text("title", title, text_style(mut v, 14.0, ui.FACE_SEMIBOLD, ink().text))
+                v.col("head", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: ring, top: ring, right: ring, bottom: 0.0 } }) { mut v => v.text("title", title, text_style(mut v, 14.0, ui.FACE_SEMIBOLD, ink().text)) }
                 body(mut v)
-                v.row("buttons", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                v.row("buttons", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets { left: ring, top: 0.0, right: ring, bottom: ring } }) { mut v =>
                     buttons(mut v)
                     // Whatever takes presses is a stop for Tab, and so are the dimmed parts.
                     v.on_key(.Tab, ui.Mods {}, Msg.GoRound { back: false })
@@ -53,6 +67,36 @@ fn try_card(mut v: ui.View<Msg>, key: str, title: str, move apply: Msg, body: |m
             }
             keep_keyboard(mut v)
         }
+    }
+}
+
+/// One of a few things to choose from.
+struct Choice { label: str, on: bool, msg: Msg }
+
+/// Choices side by side, where one is on.
+fn choice_row(mut v: ui.View<Msg>, key: str, label: str, choices: [Choice]) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+        v.text("label", label, text_style(mut v, 12.0, ui.FACE_REGULAR, ink().muted))
+        v.row("choices", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            for i in 0u64..choices.len { choice_button(mut v, i, choices[i].label, choices[i].on, choices[i].msg.clone()) }
+        }
+    }
+}
+
+fn choice_button(mut v: ui.View<Msg>, i: u64, label: str, on: bool, move msg: Msg) {
+    let t = ink()
+    v.stack_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 26.0 } }) { mut v =>
+        let st = v.style(ui.Style {
+            font: ui.Font.aligned(11.5, ui.FACE_REGULAR, .Center)
+            color: .Some(if on { t.text } else { t.muted }), hover_color: .Some(t.text)
+            bg: .Some(if on { edge_ink() } else { raised_ink() }), hover_bg: .Some(edge_ink()), pressed_bg: .Some(edge_ink())
+            border_w: 1.0, border: .Some(if on { t.accent } else { ui.Color.clear() })
+            // The longest names need nearly all of the width.
+            pad: ui.Insets.xy(2.0, 5.0)
+            radius: 6.0, focus_for: v.scope_id().child("hit")
+        })
+        v.button_box("hit", label, .Fill, .Fill, st, move msg)
+        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
     }
 }
 

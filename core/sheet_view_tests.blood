@@ -1,0 +1,117 @@
+namespace pix
+
+test "the tile grid has its lines where tiles start, at every zoom and on every copy" {
+    let k = Dice { n: 21u64 }
+    let shown: u64 = 0
+    for round in 0u64..240u64 {
+        let d = Document.new(k.within(1, 40), k.within(1, 30))
+        fill_layer(mut d, RED)
+        let grid = TileGrid { x: k.within(0, 30), y: k.within(0, 30), w: k.within(1, 20), h: k.within(1, 20) }
+        let zoom = [0.25f64, 0.5f64, 0.8f64, 1.0f64, 3.0f64, 4.7f64, 9.0f64][round % 7u64]
+        let pose = Pose { zoom, x: k.within(-60, 60).to_f64() / 3.0, y: k.within(-60, 60).to_f64() / 3.0 }
+        let tiling = TILINGS[round % 4u64]
+        let c = Canvas {}
+        assert c.draw(mut d, 90, 70, Look { pose, tiles: .Some(grid), tiling })
+        let visible = std.num.min(grid.w, grid.h).to_f64() * zoom >= 4.0
+        let across = Vec.filled<bool>(90u64, false)
+        let down = Vec.filled<bool>(70u64, false)
+        for i in -500i64..500 {
+            if (tiling.across || (i >= 0 && i < d.w)) && (i.rem_floor(d.w) - grid.x).rem_floor(grid.w) == 0 {
+                let x = edge(pose.x, zoom, i)
+                if x >= 0 && x < 90 { across[x.to_u64()] = visible }
+            }
+            if (tiling.down || (i >= 0 && i < d.h)) && (i.rem_floor(d.h) - grid.y).rem_floor(grid.h) == 0 {
+                let y = edge(pose.y, zoom, i)
+                if y >= 0 && y < 70 { down[y.to_u64()] = visible }
+            }
+        }
+        let img = on_screen(pose, Rect { x0: 0, y0: 0, x1: d.w, y1: d.h })
+        for y in 0i64..70 { for x in 0i64..90 {
+            if (!tiling.across && (x < img.x0 || x >= img.x1)) || (!tiling.down && (y < img.y0 || y >= img.y1)) { continue }
+            let line = across[x.to_u64()] || down[y.to_u64()]
+            assert at(c, x, y) == (if line { mix(RED.bits, TILE_INK, 128u32) } else { RED.bits })
+            if line { shown += 1u64 }
+        } }
+    }
+    assert shown > 10000u64
+}
+
+/// A sheet of 4 frames in a row, each 10 by 8 and with 2 pixels between them, where the last looks like the second.
+fn four_frames() -> Sheet {
+    let d = Document.new(40, 8)
+    fill_layer(mut d, BLUE)
+    dot(mut d, 10, 0, INK)
+    dot(mut d, 30, 0, INK)
+    dot(mut d, 20, 1, INK)
+    let made = try { d.sheets(Sheeting { source: .Cells, frame_w: 10, frame_h: 8, arrangement: .Row, padding: 2, merge: true }, [])? } catch { _ => Sheets { sheets: [], notes: [] } }
+    made.sheets.pop() ?? Sheet { name: "", image: Image.new(1, 1), frames: [], names: [] }
+}
+
+test "frames get an outline with room for them, and the one that's clicked another" {
+    let s = four_frames()
+    assert s.frames.len() == 4u64 && s.frames[3].same_as == .Some(1u64) && s.image.w == 34
+    let d = Document.from_image(Image { w: s.image.w, h: s.image.h, px: s.image.px.clone() })
+    let c = Canvas {}
+    let look = Look { pose: Pose { zoom: 3.0, x: 5.0, y: 6.0 } }
+    assert c.draw(mut d, 120, 40, look)
+    let plain = c.bytes.clone()
+    c.mark_frames(s.frames, .None)
+    for i in 0i64..3 {
+        // The corners, with the far ones just past the frame. There's no room for numbers.
+        let (x, y) = (5 + i * 36, 6i64)
+        for (px, py) in [(x, y), (x + 30, y), (x, y + 24), (x + 30, y + 24), (x + 14, y), (x, y + 9)] { assert at(c, px, py) == TILE_INK }
+        assert at(c, x + 14, y + 9) == BLUE.bits && at(c, x + 31, y + 9) != TILE_INK
+    }
+    // The outline of what was clicked is on both sides of the frame's edge. It goes when everything is drawn again.
+    c.mark_frames(s.frames, .Some(1u64))
+    assert at(c, 40, 15) == FRAME_INK && at(c, 41, 15) == FRAME_INK && at(c, 42, 15) == BLUE.bits && at(c, 5, 15) == TILE_INK
+    assert !c.draw(mut d, 120, 40, look)
+    c.redo()
+    assert c.draw(mut d, 120, 40, look) && c.bytes == plain
+    // Too small for outlines, unless it's the clicked one.
+    look.pose.zoom = 0.5
+    assert c.draw(mut d, 120, 40, look)
+    plain = c.bytes.clone()
+    c.mark_frames(s.frames, .None)
+    assert c.bytes == plain
+    c.mark_frames(s.frames, .Some(0u64))
+    assert c.bytes != plain
+}
+
+/// The dots of the label at the corner of the frame whose place on the screen starts at `x`, `y`, as `#` and `.`.
+fn label_at(c: Canvas, x: i64, y: i64, digits: i64) -> str {
+    let out = ""
+    for row in 0i64..5 { for column in 0i64..digits * 4 - 1 { out = "$out${if at(c, x + 1 + (1 + column) * 2, y + 1 + (1 + row) * 2) == TILE_INK { "#" } else { "." }}" } }
+    out
+}
+
+test "large frames are numbered" {
+    let d = Document.new(130, 10)
+    fill_layer(mut d, BLUE)
+    let made = d.sheets(Sheeting { source: .Cells, frame_w: 10, frame_h: 10, arrangement: .Row }, [])?
+    let sheet = Document.from_image(Image { w: 130, h: 10, px: made.sheets[0].image.px.clone() })
+    let c = Canvas {}
+    assert c.draw(mut sheet, 700, 60, Look { pose: Pose { zoom: 5.0 } })
+    c.mark_frames(made.sheets[0].frames, .None)
+    assert label_at(c, 0, 0, 1) == "####.##.##.####"
+    assert label_at(c, 350, 0, 1) == "###..#..#..#..#"
+    assert label_at(c, 600, 0, 2) == ".#..#####....#.#..###.#..#..###.###"
+}
+
+test "an image is written as the same PNG alone as in a document" {
+    let d = painting()
+    for l in mut d.layers { l.visible = l.id == 2u64 }
+    let one = Document.from_image(Image { w: d.w, h: d.h, px: d.layers[0].image.px.clone() })
+    assert one.to_png()? == d.layers[0].image.to_png()?
+}
+
+test "a canvas can go on with another document of the same size" {
+    let one = painting()
+    let two = Document.new(one.w, one.h)
+    fill_layer(mut two, RED)
+    let look = Look { pose: Pose { zoom: 3.0 } }
+    let c = Canvas {}
+    assert c.draw(mut two, 90, 70, look) && c.draw(mut one, 90, 70, look)
+    c.forget()
+    assert c.draw(mut two, 90, 70, look) && c.bytes == fresh(mut two, 90, 70, look)
+}
