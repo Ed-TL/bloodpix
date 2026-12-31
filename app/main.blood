@@ -20,13 +20,14 @@ fn shell(a: App, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     if a.now_ns != 0u64 && a.notice is .Some(n) { sh.at("notice", n.until_ns, Msg.NoticeOver) }
 }
 
-/// Draws what changed on the canvas and hands it to the window. It's on screen with the next frame.
-fn show_canvas(mut a: App, mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost } {
-    let .Some(win) = r.window(WIN) else { return }
+/// Draws what changed on the canvas and hands it to the window. It's on screen with the next frame. False if there was nothing to
+/// draw, and no frame waits for the screen.
+fn show_canvas(mut a: App, mut r: ui.app.Runner<ui.app.Main, Msg>) -> bool needs { ui.WindowHost } {
+    let .Some(win) = r.window(WIN) else { return false }
     let scale = win.scale.to_f64()
     let w = ((win.w - TOOLS_W - PANEL_W).to_f64() * scale).round()
     let h = ((win.h - TOP_H - STATUS_H).to_f64() * scale).round()
-    if w < 1.0 || h < 1.0 { return }
+    if w < 1.0 || h < 1.0 { return false }
     a.resize(w, h, scale)
     if a.focused != win.focused {
         a.focused = win.focused
@@ -42,14 +43,15 @@ fn show_canvas(mut a: App, mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.Wi
     }
     if busy {
         r.wake_now()
-        return
+        return true
     }
     show_picker(mut a, mut r)
-    if !a.draw_scene(w.to_i64(), h.to_i64()) { return }
+    if !a.draw_scene(w.to_i64(), h.to_i64()) { return false }
     let bytes = a.canvas.bytes
     let (cw, ch) = (a.canvas.w.to_u64(), a.canvas.h.to_u64())
     let _ = r.with_window(WIN) { mut sh => let _ = sh.upload_external(CANVAS_SLOT, bytes, cw, ch, .Rgba8) }
     r.invalidate(WIN)
+    true
 }
 
 /// Draws the image, or the sprite sheet while its card is open. False if nothing changed.
@@ -79,8 +81,9 @@ fn send_picture(mut r: ui.app.Runner<ui.app.Main, Msg>, slot: ui.ExternalSlot, p
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let a = App.new(pix.Document.new(320, 240))
-    provide { ui.WindowHost, native.Dialogs, native.Paths, native.ClipboardCalls, native.Clipboard.System } {
-        if std.sys.Env.arg(0u64) is .Some(path) {
+    let start = start_from(std.os.args())
+    provide { ui.WindowHost, native.Dialogs, native.Paths, native.Pipe, native.Windows, native.ClipboardCalls, native.Clipboard.System } {
+        if start.file is .Some(path) {
             a.open(native.full_path(path))
         } else if copied_size() is .Some((w, h)) {
             a.show(pix.Document.new(w, h), .None)
@@ -93,18 +96,30 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
             a.claim(dir, "$now")
             a.offer_copy()
         } else { a.rescue.refused = true }
+        if start.pipe is .Some(name) {
+            a.control.on = native.start_pipe(name)
+            if !a.control.on { a.say("The control pipe can't be started. Another window may have one with this name.", true) }
+        }
         let closed = false
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
         while r.next(mut a, shell, draw, update) {
             a.tick(r.now_ns())
             if a.do_pending() { r.invalidate(WIN) }
             if a.keep_copy() { r.invalidate(WIN) }
+            if a.control.on {
+                let info = r.window(WIN)
+                let size = if info is .Some(w) { (w.w.to_i64(), w.h.to_i64()) } else { (0i64, 0i64) }
+                if a.hear(Seen { w: size.0, h: size.1 }) { r.invalidate(WIN) }
+                r.set_idle_wait_ms(a.control.look_ms(a.now_ns))
+            }
             if std.mem.replace(mut a.quit, false) {
                 closed = true
                 r.request_quit()
             }
-            show_canvas(mut a, mut r)
+            let drew = show_canvas(mut a, mut r)
+            a.control.calm = if drew || a.view.moving() { 0u64 } else { a.control.calm + 1u64 }
         }
+        native.Pipe.stop()
         r.close()
         a.give_back(closed)
     }

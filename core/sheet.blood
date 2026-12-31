@@ -506,7 +506,7 @@ pub fn Sheet.to_json(s: Sheet, file: str) -> str {
 fn box_json(r: Rect) -> str { "{\n        \"height\": ${r.h()},\n        \"width\": ${r.w()},\n        \"x\": ${r.x0},\n        \"y\": ${r.y0}\n      }" }
 
 /// `text` as a JSON string.
-fn quoted(text: str) -> str {
+pub fn quoted(text: str) -> str {
     let out: Vec<u8> = []
     out.push(34u8)
     for i in 0u64..text.len() {

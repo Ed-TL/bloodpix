@@ -1,0 +1,116 @@
+namespace bloodpix
+
+fn ask(mut a: App, line: str) -> str needs { std.sys.Fs, native.Windows, native.Paths } { a.answer(line, Seen { w: 1280, h: 800 }) }
+
+fn refused(why: str) -> str { refusal_json(why) }
+
+const OK: str = "{\"ok\":true}"
+
+test "the command line names a file, a pipe, or both" {
+    let none: Vec<str> = []
+    assert start_from(none) == Start {} && start_from(["a b.png"]) == Start { file: .Some("a b.png") }
+    assert start_from(["--control-pipe"]).pipe == .Some(PIPE_NAME) && start_from(["--control-pipe="]).pipe == .Some(PIPE_NAME)
+    assert start_from(["--control-pipe", "mine", "cat.vkpx"]) == Start { file: .Some("cat.vkpx"), pipe: .Some("mine") }
+    // A file right after it isn't taken for the name.
+    assert start_from(["--control-pipe", "cat.vkpx"]) == Start { file: .Some("cat.vkpx"), pipe: .Some(PIPE_NAME) }
+    assert start_from(["C:\\a\\cat.png", "--control-pipe=x.y"]) == Start { file: .Some("C:\\a\\cat.png"), pipe: .Some("x.y") }
+    assert start_from(["--control-pipe", "\\\\.\\pipe\\p"]).pipe == .Some("\\\\.\\pipe\\p")
+}
+
+test "commands come in pieces, and each whole line is one" {
+    let c = Control { on: true, heard: std.bytes.of_str("ping\r\nstate\nfil") }
+    assert c.next_line() == .Some(.Line { text: "ping\r" }) && c.next_line() == .Some(.Line { text: "state" }) && c.next_line() is .None
+    c.heard.push_bytes(std.bytes.of_str("l red\n"))
+    assert c.next_line() == .Some(.Line { text: "fill red" }) && c.next_line() is .None && c.heard.is_empty()
+}
+
+test "no part of a line that's too long is taken for a command" {
+    let c = Control { on: true }
+    for _ in 0i64..3 {
+        c.heard.push_bytes(std.bytes.of_str("x".repeat(40000u64)))
+        let first = c.next_line()
+        assert first is .None || first == .Some(.TooLong)
+    }
+    assert c.skipping && c.heard.is_empty()
+    c.heard.push_bytes(std.bytes.of_str("\nquit\n${"y".repeat(70000u64)}\nping\n"))
+    // The end of the long line is skipped, the next one is whole, and one that came at once is refused too.
+    assert c.next_line() == .Some(.Line { text: "quit" }) && c.next_line() == .Some(.TooLong) && c.next_line() == .Some(.Line { text: "ping" }) && c.next_line() is .None
+}
+
+test "a picture of the window waits until the window shows the edits" {
+    let c = Control { on: true }
+    let ms: u64 = 1000000
+    assert c.may_shoot(5u64 * ms) == .Later
+    c.calm = 3u64
+    assert c.may_shoot(20u64 * ms) == .Later && c.may_shoot(60u64 * ms) == .Now && c.shot_ns == 0u64
+    // The next one waits anew, but not for ever.
+    assert c.may_shoot(70u64 * ms) == .Later && c.calm == 0u64 && c.may_shoot(1900u64 * ms) == .Later && c.may_shoot(2080u64 * ms) == .Never && c.shot_ns == 0u64
+    c.last_ns = 1000u64 * ms
+    assert c.look_ms(1001u64 * ms) == 2u64 && c.look_ms(2000u64 * ms) == 30u64 && c.look_ms(20000u64 * ms) == 100u64
+}
+
+test "a pipe command edits the open image, and the user can undo it" {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, native.Paths, native.Windows } {
+        let a = App.new(pix.Document.new(8, 6))
+        assert ask(mut a, " PING \r") == OK && ask(mut a, "fill #102030") == OK && a.doc.pixel(3, 3).to_hex() == "102030"
+        assert ask(mut a, "layer add Top cat") == "{\"ok\":true,\"text\":\"Added layer.\"}" && a.doc.layers[1].name == "Top cat"
+        let state = std.json.Cursor.new(std.bytes.of_str(ask(mut a, "state"))).field("state")?
+        assert state.field("width")?.as_u64()? == 8u64 && state.field("undoCount")?.as_u64()? == 2u64 && state.field("activeLayer")?.as_u64()? == 1u64 && state.field("windowWidth")?.as_u64()? == 1280u64
+        send(mut a, .Undo)
+        send(mut a, .Undo)
+        assert a.doc.layers.len() == 1u64 && a.doc.pixel(3, 3).a() == 0u8
+        // The view follows another size, as it does when the user makes it.
+        a.resize(400.0, 300.0, 1.0)
+        assert ask(mut a, "resize canvas 80 60") == OK && a.doc.take_shift() is .None && a.view.to.zoom < 6.0
+        assert ask(mut a, "") == refused("Empty command.") && ask(mut a, "wat 1") == refused("Unknown command: wat 1") && ask(mut a, "fill wat") == refused("Invalid color component: wat")
+        assert ask(mut a, "screenshot x.png") == refused("Could not capture the window.")
+    }
+}
+
+test "pipe commands wait while the user is in the middle of something" {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, native.Paths, native.Windows } {
+        let busy = refused("The editor is busy. Try again after the current operation finishes.")
+        let a = with_cells()
+        let (x, y) = middle_of(a, 5, 20)
+        send(mut a, .Down { button: .Left, x, y, mods: NONE })
+        let steps = a.doc.history.undo.len()
+        for line in ["fill red", "undo", "open cat.png", "save", "export a.png", "quit"] { assert ask(mut a, line) == busy }
+        assert ask(mut a, "ping") == OK && ask(mut a, "state").starts_with("{\"ok\":true,\"state\":{")
+        send(mut a, .Up { button: .Left, x, y, mods: NONE })
+        assert a.doc.history.undo.len() == steps + 1u64 && ask(mut a, "undo") == OK
+        for open in [Msg.OpenSheet, Msg.OpenTiles, Msg.OpenReduce] {
+            send(mut a, open.clone())
+            assert ask(mut a, "fill red") == busy
+            send(mut a, .CloseDialog)
+        }
+        // Dragging the opacity is one step at its end, so nothing may come between.
+        a.doc.mark_saved()
+        send(mut a, .LayerOpacity { value: 0.5f32, done: false })
+        assert ask(mut a, "quit") == busy && ask(mut a, "layer add") == busy
+        send(mut a, .LayerOpacity { value: 0.4f32, done: true })
+        assert ask(mut a, "fill red") == OK && a.doc.dirty()
+    }
+}
+
+test "pipe commands open, save and export files, and never lose changes" {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, native.Paths, native.Windows } {
+        let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
+        defer dir.close_quiet()
+        let a = App.new(pix.Document.new(4, 4))
+        let (png, project) = (dir.join("my cat.png")?, dir.join("my cat.vkpx")?)
+        assert ask(mut a, "save") == refused("No project path is set. Use: save <path.vkpx>")
+        let _ = ask(mut a, "fill red")
+        assert ask(mut a, "open $png") == refused("The document has unsaved changes. Save it before opening another file.")
+        assert ask(mut a, "quit") == refused("The document has unsaved changes. Save it before quitting.") && !a.quit
+        // Neither quotes nor the extension are needed.
+        assert ask(mut a, "export $png") == done_at(png) && a.doc.dirty()
+        // A picture never lands on a project, and a zero byte can't cut its name short.
+        assert ask(mut a, "export $project") == done_at("$project.png") && ask(mut a, "export $project\u{0}.png") == refused(pix.ZERO) && !std.sys.Fs.exists(project)?
+        assert ask(mut a, "save ${pix.without_ext(project)}") == done_at(project) && !a.doc.dirty() && a.path == .Some(project.clone())
+        assert ask(mut a, "open \"$png\"") == done_at(png) && a.path is .None && a.doc.pixel(1, 1).to_hex() == "ff0000"
+        assert ask(mut a, "open $project") == done_at(project) && a.path == .Some(project.clone())
+        assert ask(mut a, "open ${dir.join("none.png")?}") == refused("none.png can't be read.") && a.path == .Some(project.clone())
+        let _ = ask(mut a, "fill blue")
+        assert ask(mut a, "save") == done_at(project) && ask(mut a, "quit") == OK && a.quit
+    }
+}

@@ -1,0 +1,10 @@
+/// `bloodpix_cli`: edits images with scripts, without a window.
+Package {
+    name: "bloodpix_cli"
+    src: "."
+    entry: "bloodpix_cli.main"
+    deps: [Dep { name: "pix" }]
+    caps: [.Stdio, .Env, .Fs]
+    test_caps: [.Fs]
+    windows: Windows { product: "bloodpix", description: "bloodpix command line" }
+}

@@ -155,6 +155,7 @@ pub struct App {
     /// The number of a card that has the keyboard, and its field.
     count_at: Option<CountPart> = .None
     count_field: ui.TextField = ui.TextField {}
+    control: Control = Control {}
 }
 
 pub enum Msg {
@@ -768,11 +769,13 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if a.can_merge(all) { let _ = a.doc.flatten_layers() }
         }
         .Flip { across } => a.flip(across)
-        .AddLayer => { if !a.doc.add_layer() { a.say("A document can have ${pix.MAX_LAYERS} layers.", true) } }
+        .AddLayer => { if a.doc.no_room(1u64) is .Some(why) { a.say(why, true) } else { let _ = a.doc.add_layer() } }
         .DuplicateLayer => {
             if a.tools.active() { return }
-            let made = a.doc.duplicate_layers(a.chosen_layers())
-            if made.is_empty() { a.say("A document can have ${pix.MAX_LAYERS} layers.", true) } else { a.chosen = move made }
+            let ids = a.chosen_layers()
+            if a.doc.no_room(ids.len()) is .Some(why) { return a.say(why, true) }
+            let made = a.doc.duplicate_layers(ids)
+            if !made.is_empty() { a.chosen = move made }
         }
         .DeleteLayer => { let _ = a.doc.delete_layers(a.chosen_layers()) }
         .ShiftLayer { up } => {
@@ -1005,6 +1008,11 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         cmds.focus(a.number_id())
     }
     a.numbers_ready = a.dialog.has_numbers()
+    a.settle()
+}
+
+/// Follows what an edit has done to the document.
+fn App.settle(mut a: App) {
     if a.doc.take_shift() is .Some(s) { a.follow_size(s) }
     a.sync_hsv()
     // Once another layer is active, the ones that were selected with the old one no longer are.

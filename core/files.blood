@@ -18,7 +18,8 @@ pub struct Project {
 priv const MAGIC: u32 = 0x58504b56u32
 priv const VERSION: u16 = 3u16
 priv const LOCKED: u16 = 1u16
-priv const MAX_NAME: u64 = 255u64
+/// The longest layer name, in bytes.
+const MAX_NAME: u64 = 255u64
 /// How large a whole project file may be. vkpix has the same limit.
 pub const MAX_FILE_BYTES: u64 = 536_870_912u64
 /// What a file has besides its layers, with the largest palette, and what a layer has besides its pixels, without its name.
@@ -193,7 +194,12 @@ pub fn Document.to_png(d: Document) -> Vec<u8> fails { BadFile } {
 pub fn Image.to_png(m: Image) -> Vec<u8> fails { BadFile } {
     let b = std.bytes.Bytes.new()
     push_pixels(mut b, m)
-    let source = image.Image { w: m.w.to_u32(), h: m.h.to_u32(), pixels: b.into_vec() }
+    png_of(m.w, m.h, b.into_vec())?
+}
+
+/// The PNG file of `w` by `h` pixels that are given as R, G, B, A bytes.
+pub fn png_of(w: i64, h: i64, move bytes: Vec<u8>) -> Vec<u8> fails { BadFile } {
+    let source = image.Image { w: w.to_u32(), h: h.to_u32(), pixels: move bytes }
     try { image.png_encode(source)? } catch { _ => fail BadFile { why: "The image could not be written as PNG." } }
 }
 
@@ -209,4 +215,44 @@ pub fn Image.from_file_bytes(bytes: [u8]) -> Image fails { BadFile } {
     let h = read.h.to_i64()
     if !size_ok(w, h) { fail BadFile { why: "The image is too large." } }
     image_from_bytes(w, h, read.pixels.view_of())
+}
+
+// ---- Palettes and selections as images
+
+/// A palette as a PNG file with one row, which has a pixel for each colour. vkpix's palettes are the same.
+pub fn palette_png(palette: [Color]) -> Vec<u8> fails { BadFile } {
+    if palette.len == 0u64 || palette.len > MAX_PALETTE { fail BadFile { why: "A palette must have from 1 to $MAX_PALETTE colors." } }
+    let m = Image.new(palette.len.to_i64(), 1)
+    for i in 0u64..palette.len { m.px[i] = palette[i].bits }
+    m.to_png()?
+}
+
+pub fn palette_from_file(bytes: [u8]) -> Vec<Color> fails { BadFile } {
+    let m = Image.from_file_bytes(bytes)?
+    if m.h != 1 || m.w > MAX_PALETTE.to_i64() { fail BadFile { why: "A palette image must have a single row of 1 to $MAX_PALETTE pixels." } }
+    let out: Vec<Color> = []
+    for p in m.px { out.push(Color { bits: p }) }
+    out
+}
+
+/// The selection as an image: white where it is, and clear elsewhere.
+pub fn Document.selection_image(d: Document) -> Image {
+    let m = Image.new(d.w, d.h)
+    let r = d.selection.area
+    for y in r.y0..r.y1 { for x in r.x0..r.x1 { if d.selection.has(x, y) { m.px[m.index(x, y)] = WHITE.bits } } }
+    m
+}
+
+/// What an image selects: the pixels that aren't black, however clear they are.
+pub fn Image.as_selection(m: Image) -> Selection {
+    let runs: Vec<Run> = []
+    for y in 0i64..m.h {
+        let x: i64 = 0
+        while x < m.w {
+            let x0 = x
+            while x < m.w && m.px[m.index(x, y)] & 0xffffffu32 != 0u32 { x += 1 }
+            if x > x0 { runs.push(Run { y, x0, x1: x }) } else { x += 1 }
+        }
+    }
+    Selection.from_runs(runs, m.w, m.h)
 }

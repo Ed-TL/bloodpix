@@ -1,0 +1,292 @@
+/// The control pipe: another program can ask about the open image, edit it and use its files, with one command on a line. Every
+/// line gets one line of JSON back. The edits are the ones of scripts, and the user sees them and can undo them. The pipe is
+/// only there if the program is started with `--control-pipe`.
+namespace bloodpix
+
+/// The pipe's name unless the command line gives another.
+const PIPE_NAME: str = "bloodpix-control"
+/// The pipe is looked at all the time for this long after a command, and quite often for the longer time.
+priv const BUSY_NS: u64 = 500_000_000u64
+priv const RECENT_NS: u64 = 10_000_000_000u64
+/// A picture of the window waits at least this long for the screen, and at most the longer time.
+priv const SHOT_NS: u64 = 40_000_000u64
+priv const LONGEST_SHOT_NS: u64 = 2_000_000_000u64
+/// How long the other program may leave an answer unread before it has to make room for another.
+priv const PATIENCE_NS: u64 = 5_000_000_000u64
+/// The longest command.
+priv const MOST_HEARD: u64 = 65536u64
+
+pub struct Control {
+    on: bool = false
+    /// What the pipe has sent. The part from `from` on hasn't been done yet, and `start` is where the last line taken starts.
+    heard: Vec<u8> = []
+    from: u64 = 0u64
+    start: u64 = 0u64
+    /// In the middle of a line that's too long.
+    skipping: bool = false
+    /// The other program has left, but what it said may not be done yet.
+    gone: bool = false
+    /// When the last command came.
+    last_ns: u64 = 0u64
+    /// When a picture of the window was asked for that hasn't been taken yet, or 0.
+    shot_ns: u64 = 0u64
+    /// How many turns in a row the window has had nothing to draw.
+    calm: u64 = 0u64
+    /// What's left of the last answer, and when some of it last went.
+    unsent: Vec<u8> = []
+    moved_ns: u64 = 0u64
+}
+
+/// When a picture of the window can be taken.
+@derive(Copy, Eq, Show)
+enum Shot { Now, Later, Never }
+
+@derive(Eq, Show)
+enum Heard { Line { text: str }, TooLong }
+
+/// What the command line asks for: a file to open, and a control pipe.
+@derive(Eq, Show)
+struct Start { file: Option<str> = .None, pipe: Option<str> = .None }
+
+/// Reads the command line. The word after `--control-pipe` is the pipe's name, unless it looks like a file.
+fn start_from(args: [str]) -> Start {
+    let out = Start {}
+    let i: u64 = 0
+    while i < args.len {
+        let word = args[i]
+        i += 1u64
+        if word == "--control-pipe" {
+            out.pipe = .Some(PIPE_NAME)
+            if i < args.len && (args[i].starts_with("\\\\.\\pipe\\") || !(args[i].contains(".") || args[i].contains("\\") || args[i].contains("/") || args[i].starts_with("-"))) {
+                out.pipe = .Some(args[i].clone())
+                i += 1u64
+            }
+        } else if word.starts_with("--control-pipe=") {
+            let name = word[15u64..word.len()].clone()
+            out.pipe = .Some(if name == "" { PIPE_NAME } else { name })
+        } else if out.file is .None { out.file = .Some(word.clone()) }
+    }
+    out
+}
+
+/// The size of the window, in points.
+@derive(Copy)
+struct Seen { w: i64 = 0, h: i64 = 0 }
+
+/// Answers the commands that have come. False if none was done.
+fn App.hear(mut a: App, win: Seen) -> bool needs { native.Pipe, native.Windows, native.Paths, std.sys.Fs } {
+    // Nothing may be done once the program is quitting, as it would be lost.
+    if !a.control.on || a.quit || !a.control.send(a.now_ns) { return false }
+    a.control.listen()
+    let did = false
+    while a.control.next_line() is .Some(heard) {
+        a.control.last_ns = a.now_ns
+        let answer = ""
+        if heard is .Line { text } {
+            let shot: Shot = if first_word(text).lower() == "screenshot" { a.control.may_shoot(a.now_ns) } else { .Now }
+            if shot is .Later {
+                a.control.from = a.control.start
+                return did
+            }
+            answer = if shot is .Never { refusal_json("The window hasn't drawn the last changes yet. Try again.") } else { a.answer(text, win) }
+        } else { answer = refusal_json("The command is too long.") }
+        did = true
+        a.control.unsent = std.bytes.of_str("$answer\n")
+        a.control.moved_ns = a.now_ns
+        // The rest waits until this answer has gone, so whoever doesn't read them only holds up itself.
+        if !a.control.send(a.now_ns) || a.quit { return true }
+    }
+    if a.control.gone { a.control.forget() }
+    did
+}
+
+/// Sends what's left of the last answer. False if some still is.
+fn Control.send(mut c: Control, now: u64) -> bool needs { native.Pipe } {
+    if c.unsent.is_empty() { return true }
+    let n = native.Pipe.write(c.unsent)
+    if n > 0 { c.moved_ns = now }
+    if n >= 0 && n.to_u64() < c.unsent.len() {
+        if now - c.moved_ns < PATIENCE_NS {
+            let rest: Vec<u8> = []
+            rest.push_bytes(c.unsent[n.to_u64()..c.unsent.len()])
+            c.unsent = move rest
+            return false
+        }
+        native.Pipe.let_go()
+        c.forget()
+    }
+    c.unsent.clear()
+    true
+}
+/// Takes in what the pipe has.
+fn Control.listen(mut c: Control) needs { native.Pipe } {
+    // The next program can't join before what the last one said is done.
+    if c.gone { return }
+    let part = Vec.filled<u8>(4096u64, 0u8)
+    while c.heard.len() - c.from <= MOST_HEARD {
+        let n = native.Pipe.read(mut part)
+        c.gone = n < 0
+        if n <= 0 { return }
+        c.heard.push_bytes(part[0u64..n.to_u64()])
+    }
+}
+
+/// Forgets what the other program said.
+fn Control.forget(mut c: Control) {
+    c.heard.clear()
+    c.from = 0u64
+    c.skipping = false
+    c.gone = false
+    c.shot_ns = 0u64
+}
+
+/// The next whole line, if there's one. Of a line that's too long, all of it is skipped.
+fn Control.next_line(mut c: Control) -> Option<Heard> {
+    while true {
+        let end = c.from
+        while end < c.heard.len() && c.heard[end] != 10u8 { end += 1u64 }
+        let long = end - c.from > MOST_HEARD
+        if end == c.heard.len() {
+            let tells = long && !c.skipping
+            c.skipping = c.skipping || long
+            let rest: Vec<u8> = []
+            if !c.skipping { rest.push_bytes(c.heard[c.from..end]) }
+            c.heard = move rest
+            c.from = 0u64
+            return if tells { .Some(.TooLong) } else { .None }
+        }
+        c.start = c.from
+        c.from = end + 1u64
+        if std.mem.replace(mut c.skipping, false) { continue }
+        return .Some(if long { .TooLong } else { .Line { text: std.text.from_utf8_lossy(c.heard[c.start..end]) } })
+    }
+    .None
+}
+
+/// Whether a picture of the window would show everything that was done before it was asked for. `now` is when that's asked.
+fn Control.may_shoot(mut c: Control, now: u64) -> Shot {
+    if c.shot_ns == 0u64 {
+        c.shot_ns = now
+        c.calm = 0u64
+        return .Later
+    }
+    let waited = now - c.shot_ns
+    let shows = waited >= SHOT_NS && c.calm >= 2u64
+    if !shows && waited < LONGEST_SHOT_NS { return .Later }
+    c.shot_ns = 0u64
+    if shows { .Now } else { .Never }
+}
+/// How soon the pipe is looked at again.
+fn Control.look_ms(c: Control, now: u64) -> u64 {
+    let quiet = now - c.last_ns
+    if quiet < BUSY_NS || !c.unsent.is_empty() { 2u64 } else if quiet < RECENT_NS { 30u64 } else { 100u64 }
+}
+
+/// The first word of a command.
+fn first_word(line: str) -> str {
+    let text = line.trim()
+    let end: u64 = 0
+    while end < text.len() && text.byte(end) != 32u8 && text.byte(end) != 9u8 { end += 1u64 }
+    text[0u64..end].clone()
+}
+fn refusal_json(why: str) -> str { "{\"ok\":false,\"error\":${pix.quoted(why)}}" }
+fn done_at(path: str) -> str { "{\"ok\":true,\"path\":${pix.quoted(path)}}" }
+
+/// Does a command and gives the answer.
+fn App.answer(mut a: App, line: str, win: Seen) -> str needs { native.Windows, native.Paths, std.sys.Fs } {
+    try { a.obey(line, win)? } catch { e => refusal_json(e.why) }
+}
+
+/// Whether the user is in the middle of something that a command would get mixed up with.
+fn App.is_engaged(a: App) -> bool {
+    !(a.dialog is .Closed) || a.tools.active() || a.doc.is_drawing() || a.doc.is_editing() || a.job is .Some(_) || a.rename is .Some(_) || a.typed is .Some(_) || a.layer_carry is .Some(_) || a.swatch_carry is .Some(_)
+}
+
+fn App.obey(mut a: App, line: str, win: Seen) -> str needs { native.Windows, native.Paths, std.sys.Fs } fails { pix.Refused } {
+    let text = line.trim()
+    for i in 0u64..text.len() { if text.byte(i) == 0u8 { fail pix.Refused { why: pix.ZERO } } }
+    let word = first_word(text)
+    let name = word.lower()
+    // The rest is a file for some, which needs no quotes.
+    let rest = text[word.len()..text.len()].trim()
+    if rest.len() >= 2u64 && rest.starts_with("\"") && rest.ends_with("\"") { rest = rest[1u64..rest.len() - 1u64].clone() }
+    let path = if rest == "" { "" } else { native.full_path(rest) }
+    match name {
+        "" => fail pix.Refused { why: "Empty command." }
+        "ping" => return "{\"ok\":true}"
+        "help" => return HELP_JSON
+        "state" => return "{\"ok\":true,\"state\":${a.state_json(win)}}"
+        "screenshot" => {
+            if path == "" { fail pix.Refused { why: "Usage: screenshot <path.png>" } }
+            let .Some((bytes, w, h)) = native.window_picture() else { fail pix.Refused { why: "Could not capture the window." } }
+            let png = try { pix.png_of(w, h, move bytes)? } catch { e => fail pix.Refused { why: e.why } }
+            let to = pix.with_ext(path, "png")
+            let _ = try { std.sys.Fs.write_atomic(to, png)? } catch { _ => fail pix.Refused { why: "${pix.base_name(to)} can't be written." } }
+            return done_at(to)
+        }
+        _ => ()
+    }
+    if a.is_engaged() { fail pix.Refused { why: "The editor is busy. Try again after the current operation finishes." } }
+    match name {
+        "open" => {
+            if path == "" { fail pix.Refused { why: "Usage: open <path>" } }
+            if a.doc.dirty() { fail pix.Refused { why: "The document has unsaved changes. Save it before opening another file." } }
+            a.load(path)?
+            return done_at(path)
+        }
+        "save" => {
+            let to = if path != "" { if path.lower().ends_with(".$PROJECT_EXT") { path } else { "${pix.without_ext(path)}.$PROJECT_EXT" } } else if a.path is .Some(p) { p.clone() } else { fail pix.Refused { why: "No project path is set. Use: save <path.vkpx>" } }
+            a.save_to(to)?
+            return done_at(to)
+        }
+        "export" => {
+            if path == "" { fail pix.Refused { why: "Usage: export <path.png>" } }
+            let to = pix.with_ext(path, "png")
+            a.export_to(to)?
+            return done_at(to)
+        }
+        "quit" => {
+            if a.doc.dirty() { fail pix.Refused { why: "The document has unsaved changes. Save it before quitting." } }
+            a.quit = true
+            return "{\"ok\":true}"
+        }
+        _ => ()
+    }
+    let words = pix.split_words(text)?
+    if words.is_empty() { fail pix.Refused { why: "Empty command." } }
+    let .Some(said) = a.doc.command(words)? else { fail pix.Refused { why: "Unknown command: $text" } }
+    a.settle()
+    if said == "" { "{\"ok\":true}" } else { "{\"ok\":true,\"text\":${pix.quoted(said)}}" }
+}
+
+const HELP_JSON: str = "{\"ok\":true,\"commands\":[\"state\",\"screenshot <path.png>\",\"open <path>\",\"save [path.vkpx]\",\"export <path.png>\",\"quit\",\"ping\",\"help\"],\"edits\":[\"layer\",\"select\",\"transform\",\"resize\",\"trim\",\"crop\",\"flip\",\"fill\",\"draw\",\"palette\",\"undo\",\"redo\"],\"note\":\"The edits are the script commands that bloodpix_cli --help lists.\"}"
+
+/// The names of the tools are vkpix's.
+fn App.tool_text(a: App) -> str {
+    match a.tools.tool {
+        .Pencil => "Pencil"
+        .Eraser => "Eraser"
+        .Line => "Line"
+        .Shape => if a.tools.shape == .Ellipse { "Ellipse" } else { "Rectangle" }
+        .Fill => "Fill"
+        .Picker => "Eyedropper"
+        .Select => if a.tools.select_shape == .Ellipse { "Ellipse Select" } else { "Rect Select" }
+        .Lasso => "Lasso"
+        .Wand => "Magic Wand"
+        .Transform => "Transform"
+    }
+}
+
+fn App.state_json(a: App, win: Seen) -> str {
+    let d = a.doc
+    let t = a.tools
+    let (g, at) = (a.tiles, a.view.at)
+    let s = d.selection
+    let r = s.area
+    let selection = if s.is_empty() { "null" } else { "{\"count\":${s.count},\"left\":${r.x0},\"top\":${r.y0},\"right\":${r.x1 - 1},\"bottom\":${r.y1 - 1},\"width\":${r.w()},\"height\":${r.h()}}" }
+    let files = "\"project\":${pix.path_json(a.path)},\"export\":${pix.path_json(a.export_path)}"
+    let layers = "\"activeLayer\":${d.active},\"layerCount\":${d.layers.len()},\"paletteSize\":${d.palette.len()}"
+    let view = "\"tool\":\"${a.tool_text()}\",\"brushSize\":${t.brush.size},\"zoom\":${at.zoom},\"panX\":${at.x},\"panY\":${at.y},\"showGrid\":${a.grid}"
+    let tiles = "\"showTileGrid\":${a.show_tiles},\"tileGridX\":${g.x},\"tileGridY\":${g.y},\"tileGridWidth\":${g.w},\"tileGridHeight\":${g.h},\"repeatX\":${t.tiling.across},\"repeatY\":${t.tiling.down}"
+    "{\"width\":${d.w},\"height\":${d.h},$files,${d.history_json()},$layers,$view,$tiles,\"windowWidth\":${win.w},\"windowHeight\":${win.h},\"totalTimeMs\":${a.edit_ms},\"layers\":${d.layers_json()},\"selection\":$selection}"
+}

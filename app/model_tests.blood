@@ -574,14 +574,14 @@ test "each spot of the colour field has the colour a press there gives" {
 }
 
 test "file names are taken apart and put together" {
-    assert base_name("C:\\art\\cat.vkpx") == "cat.vkpx"
-    assert base_name("cat.png") == "cat.png"
-    assert folder("C:\\art\\cat.vkpx") == "C:\\art\\"
-    assert folder("cat.png") == ""
-    assert stem("cat.big.png") == "cat.big"
-    assert stem("cat") == "cat"
-    assert stem(".hidden") == ".hidden"
-    assert with_ext("a", "png") == "a.png"
-    assert with_ext("a.PNG", "png") == "a.PNG"
-    assert with_ext("a.vkpx", "png") == "a.vkpx.png"
+    assert pix.base_name("C:\\art\\cat.vkpx") == "cat.vkpx"
+    assert pix.base_name("cat.png") == "cat.png"
+    assert pix.folder("C:\\art\\cat.vkpx") == "C:\\art\\"
+    assert pix.folder("cat.png") == ""
+    assert pix.stem("cat.big.png") == "cat.big"
+    assert pix.stem("cat") == "cat"
+    assert pix.stem(".hidden") == ".hidden"
+    assert pix.with_ext("a", "png") == "a.png"
+    assert pix.with_ext("a.PNG", "png") == "a.PNG"
+    assert pix.with_ext("a.vkpx", "png") == "a.vkpx.png"
 }

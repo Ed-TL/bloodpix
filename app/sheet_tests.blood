@@ -263,7 +263,7 @@ test "a file is only written over if Windows has asked about its whole name" {
         let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
         defer dir.close_quiet()
         let (typed, there) = (dir.join("cat.txt")?, dir.join("cat.txt.png")?)
-        assert with_ext(typed, "png") == there && !is_unasked(typed, there)
+        assert pix.with_ext(typed, "png") == there && !is_unasked(typed, there)
         std.sys.Fs.write_atomic(there, std.bytes.of_str("mine"))?
         assert is_unasked(typed, there) && !is_unasked(there, there)
     }

@@ -509,13 +509,21 @@ fn Document.put_layer(mut d: Document, at: u64, move layer: Layer) {
     d.changed(.All)
 }
 
-/// Adds an empty layer above the active one and makes it active. False at the layer limit or during a stroke.
-pub fn Document.add_layer(mut d: Document) -> bool {
-    if d.drawing || d.layers.len() >= MAX_LAYERS { return false }
+/// Why `n` more layers aren't possible, or none if they are. A document must always fit in a project file.
+pub fn Document.no_room(d: Document, n: u64) -> Option<str> {
+    if d.layers.len() + n > MAX_LAYERS { return .Some("A document can have $MAX_LAYERS layers.") }
+    if !fits_file(d.w, d.h, d.layers.len() + n) { return .Some("With more layers the project would be too large to save.") }
+    .None
+}
+
+/// Adds an empty layer above the active one and makes it active. Without a name it gets the next number. False if there's no
+/// room for it, or during a stroke.
+pub fn Document.add_layer(mut d: Document, name: str = "") -> bool {
+    if d.drawing || d.no_room(1u64) is .Some(_) { return false }
     d.end_edit()
-    let l = Layer { id: d.next_id, name: "Layer ${d.next_number}", image: Image.new(d.w, d.h) }
+    let l = Layer { id: d.next_id, name: if name == "" { "Layer ${d.next_number}" } else { short_name(name, MAX_NAME) }, image: Image.new(d.w, d.h) }
     d.next_id += 1u64
-    d.next_number += 1u64
+    if name == "" { d.next_number += 1u64 }
     d.insert_layer(move l, "Add layer")
     true
 }
@@ -544,12 +552,12 @@ fn Document.push_all(mut d: Document, move one: str, move more: str, move parts:
 }
 
 /// Copies these layers to right above the topmost of them, as one undo step. The copy of the active layer becomes active.
-/// Gives the ids of the copies, or none at the layer limit or during a stroke.
+/// Gives the ids of the copies, or none if there's no room for them, or during a stroke.
 pub fn Document.duplicate_layers(mut d: Document, ids: [u64]) -> Vec<u64> {
     let places = d.places_of(ids)
     let n = places.len()
     let made: Vec<u64> = []
-    if d.drawing || n == 0u64 || d.layers.len() + n > MAX_LAYERS { return made }
+    if d.drawing || n == 0u64 || d.no_room(n) is .Some(_) { return made }
     d.end_edit()
     let before = d.active
     let first = places[n - 1u64] + 1u64
@@ -559,7 +567,7 @@ pub fn Document.duplicate_layers(mut d: Document, ids: [u64]) -> Vec<u64> {
     for k in 0u64..n {
         let l = d.layers[places[k]].clone()
         l.id = d.next_id
-        l.name = "${l.name} copy"
+        l.name = "${short_name(l.name, MAX_NAME - 5u64)} copy"
         made.push(l.id)
         d.next_id += 1u64
         d.put_layer(first + k, move l)
@@ -691,6 +699,9 @@ pub fn Document.begin_edit(mut d: Document, id: u64, move label: str) {
     d.edit = .Some(PropEdit { layer: id, label: move label, before: d.layers[at].props() })
 }
 
+/// Whether a setting of a layer is being dragged. That's no step yet, so `dirty` doesn't know of it.
+pub fn Document.is_editing(d: Document) -> bool { d.edit is .Some(_) }
+
 pub fn Document.end_edit(mut d: Document) {
     let .Some(e) = std.mem.replace(mut d.edit, .None) else { return }
     let .Some(at) = d.index_of(e.layer) else { return }
@@ -738,7 +749,7 @@ pub fn Document.set_opacity(mut d: Document, id: u64, opacity: u8) {
 
 pub fn Document.rename(mut d: Document, id: u64, move name: str) {
     let .Some(at) = d.index_of(id) else { return }
-    d.set_props(id, LayerProps { name: move name, ..d.layers[at].props() }, "Rename layer")
+    d.set_props(id, LayerProps { name: short_name(name, MAX_NAME), ..d.layers[at].props() }, "Rename layer")
 }
 
 // ---- Undo and redo

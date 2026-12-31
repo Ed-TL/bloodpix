@@ -1,0 +1,572 @@
+/// The commands of scripts and of the control pipe, one on a line, such as `draw line 0 0 7 7 #ff0000`. They are vkpix's, so a
+/// script works in both. The ones here edit a document and tell about it. Whoever runs them does the ones with files.
+namespace pix
+
+/// Why a command wasn't done, in words for the user.
+@derive(Eq, Show)
+pub struct Refused { why: str }
+
+// ---- Words
+
+pub const ZERO: str = "The line has a zero byte in it."
+
+@inline
+fn is_blank(c: u8) -> bool { c == 32u8 || (c >= 9u8 && c <= 13u8) }
+
+/// The words of a line. Quotes keep the spaces between them in a word. An empty line has none, and neither has a comment, which
+/// starts with `#`.
+pub fn split_words(line: str) -> Vec<str> fails { Refused } {
+    let out: Vec<str> = []
+    let word: Vec<u8> = []
+    let quoted = false
+    let started = false
+    for i in 0u64..line.len() {
+        let c = line.byte(i)
+        // Windows would take a path only up to it.
+        if c == 0u8 { fail Refused { why: ZERO } }
+        if c == 35u8 && !started && out.is_empty() { return [] }
+        if c == 34u8 {
+            quoted = !quoted
+            started = true
+        } else if quoted || !is_blank(c) {
+            word.push(c)
+            started = true
+        } else if started {
+            out.push(std.text.from_utf8_lossy(word))
+            word.clear()
+            started = false
+        }
+    }
+    if quoted { fail Refused { why: "Unterminated quoted string." } }
+    if started { out.push(std.text.from_utf8_lossy(word)) }
+    out
+}
+
+fn words_from(words: [str], from: u64) -> str {
+    let out = ""
+    for i in from..words.len {
+        if i > from { out.push(" ") }
+        out.push(words[i])
+    }
+    out
+}
+
+/// Refuses with how the command goes unless `ok`.
+fn expect(ok: bool, usage: str) fails { Refused } { if !ok { fail Refused { why: "Usage: $usage" } } }
+
+fn invalid(what: str, text: str) -> Refused { Refused { why: "Invalid $what: $text" } }
+
+/// A whole number from `low` to `high`.
+pub fn count_in(text: str, low: i64, high: i64, what: str) -> i64 fails { Refused } {
+    let digits = if text.starts_with("+") { text[1u64..text.len()].clone() } else { text.clone() }
+    let n = try { std.num.parse_i64(digits)? } catch { _ => fail invalid(what, text) }
+    if n < low || n > high { fail invalid(what, text) }
+    n
+}
+
+fn switch_in(text: str, what: str) -> bool fails { Refused } {
+    match text.lower() {
+        "on" | "true" | "1" | "yes" => true
+        "off" | "false" | "0" | "no" => false
+        _ => fail invalid(what, text)
+    }
+}
+
+/// `#rgb`, `#rrggbb`, `#rrggbbaa`, `r,g,b`, `r,g,b,a`, or a name.
+fn color_in(text: str) -> Color fails { Refused } {
+    match text.lower() {
+        "transparent" => return CLEAR
+        "black" => return Color.rgba(0u8, 0u8, 0u8, 255u8)
+        "white" => return WHITE
+        "red" => return Color.rgba(255u8, 0u8, 0u8, 255u8)
+        "green" => return Color.rgba(0u8, 255u8, 0u8, 255u8)
+        "blue" => return Color.rgba(0u8, 0u8, 255u8, 255u8)
+        "yellow" => return Color.rgba(255u8, 255u8, 0u8, 255u8)
+        "cyan" => return Color.rgba(0u8, 255u8, 255u8, 255u8)
+        "magenta" => return Color.rgba(255u8, 0u8, 255u8, 255u8)
+        _ => ()
+    }
+    if text.starts_with("#") {
+        let .Some(c) = Color.from_hex(text) else { fail invalid("color", text) }
+        return c
+    }
+    let parts: Vec<u8> = []
+    for part in text.split(",") {
+        if part.trim() != "" { parts.push(count_in(part.trim(), 0, 255, "color component")?.to_u8()) }
+    }
+    if parts.len() != 3u64 && parts.len() != 4u64 { fail invalid("color", text) }
+    Color.rgba(parts[0], parts[1], parts[2], if parts.len() == 4u64 { parts[3] } else { 255u8 })
+}
+
+/// A corner, the middle of a side, or the middle.
+fn pivot_in(text: str, what: str) -> Pivot fails { Refused } {
+    match text.lower() {
+        "top-left" | "tl" => Pivot { x: 0, y: 0 }
+        "top" | "top-center" | "tc" => Pivot { x: 1, y: 0 }
+        "top-right" | "tr" => Pivot { x: 2, y: 0 }
+        "left" | "center-left" | "cl" => Pivot { x: 0, y: 1 }
+        "center" | "c" => Pivot { x: 1, y: 1 }
+        "right" | "center-right" | "cr" => Pivot { x: 2, y: 1 }
+        "bottom-left" | "bl" => Pivot { x: 0, y: 2 }
+        "bottom" | "bottom-center" | "bc" => Pivot { x: 1, y: 2 }
+        "bottom-right" | "br" => Pivot { x: 2, y: 2 }
+        _ => fail invalid(what, text)
+    }
+}
+
+fn dither_in(text: str) -> Dither fails { Refused } {
+    match text.lower() {
+        "none" | "0" => .None
+        "floyd-steinberg" | "floyd" | "fs" => .FloydSteinberg
+        "bayer2x2" | "bayer2" | "2" => .Bayer2
+        "bayer4x4" | "bayer4" | "4" => .Bayer4
+        "bayer8x8" | "bayer8" | "8" => .Bayer8
+        "noise" | "random" => .Noise
+        _ => fail invalid("dithering mode", text)
+    }
+}
+
+/// Two numbers with `x` or a comma between them.
+fn pair_in(text: str, low: i64, high: i64, what: str) -> (i64, i64) fails { Refused } {
+    let parts = text.lower().replace("x", ",").split(",")
+    if parts.len() != 2u64 { fail Refused { why: "$what must be <width>x<height>." } }
+    (count_in(parts[0], low, high, what)?, count_in(parts[1], low, high, what)?)
+}
+
+// ---- Edits
+
+/// Does the command and gives what there is to say about it, which usually is nothing. None if the command isn't for the
+/// document alone, such as one with a file, or if there's no such command.
+pub fn Document.command(mut d: Document, words: [str]) -> Option<str> fails { Refused } {
+    if words.len == 0u64 { return .None }
+    let sub = if words.len > 1u64 { words[1].lower() } else { "" }
+    match words[0].lower() {
+        "layer" => .Some(d.layer_command(sub, words)?)
+        "select" => {
+            if sub == "load" || sub == "save" { return .None }
+            d.select_command(sub, words)?
+            .Some("")
+        }
+        "transform" => {
+            d.transform_command(sub, words)?
+            .Some("")
+        }
+        "resize" => {
+            d.resize_command(sub, words)?
+            .Some("")
+        }
+        "trim" => .Some(if d.trim(d.used()) { "" } else { "Nothing to trim." })
+        "crop" => .Some(if d.crop() { "" } else { "Nothing to crop." })
+        "flip" => {
+            expect(words.len == 2u64 && (sub == "horizontal" || sub == "vertical"), "flip <horizontal|vertical>")?
+            d.must_be_open()?
+            let across = sub == "horizontal"
+            if d.selection.is_empty() { let _ = d.flip_layers([d.layers[d.active].id], across) } else { d.flip_selected(across) }
+            .Some("")
+        }
+        "fill" => {
+            expect(words.len == 2u64, "fill <color>")?
+            let c = color_in(words[1])?
+            let runs: Vec<Run> = []
+            add_filled_box(mut runs, Point {}, Point { x: d.w - 1, y: d.h - 1 })
+            d.draw("Fill", runs, c)?
+            .Some("")
+        }
+        "draw" => {
+            d.draw_command(sub, words)?
+            .Some("")
+        }
+        "palette" => {
+            if sub == "load" || sub == "save" { return .None }
+            .Some(d.palette_command(sub, words)?)
+        }
+        "undo" => {
+            if !d.undo() { fail Refused { why: "Nothing to undo." } }
+            .Some("")
+        }
+        "redo" => {
+            if !d.redo() { fail Refused { why: "Nothing to redo." } }
+            .Some("")
+        }
+        _ => .None
+    }
+}
+
+/// Refuses if the active layer can't be painted on.
+fn Document.must_be_open(d: Document) fails { Refused } {
+    let l = d.layers[d.active]
+    if l.locked { fail Refused { why: "Layer ${d.active} is locked. Unlock it first with: layer lock ${d.active} off" } }
+    if !l.visible { fail Refused { why: "Layer ${d.active} is hidden. Show it first with: layer visible ${d.active} on" } }
+}
+
+fn Document.draw(mut d: Document, label: str, runs: [Run], c: Color) fails { Refused } {
+    d.must_be_open()?
+    d.begin_stroke(label.clone())
+    for r in runs { d.paint(r, c) }
+    d.end_stroke()
+}
+
+fn Document.layer_at(d: Document, text: str) -> u64 fails { Refused } { count_in(text, 0, d.layers.len().to_i64() - 1, "layer index")?.to_u64() }
+
+fn Document.layer_command(mut d: Document, sub: str, words: [str]) -> str fails { Refused } {
+    let n = words.len
+    match sub {
+        "" => fail Refused { why: "Usage: layer <list|add|duplicate|delete|active|visible|lock|opacity|rename|move|merge|flatten>" }
+        "list" => return if n > 2u64 && words[2].lower() == "--json" { "{\"activeLayer\":${d.active},\"layers\":${d.layers_json()}}" } else { d.layers_text() }
+        "add" => {
+            if d.no_room(1u64) is .Some(why) { fail Refused { why } }
+            if !d.add_layer(words_from(words, 2u64)) { fail Refused { why: "Could not add a layer." } }
+            return "Added layer."
+        }
+        "duplicate" => {
+            if d.no_room(1u64) is .Some(why) { fail Refused { why } }
+            if !d.duplicate_layer() { fail Refused { why: "Could not duplicate the active layer." } }
+        }
+        "delete" => if !d.delete_layer() { fail Refused { why: "Could not delete the active layer." } }
+        "active" => {
+            expect(n == 3u64, "layer active <index>")?
+            d.set_active(d.layer_at(words[2])?)
+        }
+        "visible" => {
+            expect(n == 4u64, "layer visible <index> <on|off>")?
+            let at = d.layer_at(words[2])?
+            d.set_visible(d.layers[at].id, switch_in(words[3], "visibility")?)
+        }
+        "lock" => {
+            expect(n == 4u64, "layer lock <index> <on|off>")?
+            let at = d.layer_at(words[2])?
+            d.set_locked(d.layers[at].id, switch_in(words[3], "lock")?)
+        }
+        "opacity" => {
+            expect(n == 4u64, "layer opacity <index> <0-255>")?
+            let at = d.layer_at(words[2])?
+            d.set_opacity(d.layers[at].id, count_in(words[3], 0, 255, "opacity")?.to_u8())
+        }
+        "rename" => {
+            expect(n >= 4u64, "layer rename <index> <name>")?
+            let at = d.layer_at(words[2])?
+            let name = words_from(words, 3u64)
+            if name == "" { fail Refused { why: "Could not rename layer." } }
+            d.rename(d.layers[at].id, name)
+        }
+        "move" => {
+            expect(n == 4u64, "layer move <index> <delta>")?
+            let from = d.layer_at(words[2])?
+            let to = from.to_i64() + count_in(words[3], -64, 64, "layer delta")?
+            if to < 0 || !d.move_layer(from, to.to_u64()) { fail Refused { why: "Could not move layer." } }
+        }
+        "merge" => {
+            expect(n >= 4u64, "layer merge <index> <index> [index...]")?
+            let ids: Vec<u64> = []
+            for i in 2u64..n { ids.push(d.layers[d.layer_at(words[i])?].id) }
+            if !d.merge_layers(ids) { fail Refused { why: "Could not merge layers." } }
+        }
+        "flatten" => if !d.flatten_layers() { fail Refused { why: "There is nothing to flatten." } }
+        _ => fail Refused { why: "Unknown layer command: ${words[1]}" }
+    }
+    ""
+}
+
+fn Document.select_command(mut d: Document, sub: str, words: [str]) fails { Refused } {
+    match sub {
+        "" => fail Refused { why: "Usage: select <all|none|invert|rect|load|save|delete|move>" }
+        "all" => d.select(Selection.whole(d.w, d.h))
+        "none" | "clear" => d.select(Selection {})
+        "invert" => d.select(d.selection.inverted(d.w, d.h))
+        "rect" => {
+            expect(words.len == 6u64, "select rect <x> <y> <width> <height>")?
+            let (a, b) = d.box_in(words)?
+            let runs: Vec<Run> = []
+            add_filled_box(mut runs, a, b)
+            d.select(Selection.from_runs(runs, d.w, d.h))
+        }
+        "delete" => {
+            d.must_have_selection()?
+            d.delete_selected()
+        }
+        "move" => {
+            expect(words.len == 4u64, "select move <dx> <dy>")?
+            d.must_have_selection()?
+            d.move_selected(count_in(words[2], -MAX_SIDE, MAX_SIDE, "dx")?, count_in(words[3], -MAX_SIDE, MAX_SIDE, "dy")?)
+        }
+        _ => fail Refused { why: "Unknown select command: ${words[1]}" }
+    }
+}
+
+/// The corners of the box that `x`, `y`, a width and a height from the third word on give. Its corner is inside the image.
+fn Document.box_in(d: Document, words: [str]) -> (Point, Point) fails { Refused } {
+    let a = Point { x: count_in(words[2], 0, d.w - 1, "x")?, y: count_in(words[3], 0, d.h - 1, "y")? }
+    (a, Point { x: a.x + count_in(words[4], 1, d.w, "width")? - 1, y: a.y + count_in(words[5], 1, d.h, "height")? - 1 })
+}
+
+fn Document.must_have_selection(d: Document) fails { Refused } {
+    if d.selection.is_empty() { fail Refused { why: "There is no active selection." } }
+    d.must_be_open()?
+}
+
+priv const FAR: i64 = 1_000_000
+
+fn Document.transform_command(mut d: Document, sub: str, words: [str]) fails { Refused } {
+    let n = words.len
+    expect(sub != "", "transform <position|scale|rotate> ...")?
+    if d.selection.is_empty() { fail Refused { why: "A selection is required for a transform." } }
+    d.must_be_open()?
+    match sub {
+        "position" => {
+            expect(n == 4u64, "transform position <x> <y>")?
+            let (x, y) = (count_in(words[2], -FAR, FAR, "x")?, count_in(words[3], -FAR, FAR, "y")?)
+            d.move_selected(x - d.selection.area.x0, y - d.selection.area.y0)
+        }
+        "scale" => {
+            expect(n == 4u64 || n == 5u64, "transform scale <width> <height> [--from-center]")?
+            let (w, h) = (count_in(words[2], 1, FAR, "width")?, count_in(words[3], 1, FAR, "height")?)
+            if n == 5u64 && words[4].lower() != "--from-center" { fail Refused { why: "Unknown transform scale option: ${words[4]}" } }
+            d.scale_selected(w, h, n == 5u64)
+        }
+        "rotate" => {
+            expect(n == 3u64 || n == 5u64, "transform rotate <degrees> [--pivot <name>]")?
+            let degrees = try { std.num.parse_f64(words[2])? } catch { _ => fail invalid("angle", words[2]) }
+            if !(degrees >= -3600.0 && degrees <= 3600.0) { fail invalid("angle", words[2]) }
+            if n == 5u64 && words[3].lower() != "--pivot" { fail Refused { why: "Unknown transform rotate option: ${words[3]}" } }
+            d.turn_selected(degrees, if n == 5u64 { pivot_in(words[4], "pivot")? } else { Pivot {} })
+        }
+        _ => fail Refused { why: "Unknown transform command: ${words[1]}" }
+    }
+}
+
+fn Document.resize_command(mut d: Document, sub: str, words: [str]) fails { Refused } {
+    let n = words.len
+    expect(n >= 4u64, "resize <canvas|sprite> <width> <height> [--anchor <name>]")?
+    let (w, h) = (count_in(words[2], 1, MAX_SIDE, "width")?, count_in(words[3], 1, MAX_SIDE, "height")?)
+    match sub {
+        "canvas" => {
+            expect(n == 4u64 || n == 6u64, "resize canvas <width> <height> [--anchor <name>]")?
+            if n == 6u64 && words[4].lower() != "--anchor" { fail Refused { why: "Unknown resize canvas option: ${words[4]}" } }
+            let at = if n == 6u64 { pivot_in(words[5], "anchor")? } else { Pivot { x: 0, y: 0 } }
+            if !d.resize_canvas(w, h, at) { fail Refused { why: "Could not resize the canvas." } }
+        }
+        "sprite" => {
+            expect(n == 4u64, "resize sprite <width> <height>")?
+            if !d.resize_sprite(w, h) { fail Refused { why: "Could not resize the sprite." } }
+        }
+        _ => fail Refused { why: "Unknown resize mode: ${words[1]}" }
+    }
+}
+
+fn Document.draw_command(mut d: Document, sub: str, words: [str]) fails { Refused } {
+    let n = words.len
+    let runs: Vec<Run> = []
+    match sub {
+        "" => fail Refused { why: "Usage: draw <pixel|line|rect|fill> ..." }
+        "pixel" => {
+            expect(n == 5u64, "draw pixel <x> <y> <color>")?
+            let p = d.point_in(words, 2u64, "")?
+            runs.push(Run { y: p.y, x0: p.x, x1: p.x + 1 })
+            d.draw("Draw pixel", runs, color_in(words[4])?)?
+        }
+        "line" => {
+            expect(n == 7u64 || n == 8u64, "draw line <x0> <y0> <x1> <y1> <color> [size]")?
+            let (a, b, c) = (d.point_in(words, 2u64, "0")?, d.point_in(words, 4u64, "1")?, color_in(words[6])?)
+            add_line(mut runs, a, b, Brush { size: if n == 8u64 { count_in(words[7], 1, MAX_BRUSH, "brush size")? } else { 1 } })
+            d.draw("Draw line", runs, c)?
+        }
+        "rect" => {
+            expect(n == 7u64 || n == 8u64, "draw rect <x> <y> <width> <height> <color> [--filled]")?
+            let (a, b) = d.box_in(words)?
+            if n == 8u64 && words[7].lower() != "--filled" { fail Refused { why: "Unknown draw rect option: ${words[7]}" } }
+            if n == 8u64 { add_filled_box(mut runs, a, b) } else { add_box(mut runs, a, b, Brush {}) }
+            d.draw("Draw rectangle", runs, color_in(words[6])?)?
+        }
+        "fill" => {
+            expect(n == 5u64, "draw fill <x> <y> <color>")?
+            let p = d.point_in(words, 2u64, "")?
+            d.draw("Flood fill", matching(d.layers[d.active].image, d.selection, p, 0, false), color_in(words[4])?)?
+        }
+        _ => fail Refused { why: "Unknown draw command: ${words[1]}" }
+    }
+}
+
+/// The pixel that words `at` and the next one give. `end` tells it apart from others in the reason why there's none.
+fn Document.point_in(d: Document, words: [str], at: u64, end: str) -> Point fails { Refused } {
+    Point { x: count_in(words[at], 0, d.w - 1, "x$end")?, y: count_in(words[at + 1u64], 0, d.h - 1, "y$end")? }
+}
+
+fn Document.palette_command(mut d: Document, sub: str, words: [str]) -> str fails { Refused } {
+    let n = words.len
+    match sub {
+        "" => fail Refused { why: "Usage: palette <list|load|save|reset|generate> ..." }
+        "list" => {
+            if n > 2u64 && words[2].lower() == "--json" { return d.palette_json() }
+            let out: Vec<str> = []
+            for i in 0u64..d.palette.len() { out.push("[$i] ${long_hex(d.palette[i])}") }
+            return std.text.join(out, "\n")
+        }
+        "reset" => {
+            expect(n == 2u64, "palette reset")?
+            d.set_palette(default_palette(), "Reset palette")
+        }
+        "generate" => {
+            expect(n == 3u64 || n == 4u64, "palette generate <colors> [dither]")?
+            let how = Reduce { colors: count_in(words[2], 1, MAX_PALETTE.to_i64(), "color count")?, dither: if n == 4u64 { dither_in(words[3])? } else { .None } }
+            d.must_be_open()?
+            if !d.begin_reduce(how) { fail Refused { why: "The active layer has no visible pixels to build a palette from." } }
+            d.end_stroke()
+        }
+        _ => fail Refused { why: "Unknown palette command: ${words[1]}" }
+    }
+    ""
+}
+
+// ---- Telling about the document
+
+/// What's known about a document besides itself.
+pub struct Facts { project: Option<str> = .None, source: Option<str> = .None, time_ms: u64 = 0u64, grid: bool = false, fg: Color = Color { bits: 0xff161211u32 }, bg: Color = WHITE }
+
+/// `#rrggbbaa`, also for opaque colours.
+fn long_hex(c: Color) -> str { if c.a() == 255u8 { "#${c.to_hex()}ff" } else { "#${c.to_hex()}" } }
+
+/// A path in JSON, or null.
+pub fn path_json(path: Option<str>) -> str { if path is .Some(p) { quoted(p) } else { "null" } }
+
+pub fn Document.palette_json(d: Document) -> str {
+    let out: Vec<str> = []
+    for c in d.palette { out.push("\"${long_hex(c)}\"") }
+    "[${std.text.join(out, ",")}]"
+}
+
+pub fn Document.layers_json(d: Document) -> str {
+    let out: Vec<str> = []
+    for i in 0u64..d.layers.len() {
+        let l = d.layers[i]
+        out.push("{\"index\":$i,\"id\":${l.id},\"name\":${quoted(l.name)},\"visible\":${l.visible},\"opacity\":${l.opacity},\"locked\":${l.locked}}")
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+/// Whether it has changed, and what undo and redo would do.
+pub fn Document.history_json(d: Document) -> str {
+    let h = d.history
+    "\"dirty\":${d.dirty()},\"canUndo\":${h.can_undo()},\"canRedo\":${h.can_redo()},\"undoCount\":${h.undo.len()},\"redoCount\":${h.redo.len()},\"undoLabel\":${quoted(h.undo_label() ?? "")},\"redoLabel\":${quoted(h.redo_label() ?? "")}"
+}
+
+pub fn Document.info_json(d: Document, f: Facts) -> str {
+    let s = d.selection
+    let a = s.area
+    let box = "{\"left\":${a.x0},\"top\":${a.y0},\"right\":${a.x1 - 1},\"bottom\":${a.y1 - 1},\"width\":${a.w()},\"height\":${a.h()}}"
+    let selection = if s.is_empty() { "null" } else { "{\"active\":true,\"count\":${s.count},\"bounds\":$box}" }
+    let files = "\"project\":${path_json(f.project)},\"source\":${path_json(f.source)}"
+    let settings = "\"totalTimeMs\":${f.time_ms},\"showGrid\":${f.grid},\"foreground\":\"${long_hex(f.fg)}\",\"background\":\"${long_hex(f.bg)}\""
+    "{\"width\":${d.w},\"height\":${d.h},$files,${d.history_json()},\"activeLayer\":${d.active},\"layerCount\":${d.layers.len()},\"paletteSize\":${d.palette.len()},$settings,\"palette\":${d.palette_json()},\"layers\":${d.layers_json()},\"selection\":$selection}"
+}
+
+fn Layer.state_text(l: Layer) -> str { "${if l.visible { "visible" } else { "hidden" }} opacity=${l.opacity}${if l.locked { " locked" } else { "" }}" }
+
+fn Document.layers_text(d: Document) -> str {
+    let out: Vec<str> = []
+    for i in 0u64..d.layers.len() {
+        let l = d.layers[i]
+        out.push("[$i] ${l.name} id=${l.id} ${l.state_text()}${if i == d.active { " *" } else { "" }}")
+    }
+    std.text.join(out, "\n")
+}
+
+pub fn Document.info_text(d: Document, f: Facts) -> str {
+    let out: Vec<str> = ["Project: ${f.project ?? "(unsaved)"}", "Source: ${f.source ?? "(none)"}", "Size: ${d.w} x ${d.h}"]
+    out.push("Dirty: ${if d.dirty() { "yes" } else { "no" }}")
+    out.push("Palette: ${d.palette.len()} colors")
+    out.push("Time: ${f.time_ms} ms")
+    out.push("Layers: ${d.layers.len()} (active ${d.active})")
+    for i in 0u64..d.layers.len() {
+        let l = d.layers[i]
+        out.push("  [$i] id=${l.id} \"${l.name}\" ${l.state_text()}")
+    }
+    let a = d.selection.area
+    out.push(if d.selection.is_empty() { "Selection: none" } else { "Selection: ${d.selection.count} px (${a.x0},${a.y0})-(${a.x1 - 1},${a.y1 - 1})" })
+    out.push("Undo: ${d.history.undo.len()} (${d.history.undo_label() ?? ""})")
+    out.push("Redo: ${d.history.redo.len()} (${d.history.redo_label() ?? ""})")
+    std.text.join(out, "\n")
+}
+
+// ---- Sprite sheets
+
+/// How a command wants its sheets. The JSON files go next to the images unless `json` says where.
+pub struct SheetOrder { how: Sheeting = Sheeting {}, json: Option<str> = .None, writes_json: bool = true }
+
+/// Reads the options of the `sheet` command from word `from` on.
+pub fn sheet_order(words: [str], from: u64) -> SheetOrder fails { Refused } {
+    let out = SheetOrder {}
+    let s = Sheeting {}
+    let sourced = false
+    let i = from
+    while i < words.len {
+        let flag = words[i].lower()
+        let next = if i + 1u64 < words.len { words[i + 1u64].clone() } else { "" }
+        let low = next.lower()
+        i += 1u64
+        match flag {
+            "--no-json" => { out.writes_json = false; continue }
+            "--pow2" => { s.power_of_two = true; continue }
+            "--square" => { s.square = true; continue }
+            "--merge-duplicates" => { s.merge = true; continue }
+            "--ignore-empty" => { s.skip_empty = true; continue }
+            "--json" => {
+                if i < words.len && !next.starts_with("--") {
+                    out.json = .Some(next)
+                    i += 1u64
+                }
+                continue
+            }
+            _ => ()
+        }
+        let known: Vec<str> = ["--source", "--frame", "--origin", "--arrangement", "--grid", "--packing", "--layers", "--mode", "--trim", "--padding", "--margin", "--inner", "--extrude", "--max"]
+        if !known.contains(flag) { fail Refused { why: "Unknown sheet option ${words[i - 1u64]}." } }
+        if i >= words.len { fail Refused { why: "Missing value for $flag." } }
+        i += 1u64
+        match flag {
+            "--source" => {
+                s.source = match low { "sprite" => .Layers, "grid" => .Cells, _ => fail Refused { why: "Source must be sprite or grid." } }
+                sourced = true
+            }
+            "--frame" => {
+                let (w, h) = pair_in(next, 1, MAX_SIDE, "frame size")?
+                s.frame_w = w
+                s.frame_h = h
+                if !sourced { s.source = .Cells }
+            }
+            "--origin" => {
+                let (x, y) = pair_in(next, 0, MAX_SIDE, "frame origin")?
+                s.origin_x = x
+                s.origin_y = y
+                if !sourced { s.source = .Cells }
+            }
+            "--arrangement" => s.arrangement = match low {
+                "auto" | "automatic" => .Packed
+                "grid" => .Grid
+                "horizontal" => .Row
+                "vertical" => .Column
+                _ => fail Refused { why: "Arrangement must be auto, grid, horizontal, or vertical." }
+            }
+            "--grid" => {
+                let (columns, rows) = pair_in(next, 1, 4096, "grid size")?
+                s.columns = columns
+                s.rows = rows
+            }
+            "--packing" => s.best_fit = match low { "first" | "first-fit" => false, "best" | "best-fit" => true, _ => fail Refused { why: "Packing must be first or best." } }
+            "--layers" => s.layers = match low { "visible" => .Visible, "all" => .All, "selected" => .Chosen, _ => fail Refused { why: "Layers must be visible, all, or selected." } }
+            "--mode" => s.separate = match low { "combined" => false, "separate" => true, _ => fail Refused { why: "Mode must be combined or separate." } }
+            "--trim" => s.trim = match low { "none" => .None, "frame" | "per-frame" => .Each, "global" => .Together, _ => fail Refused { why: "Trim must be none, frame, or global." } }
+            "--padding" => s.padding = count_in(next, 0, MAX_SPACING, "frame padding")?
+            "--margin" => s.margin = count_in(next, 0, MAX_SPACING, "sheet margin")?
+            "--inner" => s.inner = count_in(next, 0, MAX_SPACING, "inner padding")?
+            "--extrude" => s.extrusion = count_in(next, 0, MAX_SPACING, "extrusion")?
+            _ => {
+                let (w, h) = pair_in(next, 1, 65536, "maximum sheet size")?
+                s.max_w = w
+                s.max_h = h
+            }
+        }
+    }
+    if s.source == .Layers && s.separate { fail Refused { why: "Separate layer export needs --source grid." } }
+    out.how = s
+    out
+}

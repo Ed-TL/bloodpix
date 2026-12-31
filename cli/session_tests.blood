@@ -1,0 +1,58 @@
+namespace bloodpix_cli
+
+/// Runs a script that's in `dir`, and gives why it stopped, or an empty text.
+fn play(mut s: Session, dir: std.r#test.TempDir, text: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let path = dir.join("script.txt")?
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(text.replace("DIR", pix.folder(path))))?
+    try { s.run_script(path)?; "" } catch { e => e.why }
+}
+
+test "a script opens, edits, saves and exports files" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
+        defer dir.close_quiet()
+        let s = Session.new(true, true)
+        assert play(mut s, dir, "\u{feff}# a cat\r\nnew 8 8\r\nselect rect 1 1 4 4\r\nfill red\r\nselect save \"DIRmask.png\"\r\nsave \"DIRmy cat\"\r\nexport \"DIRcat.png\"\r\npalette generate 2\r\npalette save \"DIRpal.png\"\r\nquit\r\nwat")? == ""
+        assert s.facts.project == .Some(dir.join("my cat.vkpx")?) && s.doc.palette.len() == 1u64
+        let t = Session.new(true, true)
+        assert play(mut t, dir, "open \"DIRmy cat.vkpx\"\nselect load \"DIRmask.png\"\npalette load \"DIRpal.png\"")? == ""
+        assert t.doc.selection.count == 16u64 && t.doc.palette == s.doc.palette && t.doc.pixel(4, 4).to_hex() == "ff0000" && t.doc.palette.len() == 1u64
+        assert play(mut t, dir, "open \"DIRcat.png\"\nsave")? == "Script line 2: No project path is set. Use 'save <path>'."
+    }
+}
+
+test "a script stops at the first line that can't be done" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
+        defer dir.close_quiet()
+        let s = Session.new(true, true)
+        assert play(mut s, dir, "fill red")? == "Script line 1: No document is loaded. Use 'new' or 'open' first."
+        assert play(mut s, dir, "new 4 4\n\nfill wat\nfill red")? == "Script line 3: Invalid color component: wat" && s.doc.pixel(0, 0).a() == 0u8
+        assert play(mut s, dir, "new 9000 1")? == "Script line 1: Invalid width: 9000"
+        assert play(mut s, dir, "new 4 4\nselect save \"DIRa.png\"")? == "Script line 2: There is no active selection to save."
+        assert play(mut s, dir, "new 4 4\nexport \"DIRa.png\"\nnew 5 5\nselect load \"DIRa.png\"")? == "Script line 4: Selection mask dimensions do not match the document."
+        assert play(mut s, dir, "new 4 4\npalette")?.contains("Usage: palette")
+        assert play(mut s, dir, "Wat 1")? == "Script line 1: Unknown command: Wat"
+        assert play(mut s, dir, "open \"DIRnone.png\"")?.ends_with("none.png: There is no such file.")
+    }
+}
+
+test "sheets go to the files that were asked for" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
+        defer dir.close_quiet()
+        let s = Session.new(true, true)
+        assert play(mut s, dir, "new 8 4\nfill red\nlayer add Top\nfill blue\nsheet \"DIRa.png\" --frame 4x4\nsheet \"DIRb.png\" --frame 4x4 --mode separate --json \"DIRdata.txt\"\nsheet \"DIRc.png\" --no-json")? == ""
+        for name in ["a.png", "a.json", "b_Layer_1.png", "b_Top.png", "data_Layer_1.txt", "data_Top.txt", "c.png"] { assert std.sys.Fs.exists(dir.join(name)?)? }
+        for name in ["b.png", "b_Top.json", "c.json"] { assert !std.sys.Fs.exists(dir.join(name)?)? }
+        assert with_ending("a.b/cat.png", "_x") == "a.b/cat_x.png"
+        // Two files in one place are refused before either is written, however the place is said.
+        for json in ["DIRnew.png", "DIR./NEW.PNG", "DIRnew.png. "] {
+            assert play(mut s, dir, "sheet \"DIRnew.png\" --json \"$json\"")?.contains("Two files of the sheet would be ")
+        }
+        assert !std.sys.Fs.exists(dir.join("new.png")?)?
+        // The tests run on some drive, and a name after its letter is in its current folder.
+        let here = std.path.resolve(".")?
+        assert place_of("${here[0u64..2u64]}a.png") == place_of("A.png") && place_of("a.png") != place_of("b.png")
+    }
+}

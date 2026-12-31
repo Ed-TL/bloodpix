@@ -1,0 +1,27 @@
+/// Parts of file paths, as text. Both kinds of slashes separate folders.
+namespace pix
+
+/// The last part of a path.
+pub fn base_name(path: str) -> str {
+    let from: u64 = 0u64
+    for i in 0u64..path.len() { if path.byte(i) == 47u8 || path.byte(i) == 92u8 { from = i + 1u64 } }
+    path[from..path.len()].clone()
+}
+
+/// The folder of a path, or an empty text for a bare name.
+pub fn folder(path: str) -> str { path[0u64..path.len() - base_name(path).len()].clone() }
+
+/// A file name without its extension.
+pub fn stem(name: str) -> str {
+    let cut = name.len()
+    for i in 1u64..std.num.max(name.len(), 1u64) { if name.byte(i) == 46u8 { cut = i } }
+    name[0u64..cut].clone()
+}
+
+/// A path without its extension.
+pub fn without_ext(path: str) -> str { "${folder(path)}${stem(base_name(path))}" }
+
+/// `path` with `.ext` at the end.
+pub fn with_ext(path: str, ext: str) -> str {
+    if path.lower().ends_with(".$ext") { path.clone() } else { "$path.$ext" }
+}

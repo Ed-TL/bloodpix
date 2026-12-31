@@ -1,0 +1,134 @@
+/// The program for scripts: no window, only files and text.
+namespace bloodpix_cli
+
+const VERSION: str = "0.1.0"
+
+const HELP: str = """
+bloodpix_cli - edits bloodpix projects and images without a window
+
+Usage:
+  bloodpix_cli info <file.vkpx|file.png> [--json]
+  bloodpix_cli export <input> <output.png>
+  bloodpix_cli sheet <input> <output.png> [options]
+  bloodpix_cli script <file|-> [--json]
+  bloodpix_cli --help | --version
+
+Script commands (one per line; use quotes around paths with spaces; # starts a comment):
+  new <width> <height>
+  open <file>
+  save [file.vkpx]
+  export <file.png>
+  sheet <file.png> [options]
+  info [--json]
+  layer list [--json]
+  layer add [name]
+  layer duplicate|delete|flatten
+  layer active <index>
+  layer visible <index> <on|off>
+  layer lock <index> <on|off>
+  layer opacity <index> <0-255>
+  layer rename <index> <name>
+  layer move <index> <delta>
+  layer merge <index> <index> [...]
+  select all|none|invert
+  select rect <x> <y> <width> <height>
+  select load <mask.png>
+  select save <mask.png>
+  select delete
+  select move <dx> <dy>
+  transform position <x> <y>
+  transform scale <width> <height> [--from-center]
+  transform rotate <degrees> [--pivot <name>]
+  resize canvas <width> <height> [--anchor <name>]
+  resize sprite <width> <height>
+  trim
+  crop
+  flip <horizontal|vertical>
+  fill <color>
+  draw pixel <x> <y> <color>
+  draw line <x0> <y0> <x1> <y1> <color> [size]
+  draw rect <x> <y> <width> <height> <color> [--filled]
+  draw fill <x> <y> <color>
+  palette list [--json]|load <file>|save <file>|reset|generate <colors> [dither]
+  undo|redo
+  quit|exit
+
+A script stops at the first command that can't be done, and the exit code is then 1.
+Locked and hidden layers refuse edits. Files are written over without asking.
+Selection masks are PNGs: black is not selected, and everything else is.
+Colors accept #RGB, #RRGGBB, #RRGGBBAA, r,g,b[,a], and common names.
+Dithering: none, floyd-steinberg, bayer2x2, bayer4x4, bayer8x8, noise.
+Pivots: top-left, top, top-right, left, center, right, bottom-left, bottom, bottom-right.
+Anchors use the same names.
+
+Sprite sheet options (sheet command):
+  --source <sprite|grid>   sprite = one frame per layer (default), grid = canvas cells
+  --frame <w>x<h>          grid frame size in pixels (default 16x16; implies --source grid)
+  --origin <x>,<y>         grid frame origin (default 0,0; implies --source grid)
+  --arrangement <auto|grid|horizontal|vertical>  (default auto)
+  --grid <cols>x<rows>     fixed grid dimensions
+  --packing <first|best>   packing order for automatic layout
+  --layers <visible|all|selected>  (default visible; selected means the active layer)
+  --mode <combined|separate>  (default combined)
+  --trim <none|frame|global>  (default none)
+  --padding <px>           space between frames (default 0)
+  --margin <px>            space around the sheet (default 0)
+  --inner <px>             space inside each frame (default 0)
+  --extrude <px>           repeat edge pixels outward (default 0)
+  --max <w>x<h>            maximum sheet size (default 4096x4096)
+  --pow2 | --square | --merge-duplicates | --ignore-empty
+  --json [file]            write metadata JSON (default <output>.json)
+  --no-json                skip the metadata JSON
+
+Controlling an open window:
+  bloodpix.exe [file] --control-pipe [name] makes the pipe \\\\.\\pipe\\<name> (default bloodpix-control).
+  Each line sent there is a command, and gets one line of JSON back:
+    state | screenshot <path.png> | open <path> | save [path.vkpx] | export <path.png> | quit | ping | help
+  and the script commands layer, select, transform, resize, trim, crop, flip, fill, draw, palette, undo and redo,
+  apart from the ones with files. The edits show in the window, and the user can undo them.
+"""
+
+fn run(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { pix.Refused } {
+    let n = args.len
+    let name = if n == 0u64 { "--help" } else { args[0].lower() }
+    let json = n == 3u64 && args[2].lower() == "--json"
+    match name {
+        "--help" | "-h" => print(HELP.trim())?
+        "--version" => print("bloodpix_cli $VERSION")?
+        "info" => {
+            usage(n == 2u64 || json, "bloodpix_cli info <file> [--json]")?
+            let s = Session.new(true, false)
+            s.open(args[1])?
+            s.info(json)?
+        }
+        "export" => {
+            usage(n == 3u64, "bloodpix_cli export <input> <output.png>")?
+            let s = Session.new(true, false)
+            s.open(args[1])?
+            s.export(args[2])?
+        }
+        "sheet" => {
+            usage(n >= 3u64, "bloodpix_cli sheet <input> <output.png> [options]")?
+            let s = Session.new(true, false)
+            s.open(args[1])?
+            s.sheet(args[2], args, 3u64)?
+        }
+        "script" => {
+            usage(n == 2u64 || json, "bloodpix_cli script <file|-> [--json]")?
+            let s = Session.new(json, json)
+            s.run_script(args[1])?
+            if json && s.loaded { print(s.doc.info_json(s.facts))? }
+        }
+        _ => fail pix.Refused { why: "Unknown command: ${args[0]}" }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try {
+        run(std.os.args())?
+        0u8
+    } catch { e => {
+        std.sys.Stdio.eprintln("bloodpix_cli: ${e.why}")
+        1u8
+    } }
+}

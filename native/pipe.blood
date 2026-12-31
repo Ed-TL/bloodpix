@@ -1,0 +1,33 @@
+/// A pipe through which other programs on this computer can talk to the window, and pictures of the window.
+namespace native
+
+pub extern service Pipe {
+    fn start(@ptr name: [u16]) -> i32 = "native_pipe_open"
+    /// How many bytes came, 0 if none, or less than 0 once when the other program has left. Never waits.
+    fn read(mut out: [u8]) -> i32 = "native_pipe_read"
+    /// How many bytes went, which is fewer when the other program doesn't read, or less than 0 if it has left. Never waits.
+    fn write(bytes: [u8]) -> i32 = "native_pipe_write"
+    /// Makes room for the next program.
+    fn let_go() = "native_pipe_let_go"
+    fn stop() = "native_pipe_close"
+}
+
+pub extern service Windows {
+    fn picture(mut out: [u8]) -> i64 = "native_window_picture"
+}
+
+priv const PIPES: str = "\\\\.\\pipe\\"
+
+/// Makes the pipe `name`. False if that's not possible, such as when another window has it.
+pub fn start_pipe(name: str) -> bool needs { Pipe } { Pipe.start(std.sys.utf8_to_utf16_nul(if name.starts_with(PIPES) { name.clone() } else { "$PIPES$name" })) != 0 }
+
+/// What's inside this program's window as R, G, B, A bytes, with its width and height. None if Windows can't tell.
+pub fn window_picture() -> Option<(Vec<u8>, i64, i64)> needs { Windows } {
+    let none: Vec<u8> = []
+    let size = Windows.picture(mut none)
+    if size <= 0 { return .None }
+    let (w, h) = (size / 65536, size % 65536)
+    let out = Vec.filled<u8>((w * h * 4).to_u64(), 0u8)
+    if Windows.picture(mut out) != size { return .None }
+    .Some((move out, w, h))
+}

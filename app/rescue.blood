@@ -190,7 +190,7 @@ fn find_copies(dir: str, now: i64) -> Vec<Found> needs { std.sys.Fs } {
     let out: Vec<Found> = []
     let entries = try { std.sys.Fs.list(dir)? } catch { _ => return out }
     for e in entries {
-        let at = "$dir/${stem(e.name)}"
+        let at = "$dir/${pix.stem(e.name)}"
         if is_newer("$dir/${e.name}", now - OLD_NS) == .Some(false) {
             if e.name.ends_with(".lock") { clear_place(at) }
             // The program ended while it was writing.
@@ -226,7 +226,7 @@ fn is_newer(path: str, than: i64) -> Option<bool> needs { std.sys.Fs } {
 
 /// What the document of the copy is called.
 fn Found.title(f: Found) -> str {
-    if f.path is .Some(p) { base_name(p) } else if f.import_path is .Some(p) { stem(base_name(p)) } else { "an untitled image" }
+    if f.path is .Some(p) { pix.base_name(p) } else if f.import_path is .Some(p) { pix.stem(pix.base_name(p)) } else { "an untitled image" }
 }
 
 fn Found.age(f: Found) -> str {

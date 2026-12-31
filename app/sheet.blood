@@ -161,8 +161,8 @@ fn count_box(mut v: ui.View<Msg>, a: App, key: str, label: str, part: CountPart)
 
 fn replace_dialog(mut v: ui.View<Msg>, files: [str]) {
     let t = ink()
-    let names = base_name(files[0])
-    for i in 1u64..std.num.min(files.len, 6u64) { names = "$names\n${base_name(files[i])}" }
+    let names = pix.base_name(files[0])
+    for i in 1u64..std.num.min(files.len, 6u64) { names = "$names\n${pix.base_name(files[i])}" }
     if files.len > 6u64 { names = "$names\nand ${files.len - 6u64} more" }
     dialog_card(mut v, if files.len == 1u64 { "Replace this file?" } else { "Replace these ${files.len} files?" }) { mut v =>
         v.text("why", "The sheet would be written over what's there now.", text_style(mut v, 13.0, ui.FACE_REGULAR, t.muted))
@@ -397,8 +397,8 @@ fn App.sheet_targets(a: App, path: str) -> Vec<(str, Option<str>)> {
 /// Asks where the sheet goes: where it went last, or else next to the image.
 fn App.ask_sheet(mut a: App) -> Option<str> needs { native.Dialogs, std.sys.Fs } {
     let near: Option<str> = if a.sheet_path is .Some(p) { .Some(p.clone()) } else { a.png_path() }
-    let name = if a.sheet_path is .Some(p) { base_name(p) } else if near is .Some(p) { "${stem(base_name(p))}_sheet.png" } else { "sheet.png" }
-    a.ask_path(.SavePng, "Export the sprite sheet", if near is .Some(p) { folder(p) } else { "" }, name, "png")
+    let name = if a.sheet_path is .Some(p) { pix.base_name(p) } else if near is .Some(p) { "${pix.stem(pix.base_name(p))}_sheet.png" } else { "sheet.png" }
+    a.ask_path(.SavePng, "Export the sprite sheet", if near is .Some(p) { pix.folder(p) } else { "" }, name, "png")
 }
 
 /// A file that was written: its path in small letters, and its size and a checksum of what's in it.
@@ -461,19 +461,19 @@ fn App.write_sheets(mut a: App, path: str) needs { std.sys.Fs } {
         files.push((targets[i].0.clone(), move bytes))
         if targets[i].1 is .Some(json) {
             let text: Vec<u8> = []
-            text.push_bytes(std.bytes.of_str(s.to_json(base_name(targets[i].0))))
+            text.push_bytes(std.bytes.of_str(s.to_json(pix.base_name(targets[i].0))))
             files.push((json.clone(), move text))
         }
     }
     for (file, bytes) in files {
-        let _ = try { std.sys.Fs.write_atomic(file, bytes)? } catch { _ => return a.say("${base_name(file)} can't be written.", true) }
+        let _ = try { std.sys.Fs.write_atomic(file, bytes)? } catch { _ => return a.say("${pix.base_name(file)} can't be written.", true) }
         let name = file.lower()
         a.sheet_files.retain { w => w.path != name }
         a.sheet_files.push(Written { path: name, size: bytes.len(), sum: std.hash.xxh64(bytes, 0u64) })
     }
     a.sheet_path = .Some(path.clone())
-    let first = base_name(targets[0].0)
-    a.say(if targets.len() > 1u64 { "Exported ${targets.len()} sprite sheets" } else if targets[0].1 is .Some(j) { "Exported $first and ${base_name(j)}" } else { "Exported $first" }, false)
+    let first = pix.base_name(targets[0].0)
+    a.say(if targets.len() > 1u64 { "Exported ${targets.len()} sprite sheets" } else if targets[0].1 is .Some(j) { "Exported $first and ${pix.base_name(j)}" } else { "Exported $first" }, false)
     a.dialog = .Closed
     a.leave_sheet()
 }
