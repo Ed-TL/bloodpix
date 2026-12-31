@@ -1,0 +1,260 @@
+/// Several layers at once, merging and turning over, driven by the messages the window sends.
+namespace bloodpix
+
+/// An editor with `n` layers named "A" (the lowest), "B" and so on. The one at `active` is active.
+fn layered(n: u64, active: u64) -> App {
+    let a = editor(1.0)
+    for i in 0u64..n {
+        if i > 0u64 { send(mut a, .AddLayer) }
+        a.doc.rename(a.doc.layers[i].id, ["A", "B", "C", "D", "E"][i].clone())
+    }
+    send(mut a, .SelectLayer { index: active })
+    a.doc.history = pix.History {}
+    a
+}
+
+/// The names of the layers from the bottom up, the selected ones in brackets and the active one with a star.
+fn listed(a: App) -> str {
+    let out = ""
+    for i in 0u64..a.doc.layers.len() {
+        let l = a.doc.layers[i]
+        let star = if i == a.doc.active { "*" } else { "" }
+        out = if a.is_chosen(l.id) { "$out[$star${l.name}]" } else { "$out${l.name}" }
+    }
+    out
+}
+
+test "clicks select one layer, several one by one, or all in between" {
+    let a = layered(5u64, 1u64)
+    assert listed(a) == "A[*B]CDE"
+    send(mut a, .ToggleLayer { index: 3u64 })
+    assert listed(a) == "A[*B]C[D]E"
+    send(mut a, .ToggleLayer { index: 0u64 })
+    assert listed(a) == "[A][*B]C[D]E"
+    // Without the active one, the nearest above takes over, or else the topmost.
+    send(mut a, .ToggleLayer { index: 1u64 })
+    assert listed(a) == "[A]BC[*D]E"
+    send(mut a, .ToggleLayer { index: 3u64 })
+    assert listed(a) == "[*A]BCDE"
+    // The last one stays.
+    send(mut a, .ToggleLayer { index: 0u64 })
+    assert listed(a) == "[*A]BCDE"
+    send(mut a, .SelectLayer { index: 3u64 })
+    send(mut a, .SelectLayersTo { index: 1u64 })
+    assert listed(a) == "A[B][C][*D]E"
+    send(mut a, .SelectLayersTo { index: 4u64 })
+    assert listed(a) == "ABC[*D][E]"
+    send(mut a, .SelectLayer { index: 4u64 })
+    assert listed(a) == "ABCD[*E]"
+    for out_of_range in [Msg.ToggleLayer { index: 9u64 }, Msg.LayerMenu { index: 9u64, x: 0.0, y: 0.0 }] {
+        send(mut a, out_of_range.clone())
+        assert listed(a) == "ABCD[*E]"
+    }
+    assert a.doc.history.undo.is_empty()
+}
+
+test "a right click keeps the selected layers if it's on one of them" {
+    let a = layered(4u64, 0u64)
+    send(mut a, .ToggleLayer { index: 2u64 })
+    send(mut a, .LayerMenu { index: 2u64, x: 500.0, y: 300.0 })
+    assert listed(a) == "[*A]B[C]D" && a.menu == .Row { x: 500.0, y: 300.0 }
+    send(mut a, .LayerMenu { index: 3u64, x: 500.0, y: 320.0 })
+    assert listed(a) == "ABC[*D]"
+    let groups = menu_groups(a)
+    send(mut a, .Pick { group: groups.len() - 1u64, item: 0u64 })
+    assert a.menu is .Closed && listed(a) == "AB[*C]"
+}
+
+test "the menu of a layer stays inside the window" {
+    let a = layered(2u64, 0u64)
+    let (w, h) = (600.0f32 + TOOLS_W + PANEL_W, 400.0f32 + TOP_H + STATUS_H)
+    send(mut a, .LayerMenu { index: 1u64, x: w - 10.0, y: h - 10.0 })
+    let groups = menu_groups(a)
+    let (x, y) = a.menu_corner(w - 10.0, h - 10.0, groups)
+    assert x == w - 10.0 - MENU_LIST_W && y >= 0.0 && y < h - 200.0
+    assert a.menu_corner(20.0, 30.0, groups) == (20.0f32, 30.0f32)
+}
+
+test "merging takes the selected layers, or one with the one below" {
+    let a = layered(4u64, 3u64)
+    send(mut a, .ToggleLayer { index: 1u64 })
+    send(mut a, .MergeLayers)
+    assert listed(a) == "AC[*B]"
+    send(mut a, .Undo)
+    assert listed(a) == "ABC[*D]"
+    send(mut a, .MergeLayers)
+    assert listed(a) == "AB[*C]" && a.notice is .None
+    send(mut a, .SelectLayer { index: 0u64 })
+    send(mut a, .MergeLayers)
+    assert listed(a) == "[*A]BC" && a.notice is .Some(_)
+    send(mut a, .FlattenLayers)
+    assert listed(a) == "[*A]"
+    send(mut a, .FlattenLayers)
+    assert listed(a) == "[*A]" && a.doc.history.undo.len() == 2u64
+}
+
+test "hidden layers are left out with a word, and not merged if there's nothing else" {
+    let a = layered(3u64, 2u64)
+    send(mut a, .ShowLayer { id: a.doc.layers[1].id, visible: false })
+    send(mut a, .MergeLayers)
+    assert listed(a) == "A[*B]" && (a.notice is .Some(n) && !n.bad && n.text == "One layer was hidden, so it was left out.")
+    send(mut a, .Undo)
+    send(mut a, .ShowLayer { id: a.doc.layers[2].id, visible: false })
+    let steps = a.doc.history.undo.len()
+    send(mut a, .SelectLayer { index: 2u64 })
+    send(mut a, .MergeLayers)
+    assert listed(a) == "AB[*C]" && a.doc.history.undo.len() == steps && (a.notice is .Some(n) && n.bad)
+}
+
+test "copying and deleting take all selected layers" {
+    let a = layered(4u64, 0u64)
+    send(mut a, .ToggleLayer { index: 1u64 })
+    send(mut a, .DuplicateLayer)
+    assert listed(a) == "AB[*A copy][B copy]CD"
+    send(mut a, .DeleteLayer)
+    assert listed(a) == "AB[*C]D"
+    send(mut a, .SelectLayersTo { index: 0u64 })
+    send(mut a, .ToggleLayer { index: 3u64 })
+    send(mut a, .DeleteLayer)
+    assert listed(a) == "[A][B][*C][D]"
+    send(mut a, .Undo)
+    assert a.doc.layers.len() == 6u64
+}
+
+test "turning over takes the selected pixels, or else the selected layers" {
+    let a = layered(2u64, 1u64)
+    drag(mut a, .Left, (7, 9), (7, 9), NONE)
+    send(mut a, .SelectLayer { index: 0u64 })
+    drag(mut a, .Left, (3, 4), (3, 4), NONE)
+    let ink = a.tools.fg
+    send(mut a, .ToggleLayer { index: 1u64 })
+    send(mut a, .Flip { across: true })
+    assert a.doc.pixel(36, 4) == ink && a.doc.pixel(3, 4) != ink
+    send(mut a, .Flip { across: false })
+    assert a.doc.pixel(36, 25) == ink
+    // Both layers were turned.
+    assert a.doc.history.undo_label() == .Some("Flip layers")
+    send(mut a, .SelectWith { shape: .Rectangle })
+    drag(mut a, .Left, (30, 20), (37, 27), NONE)
+    send(mut a, .Flip { across: true })
+    assert a.doc.pixel(31, 25) == ink && a.doc.pixel(36, 25) != ink && a.doc.history.undo_label() == .Some("Flip selection")
+    a.doc.select(pix.Selection {})
+
+    let steps = a.doc.history.undo.len()
+    send(mut a, .LockLayer { id: a.doc.layers[1].id, locked: true })
+    send(mut a, .Flip { across: true })
+    assert a.doc.pixel(31, 25) == ink && a.doc.history.undo.len() == steps + 1u64
+    assert a.notice is .Some(n) && n.bad && n.text == "B is locked, so it can't be changed."
+}
+
+test "layers stay as they are while something is drawn or typed" {
+    let a = layered(3u64, 1u64)
+    let (x, y) = middle_of(a, 3, 4)
+    send(mut a, .Down { button: .Left, x, y, mods: NONE })
+    for m in [Msg.MergeLayers, Msg.FlattenLayers, Msg.Flip { across: true }, Msg.ToggleLayer { index: 0u64 }, Msg.SelectLayersTo { index: 0u64 }, Msg.DuplicateLayer, Msg.DeleteLayer] {
+        send(mut a, m.clone())
+        assert listed(a) == "A[*B]C" && a.tools.active() && a.notice is .None
+    }
+    send(mut a, .Up { button: .Left, x, y, mods: NONE })
+    send(mut a, .StartRename)
+    send(mut a, .MergeLayers)
+    send(mut a, .Flip { across: true })
+    assert listed(a) == "A[*B]C" && a.rename is .Some(_) && a.doc.history.undo.len() == 1u64
+}
+/// Whether the drawn window has a control with this id.
+fn has_control(a: App, id: ui.Id) -> bool {
+    let scene = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}) { a, mut v => draw(ui.app.MAIN, a, mut v) }
+    let found = scene.rect_of(id) is .Some(_)
+    scene.close()
+    found
+}
+
+test "the keyboard is sent to controls that are in the window" {
+    let a = layered(3u64, 1u64)
+    assert has_control(a, canvas_id()) && !has_control(a, ui.key("window").child("nothing"))
+    send(mut a, .StartRename)
+    assert has_control(a, rename_id(a))
+    send(mut a, .RenameDone { leave: true })
+    a.go(.New)
+    assert has_control(a, new_width_id())
+}
+
+fn paint(a: App, mut v: ui.View<Msg>) { draw(ui.app.MAIN, a, mut v) }
+
+fn act(mut a: App, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update(mut a, move m, mut c)
+    c
+}
+
+/// Clicks on the control with this id, and draws what that did.
+fn click(mut scene: ui.Scene<Msg>, mut a: App, mut sh: ui.FakeShell, id: ui.Id) {
+    let r = scene.rect_of(id) ?? ui.Rect.zero()
+    assert r.w > 0.0
+    let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5)
+    scene.input_with(mut a, .Move { x, y }, paint, act)
+    scene.input_with(mut a, .Down { x, y }, paint, act)
+    scene.input_with(mut a, .Up { x, y }, paint, act)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+}
+
+fn panel_id() -> ui.Id { ui.key("window").child("frame").child("middle").child("side").child("panel") }
+
+fn layers_id() -> ui.Id { panel_id().child("layers") }
+
+test "Space belongs to the image once the pointer is back on it" {
+    let a = layered(1u64, 0u64)
+    let scene = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    click(mut scene, mut a, mut sh, layers_id().child("head").child("add").child("hit"))
+    assert a.doc.layers.len() == 2u64 && scene.focused() != canvas_id()
+    scene.input_with(mut a, .Move { x: 300.0, y: 300.0 }, paint, act)
+    assert scene.focused() == canvas_id()
+    scene.input_with(mut a, .Key { key: .Space }, paint, act)
+    assert a.space && a.doc.layers.len() == 2u64
+    scene.close()
+}
+
+test "a text field keeps the keyboard while the pointer passes over the image, until a click there" {
+    let a = layered(1u64, 0u64)
+    let scene = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    let hex = panel_id().child("color").child("pair").child("hex")
+    click(mut scene, mut a, mut sh, hex)
+    for x in [300.0f32, 310.0f32, 320.0f32] { scene.input_with(mut a, .Move { x, y: 300.0 }, paint, act) }
+    assert scene.focused() == hex && a.is_typing()
+    scene.input_with(mut a, .Commit { text: "1" }, paint, act)
+    assert a.hex is .Some(_)
+    // Outside the picture, so that nothing is painted.
+    scene.input_with(mut a, .Down { x: 640.0, y: 590.0 }, paint, act)
+    scene.input_with(mut a, .Up { x: 640.0, y: 590.0 }, paint, act)
+    assert scene.focused() == canvas_id() && !a.is_typing() && a.hex is .None
+    scene.close()
+}
+
+test "a click on another layer ends the renaming and leaves the keyboard to the image" {
+    let a = layered(2u64, 1u64)
+    let scene = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    ui.dispatch_with(mut scene, mut a, .StartRename, paint, act)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    assert a.rename is .Some(_) && scene.focused() == rename_id(a)
+    a.rename = .Some(Rename { id: a.doc.layers[1].id, text: "Sky" })
+    click(mut scene, mut a, mut sh, layers_id().child("list").child("rows").index(a.doc.layers[0].id).child("hit"))
+    assert listed(a) == "[*A]Sky" && a.rename is .None && scene.focused() == canvas_id()
+    scene.close()
+}
+
+test "a name that's left ends the renaming, and layers can be changed again" {
+    let a = layered(2u64, 1u64)
+    send(mut a, .StartRename)
+    send(mut a, .RenameTo { text: "Sky" })
+    send(mut a, .RenameDone { leave: false })
+    assert a.doc.layers[1].name == "Sky" && a.rename is .None
+    send(mut a, .MergeLayers)
+    assert listed(a) == "[*A]"
+}

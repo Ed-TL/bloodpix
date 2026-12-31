@@ -154,6 +154,10 @@ fn transform_options(mut v: ui.View<Msg>, a: App) {
     }
     box_field(mut v, a, "Angle", "Angle", .Angle, 48.0)
     pivot_picker(mut v, a)
+    v.row("flips", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
+        icon_button(mut v, a, "across", 28.0, .Flip { across: true }, false, true, Hint { text: "Flip horizontally", keys: "Shift+H" }, Msg.Flip { across: true })
+        icon_button(mut v, a, "down", 28.0, .Flip { across: false }, false, true, Hint { text: "Flip vertically", keys: "Shift+V" }, Msg.Flip { across: false })
+    }
 }
 
 /// A number with its sign before it.
@@ -163,7 +167,7 @@ fn box_field(mut v: ui.View<Msg>, a: App, sign: str, name: str, part: BoxPart, w
     v.row(name, ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 5.0 }) { mut v =>
         v.text("sign", sign, text_style(mut v, 12.0, ui.FACE_REGULAR, ink().muted))
         v.field("value", name, text, ui.FieldSpec { w: .Fixed { pt: width }, h: .Fixed { pt: 26.0 }, style: field_style(mut v, "value", 12.0, good) }) { move text => Msg.TypeBox { part, text } }
-        v.on_input_masked(ui.InputMask.of(.Blur)) { move _e => .Send(Msg.BoxDone { leave: false }) }
+        field_use(mut v, Msg.BoxDone { leave: false })
         v.on_key(.Enter, ui.Mods {}, Msg.BoxDone { leave: true })
         v.on_key(.Escape, ui.Mods {}, Msg.BoxDrop)
     }

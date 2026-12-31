@@ -1,0 +1,273 @@
+/// Merging, flattening, turning over, and several layers at once.
+namespace pix
+
+/// A document with layers "A" (the lowest), "B" and so on, each painted all over with its own colour. The active one is the last.
+fn stack(n: u64) -> Document {
+    let d = Document.new(4, 3)
+    for i in 0u64..n {
+        if i > 0u64 { let _ = d.add_layer() }
+        let id = d.layers[i].id
+        d.rename(id, ["A", "B", "C", "D", "E", "F"][i].clone())
+        fill_layer(mut d, tint(i))
+    }
+    d.history = History {}
+    d.mark_saved()
+    d
+}
+
+fn tint(i: u64) -> Color { Color { bits: 0xff000000u32 + (i.to_u32() + 1u32) * 0x102030u32 } }
+
+fn names(d: Document) -> str {
+    let out = ""
+    for l in d.layers { out = "$out${l.name}" }
+    out
+}
+
+fn ids_of(d: Document, places: [u64]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for p in places { out.push(d.layers[p].id) }
+    out
+}
+
+/// Everything about the layers that undo has to bring back.
+fn all_of(d: Document) -> str {
+    let out = "${d.active}"
+    for l in d.layers { out = "$out|${l.id} ${l.name} ${l.visible} ${l.opacity} ${l.locked} ${std.hash.crc32(bytes_of(l.image))}" }
+    out
+}
+
+fn bytes_of(m: Image) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for p in m.px { for s in [0u32, 8u32, 16u32, 24u32] { out.push(((p >> s) & 255u32).to_u8()) } }
+    out
+}
+
+fn seen_all(d: Document) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for y in 0i64..d.h { for x in 0i64..d.w { out.push(d.color_at(x, y).bits) } }
+    out
+}
+
+/// Undoes and redoes the last step, and checks that both bring everything back.
+fn assert_steps(mut d: Document, was: str) {
+    let now = all_of(d)
+    for _ in 0i64..2 {
+        assert d.undo() && all_of(d) == was && !d.dirty() && d.history.undo.is_empty()
+        assert d.redo() && all_of(d) == now && d.dirty() && d.history.redo.is_empty()
+    }
+}
+
+test "layers merge where the topmost was, looking as they did together" {
+    for (places, want, at) in [
+        ([0u64, 1u64], "ACDE", 0u64), ([3u64, 4u64], "ABCD", 3u64), ([1u64, 3u64], "ACBE", 2u64), ([4u64, 0u64], "BCDA", 3u64)
+    ] {
+        let d = stack(5u64)
+        let was = all_of(d)
+        let top = std.num.max(places[0], places[1])
+        assert d.merge_layers(ids_of(d, places))
+        assert names(d) == want && d.active == at && d.pixel(2, 1) == tint(top)
+        assert d.history.undo_label() == .Some("Merge layers")
+        assert_steps(mut d, was)
+    }
+    let d = stack(3u64)
+    assert !d.merge_layers(ids_of(d, [1u64])) && !d.merge_layers([]) && !d.merge_layers([99u64, 98u64]) && !d.dirty()
+    // The same layer twice is one layer.
+    assert !d.merge_layers(ids_of(d, [1u64, 1u64]))
+}
+
+test "flattening keeps what's seen, whatever the opacity, and leaves out what's hidden" {
+    let k = Dice { n: 11u64 }
+    for _ in 0i64..40 {
+        let d = stack(4u64)
+        for i in 0u64..4u64 {
+            for p in 0u64..12u64 { d.layers[i].image.px[p] = [0u32, 0x80ff0040u32, 0xff20c000u32, 0x01ffffffu32][k.roll(4u64)] }
+            d.layers[i].opacity = [255u8, 0u8, 128u8, 77u8][k.roll(4u64)]
+            d.layers[i].visible = k.roll(4u64) != 0u64
+            d.layers[i].locked = k.roll(3u64) == 0u64
+        }
+        let (was, seen) = (all_of(d), seen_all(d))
+        assert d.flatten_layers() && d.layers.len() == 1u64 && names(d) == "A"
+        assert seen_all(d) == seen && !d.layers[0].read_only() && d.layers[0].opacity == 255u8
+        assert d.history.undo_label() == .Some("Flatten image")
+        assert_steps(mut d, was)
+        assert !d.flatten_layers()
+    }
+}
+
+test "several layers are deleted and copied in one step" {
+    for (places, active, want, at) in [
+        ([1u64, 2u64], 2u64, "ADE", 1u64), ([0u64, 4u64], 4u64, "BCD", 2u64), ([0u64, 2u64], 0u64, "BDE", 0u64), ([0u64, 1u64], 3u64, "CDE", 1u64)
+    ] {
+        let d = stack(5u64)
+        d.set_active(active)
+        let was = all_of(d)
+        assert d.delete_layers(ids_of(d, places)) && names(d) == want && d.active == at
+        assert d.history.undo_label() == .Some("Delete layers")
+        assert_steps(mut d, was)
+    }
+    let d = stack(3u64)
+    assert !d.delete_layers(ids_of(d, [0u64, 1u64, 2u64])) && !d.dirty()
+    d.set_active(0u64)
+    let was = all_of(d)
+    let made = d.duplicate_layers(ids_of(d, [1u64, 0u64]))
+    assert names(d) == "ABA copyB copyC" && made == ids_of(d, [2u64, 3u64]) && d.active == 2u64 && d.pixel(0, 0) == tint(0u64)
+    assert_steps(mut d, was)
+    let full = Document.new(1, 1)
+    while full.add_layer() {}
+    assert full.delete_layer() && full.duplicate_layers(ids_of(full, [0u64, 1u64])).is_empty() && full.duplicate_layer()
+}
+
+test "turning a layer over" {
+    for (w, h) in [(1i64, 1i64), (4i64, 3i64), (5i64, 2i64), (1i64, 4i64)] {
+        for across in [true, false] {
+            let m = Image.new(w, h)
+            for i in 0u64..m.px.len() { m.px[i] = 0xff000000u32 + i.to_u32() }
+            let d = Document.from_image(m.clone())
+            assert d.flip_layers([d.layers[0].id], across)
+            for y in 0i64..h { for x in 0i64..w { assert d.pixel(x, y) == (if across { m.at(w - 1 - x, y) } else { m.at(x, h - 1 - y) }) } }
+            // A single column or row has nothing to turn over that way.
+            if if across { w > 1 } else { h > 1 } {
+                assert d.history.undo_label() == .Some("Flip layer") && d.undo() && d.layers[0].image.px == m.px
+            }
+            assert !d.dirty()
+        }
+    }
+    let d = stack(3u64)
+    dot(mut d, 0, 0, RED)
+    d.set_active(0u64)
+    dot(mut d, 0, 0, BLUE)
+    d.history = History {}
+    d.mark_saved()
+    let was = all_of(d)
+    let ids = ids_of(d, [0u64, 2u64])
+    assert d.flip_layers(ids, true) && d.pixel(3, 0) == BLUE && d.layers[2].image.at(3, 0) == RED && d.layers[2].image.at(0, 0) == tint(2u64)
+    assert_steps(mut d, was)
+    d.set_locked(ids[1], true)
+    let now = all_of(d)
+    assert !d.flip_layers(ids, true) && all_of(d) == now
+}
+
+test "turning over what's selected takes its shape along and leaves the rest" {
+    // As in vkpix: every pixel but the third.
+    let d = Document.new(4, 1)
+    for (x, c) in [(0i64, RED), (1i64, BLUE), (2i64, INK), (3i64, WHITE)] { dot(mut d, x, 0, c) }
+    d.mark_saved()
+    d.select(Selection.from_runs([Run { y: 0, x0: 0, x1: 2 }, Run { y: 0, x0: 3, x1: 4 }], 4, 1))
+    let s = d.selection.clone()
+    d.flip_selected(true)
+    assert d.pixel(0, 0) == WHITE && d.pixel(1, 0) == CLEAR && d.pixel(2, 0) == BLUE && d.pixel(3, 0) == RED
+    assert d.selection.has(0, 0) && !d.selection.has(1, 0) && d.selection.has(2, 0) && d.selection.count == 3u64
+    assert d.undo() && !d.dirty() && d.selection == s && d.pixel(2, 0) == INK
+
+    let k = Dice { n: 63u64 }
+    for _ in 0i64..200 {
+        let m = Image.new(23, 17)
+        for i in 0u64..m.px.len() { m.px[i] = 0xff000000u32 + k.roll(0xffffffu64).to_u32() }
+        let e = Document.from_image(m.clone())
+        e.select(k.selection(23, 17, 5u64))
+        if e.selection.is_empty() { continue }
+        let (before, across) = (e.selection.clone(), k.roll(2u64) == 0u64)
+        let a = before.area
+        e.flip_selected(across)
+        assert e.selection == Selection.from_runs(e.selection.runs(), 23, 17) && e.selection.area == a
+        for y in 0i64..17 {
+            for x in 0i64..23 {
+                let (sx, sy) = if across { (a.x0 + a.x1 - 1 - x, y) } else { (x, a.y0 + a.y1 - 1 - y) }
+                let on = before.has(sx, sy)
+                assert e.selection.has(x, y) == on
+                let want = if on { m.at(sx, sy) } else if before.has(x, y) { CLEAR } else { m.at(x, y) }
+                assert e.pixel(x, y) == want
+            }
+        }
+        // Twice is as before if nothing got covered.
+        if before.is_box() {
+            e.flip_selected(across)
+            assert e.layers[0].image.px == m.px && e.selection == before
+        }
+    }
+}
+
+test "turning over what looks the same leaves no step, and what was undone can still be redone" {
+    let d = Document.new(5, 4)
+    dot(mut d, 1, 1, RED)
+    assert d.undo()
+    for select_all in [false, true] {
+        if select_all { d.select(Selection.whole(5, 4)) }
+        for across in [true, false] {
+            if select_all { d.flip_selected(across) } else { assert d.flip_layers([d.layers[0].id], across) }
+            assert !d.dirty() && d.history.can_redo()
+        }
+    }
+    d.select(Selection {})
+    // The same from left to right, but not upside down.
+    dot(mut d, 2, 0, BLUE)
+    let steps = steps_done(d)
+    assert d.flip_layers([d.layers[0].id], true) && steps_done(d) == steps
+    assert d.flip_layers([d.layers[0].id], false) && steps_done(d) == steps + 1u64 && d.pixel(2, 3) == BLUE
+    // Of two layers only the one that changes is in the step.
+    let _ = d.add_layer()
+    assert d.flip_layers(ids_of(d, [0u64, 1u64]), false) && d.history.undo_label() == .Some("Flip layer") && d.pixel(2, 0) == CLEAR
+    assert d.layers[0].image.at(2, 0) == BLUE && d.undo() && d.layers[0].image.at(2, 3) == BLUE
+}
+
+test "turning over everything selected is turning the layer over" {
+    let d = Document.new(5, 3)
+    dot(mut d, 1, 0, RED)
+    let whole = Selection.whole(5, 3)
+    d.select(whole.clone())
+    let steps = steps_done(d)
+    d.flip_selected(true)
+    assert d.pixel(3, 0) == RED && painted(d) == 1u64 && d.selection == whole && steps_done(d) == steps + 1u64
+    assert d.undo() && d.pixel(1, 0) == RED && d.selection == whole
+    let id = d.layers[0].id
+    d.set_locked(id, true)
+    d.flip_selected(false)
+    assert d.pixel(1, 0) == RED
+}
+
+test "steps on several layers know what they hold on to, and nothing happens during a stroke" {
+    let d = stack(3u64)
+    let ids = ids_of(d, [0u64, 1u64, 2u64])
+    let size: u64 = 4u64 * 3u64 * 4u64
+    assert d.merge_layers(ids) && d.history.used >= 3u64 * size && d.history.used < 4u64 * size + 700u64
+    // Once it's undone, the step holds the merged layer instead.
+    assert d.undo() && d.history.used >= size && d.history.used < size + 700u64
+    d.begin_stroke("Stroke")
+    assert !d.merge_layers(ids) && !d.flatten_layers() && !d.delete_layers(ids_of(d, [0u64])) && d.duplicate_layers(ids).is_empty() && !d.flip_layers(ids, true)
+    d.end_stroke()
+}
+test "a document whose oldest steps were dropped isn't saved when all the rest are undone" {
+    let d = Document.new(4, 4)
+    for i in 0i64..105 { dot(mut d, i % 4, (i / 4) % 4, if (i / 16) % 2 == 0 { RED } else { BLUE }) }
+    while d.undo() {}
+    assert painted(d) > 0u64 && d.dirty()
+
+    // A save right before the oldest step that's left still counts.
+    let e = Document.new(4, 4)
+    for i in 0i64..4 { dot(mut e, i, 0, RED) }
+    e.mark_saved()
+    for i in 0i64..100 { dot(mut e, i % 4, 1 + (i / 4) % 3, if (i / 12) % 2 == 0 { RED } else { BLUE }) }
+    assert e.history.undo.len() == MAX_STEPS && e.dirty()
+    while e.undo() {}
+    assert !e.dirty()
+    assert e.redo() && e.dirty()
+}
+
+test "undone copies of layers stay within the memory limit" {
+    let d = Document.new(16, 16)
+    let size: u64 = 16u64 * 16u64 * 4u64
+    for _ in 0i64..4 {
+        let ids: Vec<u64> = []
+        for l in d.layers { ids.push(l.id) }
+        assert !d.duplicate_layers(ids).is_empty()
+    }
+    assert d.layers.len() == 16u64 && d.history.used < 2u64 * size
+    d.history.set_budget(8u64 * size)
+    // The copies move into the steps ahead: 8 layers, which is one step and may stay, then 4 more, which push it out.
+    assert d.undo() && d.history.redo.len() == 1u64
+    assert d.undo() && d.history.redo.len() == 1u64 && d.history.used < 8u64 * size
+    assert d.undo() && d.undo() && !d.undo() && d.layers.len() == 1u64 && !d.dirty()
+    assert d.redo() && d.redo() && d.layers.len() == 4u64
+    while d.redo() {}
+    assert d.layers.len() == 8u64 && d.dirty()
+}

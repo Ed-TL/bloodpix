@@ -109,11 +109,10 @@ pub fn Document.mark_unsaved(mut d: Document) { d.saved = .None }
 
 pub fn Document.is_drawing(d: Document) -> bool { d.drawing }
 
-/// Whether painting on the active layer is refused because it's hidden or locked.
-pub fn Document.active_read_only(d: Document) -> bool {
-    let l = d.layers[d.active]
-    l.locked || !l.visible
-}
+/// Whether painting on it is refused, because it's hidden or locked.
+pub fn Layer.read_only(l: Layer) -> bool { l.locked || !l.visible }
+
+pub fn Document.active_read_only(d: Document) -> bool { d.layers[d.active].read_only() }
 
 /// Says what changed since the last call, and starts over.
 pub fn Document.take_damage(mut d: Document) -> Damage {
@@ -209,7 +208,10 @@ fn Document.finish_stroke(mut d: Document) {
 pub fn Document.end_stroke(mut d: Document) {
     if !d.drawing { return }
     let moved = d.put_down()
-    let kept = Vec.with_capacity<PixelChange>(d.changes.len())
+    // Lifting a big selection touches far more pixels than end up different, and the step stays in memory.
+    let n: u64 = 0
+    for c in d.changes { if d.layers[d.stroke_layer].image.px[c.index.to_u64()] != c.before { n += 1u64 } }
+    let kept = Vec.with_capacity<PixelChange>(n)
     for c in d.changes {
         let after = d.layers[d.stroke_layer].image.px[c.index.to_u64()]
         if after != c.before { kept.push(PixelChange { index: c.index, before: c.before, after }) }
@@ -386,6 +388,18 @@ pub fn Document.turn_selected(mut d: Document, degrees: f64, pivot: Pivot) {
     d.end_stroke()
 }
 
+/// Turns the selected pixels over inside their box as one undo step: left to right if `across`, or else upside down.
+pub fn Document.flip_selected(mut d: Document, across: bool) {
+    // With everything selected that's the whole layer, which needs no copies.
+    if d.selection.count == d.w.to_u64() * d.h.to_u64() {
+        let _ = d.flip_layers([d.layers[d.active].id], across)
+        return
+    }
+    let .Some(p) = d.pick_up("Flip selection") else { return }
+    d.reshape(p.flipped(across, d.w, d.h))
+    d.end_stroke()
+}
+
 // ---- Pasting
 
 /// Puts `p` on the active layer with the corner of its box at `x`, `y`, and selects it, as one undo step. Clear pixels leave
@@ -485,26 +499,143 @@ pub fn Document.add_layer(mut d: Document) -> bool {
     true
 }
 
-pub fn Document.duplicate_layer(mut d: Document) -> bool {
-    if d.drawing || d.layers.len() >= MAX_LAYERS { return false }
+/// Where the layers with these ids are, from the bottom up.
+fn Document.places_of(d: Document, ids: [u64]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0u64..d.layers.len() {
+        for id in ids {
+            if d.layers[i].id == id {
+                out.push(i)
+                break
+            }
+        }
+    }
+    out
+}
+
+/// Makes one undo step of what has been done to one or more layers.
+fn Document.push_all(mut d: Document, move one: str, move more: str, move parts: Vec<Action>) {
+    if parts.len() == 1u64 {
+        for p in move parts { d.history.push(one.clone(), move p) }
+    } else {
+        d.history.push(move more, .Many { parts: move parts })
+    }
+}
+
+/// Copies these layers to right above the topmost of them, as one undo step. The copy of the active layer becomes active.
+/// Gives the ids of the copies, or none at the layer limit or during a stroke.
+pub fn Document.duplicate_layers(mut d: Document, ids: [u64]) -> Vec<u64> {
+    let places = d.places_of(ids)
+    let n = places.len()
+    let made: Vec<u64> = []
+    if d.drawing || n == 0u64 || d.layers.len() + n > MAX_LAYERS { return made }
     d.end_edit()
-    let l = d.layers[d.active].clone()
-    l.id = d.next_id
-    l.name = "${l.name} copy"
-    d.next_id += 1u64
-    d.insert_layer(move l, "Duplicate layer")
+    let before = d.active
+    let first = places[n - 1u64] + 1u64
+    let after = first + n - 1u64
+    for k in 0u64..n { if places[k] == before { after = first + k } }
+    let parts: Vec<Action> = []
+    for k in 0u64..n {
+        let l = d.layers[places[k]].clone()
+        l.id = d.next_id
+        l.name = "${l.name} copy"
+        made.push(l.id)
+        d.next_id += 1u64
+        d.put_layer(first + k, move l)
+        parts.push(.Presence { at: first + k, adds: true, active_before: before, active_after: after, held: .None })
+    }
+    d.active = after
+    d.push_all("Duplicate layer", "Duplicate layers", move parts)
+    made
+}
+
+pub fn Document.duplicate_layer(mut d: Document) -> bool { !d.duplicate_layers([d.layers[d.active].id]).is_empty() }
+
+/// Takes out the layers at `places`, which go up, and gives the actions that did it. `after` is the active layer in the end.
+fn Document.cut_layers(mut d: Document, places: [u64], after: u64) -> Vec<Action> {
+    let before = d.active
+    let parts: Vec<Action> = []
+    for k in 0u64..places.len {
+        // From the top down, so that the places below stay the same.
+        let at = places[places.len - 1u64 - k]
+        parts.push(.Presence { at, adds: false, active_before: before, active_after: after, held: d.cut_layer(at) })
+    }
+    parts
+}
+
+/// Deletes these layers as one undo step. False if that would leave none.
+pub fn Document.delete_layers(mut d: Document, ids: [u64]) -> bool {
+    let places = d.places_of(ids)
+    if d.drawing || places.is_empty() || places.len() >= d.layers.len() { return false }
+    d.end_edit()
+    // The active layer stays, or the one that comes to its place takes over.
+    let below: u64 = 0
+    for p in places { if p < d.active { below += 1u64 } }
+    let after = std.num.min(d.active - below, d.layers.len() - places.len() - 1u64)
+    let parts = d.cut_layers(places, after)
+    d.active = after
+    d.push_all("Delete layer", "Delete layers", move parts)
     true
 }
 
 /// Deletes the active layer. False for the last one.
-pub fn Document.delete_layer(mut d: Document) -> bool {
-    if d.drawing || d.layers.len() <= 1u64 { return false }
+pub fn Document.delete_layer(mut d: Document) -> bool { d.delete_layers([d.layers[d.active].id]) }
+
+/// Makes one layer of these, where the topmost was and with the name of the lowest, as one undo step. It looks like they did,
+/// so nothing comes from hidden ones. False for fewer than two.
+pub fn Document.merge_layers(mut d: Document, ids: [u64], move label: str = "Merge layers") -> bool {
+    let places = d.places_of(ids)
+    let n = places.len()
+    if d.drawing || n < 2u64 { return false }
     d.end_edit()
-    let at = d.active
-    let .Some(gone) = d.cut_layer(at) else { return false }
-    d.active = std.num.min(at, d.layers.len() - 1u64)
-    d.history.push("Delete layer", .Presence { at, adds: false, active_before: at, active_after: d.active, held: .Some(move gone) })
+    let image = Image.new(d.w, d.h)
+    for p in places {
+        let l = d.layers[p]
+        if !l.visible || l.opacity == 0u8 { continue }
+        let opacity = l.opacity.to_u32()
+        for i in 0u64..image.px.len() { image.px[i] = blend_over(image.px[i], l.image.px[i], opacity) }
+    }
+    let l = Layer { id: d.next_id, name: d.layers[places[0]].name.clone(), image: move image }
+    d.next_id += 1u64
+    let before = d.active
+    let at = places[n - 1u64] + 1u64 - n
+    let parts = d.cut_layers(places, at)
+    d.put_layer(at, move l)
+    d.active = at
+    parts.push(.Presence { at, adds: true, active_before: before, active_after: at, held: .None })
+    d.history.push(move label, .Many { parts: move parts })
     true
+}
+
+/// Makes one layer of all. False if there's only one.
+pub fn Document.flatten_layers(mut d: Document) -> bool {
+    let ids: Vec<u64> = []
+    for l in d.layers { ids.push(l.id) }
+    d.merge_layers(ids, "Flatten image")
+}
+
+/// Turns these layers over as one undo step, or none if that changes nothing: left to right if `across`, or else upside down.
+/// False if one of them is hidden or locked.
+pub fn Document.flip_layers(mut d: Document, ids: [u64], across: bool) -> bool {
+    let places = d.places_of(ids)
+    if d.drawing || places.is_empty() { return false }
+    for p in places { if d.layers[p].read_only() { return false } }
+    d.end_edit()
+    let parts: Vec<Action> = []
+    for p in places {
+        if d.layers[p].image.is_even(across) { continue }
+        let layer = d.layers[p].id
+        d.flip_layer(layer, across)
+        parts.push(.Flip { layer, across })
+    }
+    if !parts.is_empty() { d.push_all("Flip layer", "Flip layers", move parts) }
+    true
+}
+
+fn Document.flip_layer(mut d: Document, id: u64, across: bool) {
+    let .Some(at) = d.index_of(id) else { return }
+    d.layers[at].image.flip(across)
+    d.changed(.All)
 }
 
 fn Document.cut_layer(mut d: Document, at: u64) -> Option<Layer> {
@@ -622,6 +753,17 @@ fn Document.apply(mut d: Document, move action: Action, undo: bool) -> Action {
             if undo { d.put_props(layer, before) } else { d.put_props(layer, after) }
             .Props { layer, before: move before, after: move after }
         }
+        .Flip { layer, across } => {
+            d.flip_layer(layer, across)
+            .Flip { layer, across }
+        }
+        .Many { parts } => {
+            let done = Vec.with_capacity<Action>(parts.len())
+            if undo { parts.reverse() }
+            for p in move parts { done.push(d.apply(move p, undo)) }
+            if undo { done.reverse() }
+            .Many { parts: move done }
+        }
     }
 }
 
@@ -635,6 +777,7 @@ pub fn Document.undo(mut d: Document) -> bool {
     let step = try { d.history.undo.pop()? } catch { std.NotFound {} => return false }
     d.history.redo.push(d.run_step(move step, true))
     d.history.recount()
+    d.history.trim_ahead()
     true
 }
 
@@ -652,5 +795,6 @@ pub fn Document.redo(mut d: Document) -> bool {
     let step = try { d.history.redo.pop()? } catch { std.NotFound {} => return false }
     d.history.undo.push(d.run_step(move step, false))
     d.history.recount()
+    d.history.trim()
     true
 }

@@ -104,8 +104,9 @@ fn color_row(mut v: ui.View<Msg>, a: App) {
         let text = a.hex ?? a.color().to_hex()
         let good = pix.Color.from_hex(text) is .Some(_)
         v.field("hex", "Hex value", text, ui.FieldSpec { w: .Fixed { pt: 100.0 }, h: .Fixed { pt: 28.0 }, style: field_style(mut v, "hex", 12.0, good) }) { move text => Msg.SetHex { text } }
-        v.on_key(.Enter, ui.Mods {}, Msg.HexDone)
-        v.on_key(.Escape, ui.Mods {}, Msg.HexDone)
+        field_use(mut v, Msg.HexDone { leave: false })
+        v.on_key(.Enter, ui.Mods {}, Msg.HexDone { leave: true })
+        v.on_key(.Escape, ui.Mods {}, Msg.HexDone { leave: true })
     }
 }
 
@@ -208,13 +209,16 @@ fn layers_part(mut v: ui.View<Msg>, a: App) {
     let d = a.doc
     let t = ink()
     let n = d.layers.len()
+    let chosen = a.chosen_layers().len()
     v.col("layers", part_box(mut v, .Fill, 8.0)) { mut v =>
         v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
             heading(mut v, "Layers")
+            if n > 1u64 { hint(mut v, a, Hint { text: "Ctrl+click or Shift+click selects several" }) }
             v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
             icon_button(mut v, a, "add", 26.0, .Plus, false, true, Hint { text: "New layer" }, Msg.AddLayer)
-            icon_button(mut v, a, "copy", 26.0, .Copy, false, true, Hint { text: "Duplicate layer" }, Msg.DuplicateLayer)
-            icon_button(mut v, a, "delete", 26.0, .Trash, false, n > 1u64, Hint { text: "Delete layer" }, Msg.DeleteLayer)
+            icon_button(mut v, a, "copy", 26.0, .Copy, false, true, Hint { text: if chosen > 1u64 { "Duplicate $chosen layers" } else { "Duplicate layer" } }, Msg.DuplicateLayer)
+            icon_button(mut v, a, "merge", 26.0, .Merge, false, chosen > 1u64 || d.active > 0u64, Hint { text: if chosen > 1u64 { "Merge $chosen layers" } else { "Merge with the layer below" }, keys: "Ctrl+M" }, Msg.MergeLayers)
+            icon_button(mut v, a, "delete", 26.0, .Trash, false, chosen < n, Hint { text: if chosen > 1u64 { "Delete $chosen layers" } else { "Delete layer" } }, Msg.DeleteLayer)
         }
         let level = a.doc.layers[a.doc.active].opacity.to_f32() / 255.0
         v.row("opacity", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
@@ -241,17 +245,20 @@ fn layer_row(mut v: ui.View<Msg>, a: App, index: u64, at: u64) {
     let l = a.doc.layers[index]
     let n = a.doc.layers.len()
     let on = index == a.doc.active
+    let chosen = a.is_chosen(l.id)
+    // Among several selected layers, a line marks the active one.
+    let marked = on && a.chosen_layers().len() > 1u64
     let carried = a.layer_carry is .Some(k) && k.from == index
     let row = v.style(ui.Style {
         radius: 7.0
-        bg: .Some(if on { t.border } else { ui.Color.clear() })
-        border_w: if carried { 1.0 } else { 0.0 }
-        border: .Some(t.muted)
+        bg: .Some(if chosen { t.border } else { ui.Color.clear() })
+        border_w: if carried || marked { 1.0 } else { 0.0 }
+        border: .Some(if carried { t.muted } else { ui.Color.from_rgb(0x63636bu32, 1.0) })
         animate: a.layer_carry is .Some(_)
         transition: .Curve(motion.SWIFT.enter)
     })
     v.stack_ix(l.id, ui.Box { style: row, w: .Fill, h: .Fixed { pt: LAYER_STEP - 4.0 } }) { mut v =>
-        let st = v.style(ui.Style { radius: 7.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(if on { ui.Color.clear() } else { hover_ink() }), focus_for: v.scope_id().child("hit") })
+        let st = v.style(ui.Style { radius: 7.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(if chosen { ui.Color.clear() } else { hover_ink() }), focus_for: v.scope_id().child("hit") })
         v.button_box("hit", "", .Fill, .Fill, st, Msg.SelectLayer { index })
         v.describe_label(l.name)
         let from = if a.layer_carry is .Some(k) { k.from } else { index }
@@ -260,20 +267,28 @@ fn layer_row(mut v: ui.View<Msg>, a: App, index: u64, at: u64) {
             let rows = ((e.start_y - e.rect.y + e.dy) / LAYER_STEP).floor().to_i64()
             let to = std.num.clamp(at.to_i64() - rows, 0i64, n.to_i64() - 1).to_u64()
             match e.kind {
-                .Start => .Some(Msg.SelectLayer { index })
+                .Start => .Some(Msg.PressLayer { index })
                 .Move => if idle && to == at { .None } else { .Some(Msg.CarryLayer { from, to, done: false }) }
                 .End => if idle { .None } else { .Some(Msg.CarryLayer { from, to, done: true }) }
                 .Cancel => .Some(Msg.CarryStop)
             }
         }
-        v.on_input_masked(ui.InputMask.of(.Down)) { move e => if e.kind is .Down { button: _, clicks } && clicks == 2u32 { .Send(Msg.StartRename) } else { .Pass } }
+        // Without a reply here, the press goes on to the click and the drag above.
+        v.on_input_masked(ui.InputMask.of(.Down)) { move e =>
+            match e.kind {
+                .Down { button: .Right, clicks: _ } => .Send(Msg.LayerMenu { index, x: e.rect.x + e.x, y: e.rect.y + e.y })
+                .Down { button: .Left, clicks } => if e.mods.cmd { .Send(Msg.ToggleLayer { index }) } else if e.mods.shift { .Send(Msg.SelectLayersTo { index }) } else if clicks == 2u32 { .Send(Msg.StartRename) } else { .Pass }
+                _ => .Pass
+            }
+        }
         let inner = v.style(ui.Style { pad: ui.Insets { left: 4.0, top: 0.0, right: 4.0, bottom: 0.0 } })
         v.row("row", ui.Box { style: inner, w: .Fill, h: .Fill, align: .Center, gap: 4.0 }) { mut v =>
             icon_button_in(mut v, a, "eye", 24.0, .Eye { open: l.visible }, false, true, if l.visible { t.muted } else { t.subtle }, Hint { text: if l.visible { "Hide layer" } else { "Show layer" } }, Msg.ShowLayer { id: l.id, visible: !l.visible })
             if a.rename is .Some(r) && r.id == l.id {
                 v.field("name", "Layer name", r.text, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 24.0 }, style: field_style(mut v, "name", 12.5, true) }) { move text => Msg.RenameTo { text } }
-                v.on_key(.Enter, ui.Mods {}, Msg.RenameDone)
-                v.on_key(.Escape, ui.Mods {}, Msg.RenameDone)
+                v.on_input_masked(ui.InputMask.of(.Blur)) { move _e => .Send(Msg.RenameDone { leave: false }) }
+                v.on_key(.Enter, ui.Mods {}, Msg.RenameDone { leave: true })
+                v.on_key(.Escape, ui.Mods {}, Msg.RenameDone { leave: true })
             } else {
                 let name = v.style(ui.Style {
                     font: ui.Font.sized(12.5, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })

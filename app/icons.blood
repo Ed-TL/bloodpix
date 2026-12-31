@@ -11,6 +11,8 @@ pub enum Icon {
     Dashed { round: bool }
     Lasso, Wand, Transform
     Chain, Middle
+    Flip { across: bool }
+    Merge
     Round, Square
     Undo, Redo, Swap
     Plus, Minus, Trash, Copy, Reset
@@ -108,6 +110,19 @@ fn draw_icon(mut v: ui.View<Msg>, icon: Icon, ink: ui.Color) {
                 p.path(mut c, [(11.6, 7.0), (13.4, 7.0)], false)
                 p.path(mut c, [(11.6, 13.0), (13.4, 13.0)], false)
                 p.path(mut c, [(7.6, 10.0), (12.4, 10.0)], false)
+            }
+            .Flip { across } => {
+                // The halves on both sides of the line it turns over.
+                for side in [-1.0f32, 1.0f32] {
+                    let (a, b) = (10.0 + side * 2.0, 10.0 + side * 7.0)
+                    if across { p.path(mut c, [(a, 4.0), (a, 15.5), (b, 15.5)], true) } else { p.path(mut c, [(4.5, a), (16.0, a), (4.5, b)], true) }
+                }
+            }
+            .Merge => {
+                // Two become one.
+                p.path(mut c, [(4.6, 3.6), (10.0, 9.4), (10.0, 16.2)], false)
+                p.path(mut c, [(15.4, 3.6), (10.0, 9.4)], false)
+                p.path(mut c, [(6.9, 13.2), (10.0, 16.3), (13.1, 13.2)], false)
             }
             .Middle => {
                 p.path(mut c, [(4.0, 4.0), (16.0, 4.0), (16.0, 16.0), (4.0, 16.0)], true)

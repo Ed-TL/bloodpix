@@ -2,7 +2,10 @@
 namespace bloodpix
 
 @derive(Copy, Eq, Show)
-pub enum Menu { Closed, File, Edit, Select, Layer, View }
+pub enum Menu { Closed, File, Edit, Select, Layer, View
+    /// The layer menu where a layer was right-clicked, in points from the corner of the window.
+    Row { x: f32, y: f32 }
+}
 
 /// What waits for the question about unsaved changes.
 @derive(Copy, Eq, Show)
@@ -50,6 +53,7 @@ pub struct App {
     picker: Picker
     grid: bool = false
     path: Option<str> = .None
+    /// The PNG file that this image was opened from or last exported to.
     export_path: Option<str> = .None
     /// Time spent on the document.
     edit_ms: u64 = 0u64
@@ -77,6 +81,8 @@ pub struct App {
     second: bool = false
     hex: Option<str> = .None
     typed: Option<Typed> = .None
+    /// One of those fields has the keyboard, also before anything is typed.
+    in_field: bool = false
     clip: Option<Clip> = .None
     /// Other programs haven't got the last copy yet.
     share: bool = false
@@ -85,6 +91,8 @@ pub struct App {
     rename: Option<Rename> = .None
     tip: Option<Tip> = .None
     notice: Option<Notice> = .None
+    /// The ids of the layers that are selected together. The active one always counts, also when it isn't here.
+    chosen: Vec<u64> = []
     layer_carry: Option<Carry> = .None
     swatch_carry: Option<Carry> = .None
     /// The canvas has the keyboard.
@@ -95,8 +103,8 @@ pub struct App {
     march: u32 = 0u32
     job: Option<Job> = .None
     quit: bool = false
-    /// The name an image had before it became this document.
-    import_name: Option<str> = .None
+    /// The image file that became this document.
+    import_path: Option<str> = .None
     /// What to do once the save under way is done.
     after_save: Option<Next> = .None
 }
@@ -152,7 +160,9 @@ pub enum Msg {
     SetHue { h: f32 }
     SetAlpha { a: f32 }
     SetHex { text: str }
-    HexDone
+    HexDone { leave: bool }
+    /// The hex value or a number of the options bar has got the keyboard.
+    InField
     TakeSwatch { index: u64, second: bool }
     AddSwatch
     RemoveSwatch
@@ -160,6 +170,19 @@ pub enum Msg {
     CarrySwatch { from: u64, to: u64, done: bool }
 
     SelectLayer { index: u64 }
+    /// The same with the mouse, which leaves the keyboard to the image.
+    PressLayer { index: u64 }
+    /// Selects one more layer, or one less.
+    ToggleLayer { index: u64 }
+    /// Selects the layers from the active one to this one.
+    SelectLayersTo { index: u64 }
+    /// Opens the menu of a layer there, in points.
+    LayerMenu { index: u64, x: f32, y: f32 }
+    /// Merges the selected layers, or a single one with the one below.
+    MergeLayers
+    FlattenLayers
+    /// Turns the selected pixels or the selected layers over: left to right if `across`, or else upside down.
+    Flip { across: bool }
     AddLayer
     DuplicateLayer
     DeleteLayer
@@ -171,7 +194,8 @@ pub enum Msg {
     LayerOpacity { value: f32, done: bool }
     StartRename
     RenameTo { text: str }
-    RenameDone
+    /// The name is ready. `leave` gives the keyboard back to the image.
+    RenameDone { leave: bool }
 
     Undo
     Redo
@@ -232,11 +256,12 @@ pub fn App.show(mut a: App, move doc: pix.Document, path: Option<str>) {
     a.doc = move doc
     a.path = path.clone()
     a.export_path = .None
-    a.import_name = .None
+    a.import_path = .None
     a.edit_ms = 0u64
     a.tools.forget_stroke()
     a.typed = .None
     a.rename = .None
+    a.chosen.clear()
     a.layer_carry = .None
     a.swatch_carry = .None
     a.fitted = true
@@ -471,7 +496,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Focused { on } => {
             a.keys = on
-            if !on { a.space = false }
+            if on { a.in_field = false } else { a.space = false }
         }
         .Escape => { if a.held is .Some(_) { a.stop_gesture() } else if !a.is_typing() { a.doc.select(pix.Selection {}) } }
 
@@ -508,11 +533,14 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if a.typed is .Some(t) && t.part != part { a.finish_typed() }
             a.typed = .Some(Typed { part, text: move text })
         }
+        .InField => a.in_field = true
         .BoxDone { leave } => {
+            a.in_field = false
             a.finish_typed()
             if leave { cmds.focus(canvas_id()) }
         }
         .BoxDrop => {
+            a.in_field = false
             a.typed = .None
             cmds.focus(canvas_id())
         }
@@ -536,9 +564,10 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if pix.Color.from_hex(text) is .Some(c) { a.set_color(c) }
             a.hex = .Some(move text)
         }
-        .HexDone => {
+        .HexDone { leave } => {
+            a.in_field = false
             a.hex = .None
-            cmds.focus(canvas_id())
+            if leave { cmds.focus(canvas_id()) }
         }
         .TakeSwatch { index, second } => {
             if index < a.doc.palette.len() {
@@ -572,10 +601,50 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if done { a.swatch_carry = .None }
         }
 
-        .SelectLayer { index } => a.doc.set_active(index)
+        .SelectLayer { index } => {
+            a.doc.set_active(index)
+            a.chosen.clear()
+        }
+        .PressLayer { index } => {
+            cmds.focus(canvas_id())
+            return update(mut a, .SelectLayer { index }, mut cmds)
+        }
+        .ToggleLayer { index } => {
+            cmds.focus(canvas_id())
+            a.toggle_layer(index)
+        }
+        .SelectLayersTo { index } => {
+            cmds.focus(canvas_id())
+            if a.tools.active() { return }
+            let (from, to) = (std.num.min(index, a.doc.active), std.num.max(index, a.doc.active))
+            a.chosen.clear()
+            for i in from..std.num.min(to + 1u64, a.doc.layers.len()) { a.chosen.push(a.doc.layers[i].id) }
+        }
+        .LayerMenu { index, x, y } => {
+            if a.tools.active() { return }
+            cmds.focus(canvas_id())
+            a.finish_rename()
+            if index < a.doc.layers.len() && !a.is_chosen(a.doc.layers[index].id) {
+                a.doc.set_active(index)
+                a.chosen.clear()
+            }
+            a.menu = .Row { x, y }
+            a.tip = .None
+        }
+        .MergeLayers => a.merge()
+        .FlattenLayers => {
+            let all: Vec<u64> = []
+            for l in a.doc.layers { all.push(l.id) }
+            if a.can_merge(all) { let _ = a.doc.flatten_layers() }
+        }
+        .Flip { across } => a.flip(across)
         .AddLayer => { if !a.doc.add_layer() { a.say("A document can have ${pix.MAX_LAYERS} layers.", true) } }
-        .DuplicateLayer => { if !a.doc.duplicate_layer() { a.say("A document can have ${pix.MAX_LAYERS} layers.", true) } }
-        .DeleteLayer => { let _ = a.doc.delete_layer() }
+        .DuplicateLayer => {
+            if a.tools.active() { return }
+            let made = a.doc.duplicate_layers(a.chosen_layers())
+            if made.is_empty() { a.say("A document can have ${pix.MAX_LAYERS} layers.", true) } else { a.chosen = move made }
+        }
+        .DeleteLayer => { let _ = a.doc.delete_layers(a.chosen_layers()) }
         .ShiftLayer { up } => {
             let at = a.doc.active
             if up && at + 1u64 < a.doc.layers.len() { let _ = a.doc.move_layer(at, at + 1u64) }
@@ -607,9 +676,9 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             cmds.focus(rename_id(a))
         }
         .RenameTo { text } => { if a.rename is .Some(r) { a.rename = .Some(Rename { id: r.id, text: move text }) } }
-        .RenameDone => {
+        .RenameDone { leave } => {
             a.finish_rename()
-            cmds.focus(canvas_id())
+            if leave { cmds.focus(canvas_id()) }
         }
 
         // During a gesture there's only the gesture to take back. Moving the view or picking a colour leaves nothing to undo.
@@ -685,6 +754,78 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     }
     if a.dialog is .New { w: _, h: _ } && !asked { cmds.focus(new_width_id()) }
     a.sync_hsv()
+    // Once another layer is active, the ones that were selected with the old one no longer are.
+    if !a.chosen.contains(a.doc.layers[a.doc.active].id) { a.chosen.clear() }
+}
+
+// ---- Several layers
+
+pub fn App.is_chosen(a: App, id: u64) -> bool { id == a.doc.layers[a.doc.active].id || a.chosen.contains(id) }
+
+/// The ids of the selected layers, from the bottom up.
+pub fn App.chosen_layers(a: App) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for l in a.doc.layers { if a.is_chosen(l.id) { out.push(l.id) } }
+    out
+}
+
+fn App.toggle_layer(mut a: App, index: u64) {
+    if index >= a.doc.layers.len() || a.tools.active() { return }
+    let id = a.doc.layers[index].id
+    let next = a.chosen_layers()
+    if !next.contains(id) {
+        next.push(id)
+    } else if next.len() > 1u64 {
+        next.retain { x => x != id }
+        // Another one takes over from the active layer: the nearest above, or else the topmost.
+        if index == a.doc.active {
+            let to: Option<u64> = .None
+            for i in 0u64..a.doc.layers.len() {
+                if next.contains(a.doc.layers[i].id) && (to is .None || (to is .Some(t) && t < index)) { to = .Some(i) }
+            }
+            if to is .Some(t) { a.doc.set_active(t) }
+        }
+    }
+    a.chosen = move next
+}
+
+/// Whether these layers can become one, and says what's lost or why not.
+fn App.can_merge(mut a: App, ids: [u64]) -> bool {
+    if a.tools.active() || ids.len < 2u64 { return false }
+    let hidden: u64 = 0
+    for l in a.doc.layers {
+        for id in ids { if l.id == id && !l.visible { hidden += 1u64 } }
+    }
+    if hidden == ids.len {
+        a.say("All of those layers are hidden, so there's nothing to merge.", true)
+        return false
+    }
+    if hidden == 1u64 { a.say("One layer was hidden, so it was left out.", false) }
+    if hidden > 1u64 { a.say("$hidden layers were hidden, so they were left out.", false) }
+    true
+}
+
+fn App.merge(mut a: App) {
+    if a.is_typing() { return }
+    let ids = a.chosen_layers()
+    if ids.len() == 1u64 {
+        if a.doc.active == 0u64 { return a.say("There's no layer below to merge with.", false) }
+        ids.push(a.doc.layers[a.doc.active - 1u64].id)
+    }
+    if a.can_merge(ids) { let _ = a.doc.merge_layers(ids) }
+}
+
+fn App.flip(mut a: App, across: bool) {
+    if a.tools.active() || a.is_typing() { return }
+    if !a.doc.selection.is_empty() {
+        if a.can_change_selected() { a.doc.flip_selected(across) }
+        return
+    }
+    let ids = a.chosen_layers()
+    for i in 0u64..a.doc.layers.len() {
+        if ids.contains(a.doc.layers[i].id) && a.doc.layers[i].read_only() { return a.refuse_layer(i, "changed") }
+    }
+    let _ = a.doc.flip_layers(ids, across)
 }
 
 fn App.finish_rename(mut a: App) {
@@ -702,7 +843,7 @@ fn App.add_swatch(mut a: App) {
 }
 
 /// Whether a text field is in use. It passes on the keys it has no use for, and those aren't meant for the image.
-fn App.is_typing(a: App) -> bool { a.rename is .Some(_) || a.hex is .Some(_) || a.typed is .Some(_) }
+fn App.is_typing(a: App) -> bool { a.in_field || a.rename is .Some(_) || a.hex is .Some(_) || a.typed is .Some(_) }
 
 /// Whether the keyboard belongs to something else than the image.
 fn App.is_busy(a: App) -> bool { a.is_typing() || !(a.dialog is .Closed) }
@@ -753,8 +894,9 @@ fn App.can_change_selected(mut a: App) -> bool {
 }
 
 /// Says that the active layer can't be `done`, and why.
-fn App.refuse(mut a: App, done: str) {
-    let l = a.doc.active
+fn App.refuse(mut a: App, done: str) { a.refuse_layer(a.doc.active, done) }
+
+fn App.refuse_layer(mut a: App, l: u64, done: str) {
     let why = if a.doc.layers[l].locked { "locked" } else { "hidden" }
     a.say("${a.doc.layers[l].name} is $why, so it can't be $done.", true)
 }

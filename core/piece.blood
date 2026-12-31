@@ -64,6 +64,19 @@ pub fn Piece.scaled(p: Piece, to: Rect, w: i64, h: i64) -> Piece {
     Piece.from_part(move px, r, runs, w, h)
 }
 
+/// The piece turned over inside its box: left to right if `across`, or else upside down. `w` by `h` is the size of the image.
+pub fn Piece.flipped(p: Piece, across: bool, w: i64, h: i64) -> Piece {
+    let a = p.shape.area
+    let m = p.image.clone()
+    m.flip(across)
+    let runs: Vec<Run> = []
+    for y in a.y0..a.y1 {
+        let row = (if across { y - a.y0 } else { a.y1 - 1 - y }) * a.w()
+        add_runs(mut runs, y, a.x0, a.x1) { x => p.shape.mask[(row + (if across { a.x1 - 1 - x } else { x - a.x0 })).to_u64()] != 0u8 }
+    }
+    Piece.from_part(std.mem.take(mut m.px), a, runs, w, h)
+}
+
 /// Which of `n` pixels the middle of pixel `k` is over when they're stretched to `long`.
 @inline
 fn nearest(k: i64, n: i64, long: i64) -> u64 { ((2 * k + 1) * n / (2 * long)).to_u64() }

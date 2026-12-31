@@ -4,7 +4,7 @@ namespace bloodpix
 /// The picture of the canvas area in the window's memory.
 pub const CANVAS_SLOT: ui.ExternalSlot = ui.ExternalSlot { raw: 1u32 }
 
-fn canvas_id() -> ui.Id { ui.key("window").child("middle").child("canvas") }
+fn canvas_id() -> ui.Id { ui.key("window").child("frame").child("middle").child("canvas") }
 
 pub fn draw(_win: ui.app.Main, a: App, mut v: ui.View<Msg>) {
     let t = ink()
@@ -79,6 +79,9 @@ fn shortcuts(mut v: ui.View<Msg>) {
     tool_key(mut v, 119u32, false, Msg.SetTool { tool: .Wand })
     tool_key(mut v, 116u32, false, Msg.SetTool { tool: .Transform })
     tool_key(mut v, 120u32, false, Msg.SwapColors)
+    tool_key(mut v, 104u32, true, Msg.Flip { across: true })
+    tool_key(mut v, 118u32, true, Msg.Flip { across: false })
+    v.key(letter(109u32), ctrl, Msg.MergeLayers)
     v.key(letter(120u32), ctrl, Msg.Cut)
     v.key(letter(99u32), ctrl, Msg.Copy)
     v.key(letter(118u32), ctrl, Msg.Paste { outside: false })

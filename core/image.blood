@@ -86,3 +86,33 @@ pub fn Image.erase(mut m: Image, r: Rect) {
         std.slice.fill(mut m.px.slice_mut(from, to), 0u32)
     }
 }
+
+/// Whether turning the image over changes nothing.
+fn Image.is_even(m: Image, across: bool) -> bool {
+    let w = m.w.to_u64()
+    let h = m.h.to_u64()
+    for y in 0u64..(if across { h } else { h / 2u64 }) {
+        let (a, b) = (y * w, (if across { y } else { h - 1u64 - y }) * w)
+        for x in 0u64..(if across { w / 2u64 } else { w }) {
+            if m.px[a + x] != m.px[b + (if across { w - 1u64 - x } else { x })] { return false }
+        }
+    }
+    true
+}
+
+/// Turns the image over: left to right if `across`, or else upside down.
+fn Image.flip(mut m: Image, across: bool) {
+    let w = m.w.to_u64()
+    let h = m.h.to_u64()
+    if across {
+        for y in 0u64..h {
+            let from = y * w
+            for x in 0u64..w / 2u64 { m.px.swap(from + x, from + w - 1u64 - x) }
+        }
+    } else {
+        for y in 0u64..h / 2u64 {
+            let (a, b) = (y * w, (h - 1u64 - y) * w)
+            for x in 0u64..w { m.px.swap(a + x, b + x) }
+        }
+    }
+}

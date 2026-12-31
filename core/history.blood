@@ -22,6 +22,10 @@ pub enum Action {
     Presence { at: u64, adds: bool, active_before: u64, active_after: u64, held: Option<Layer> }
     Move { from: u64, to: u64 }
     Props { layer: u64, before: LayerProps, after: LayerProps }
+    /// Turns a layer over: left to right if `across`, or else upside down. Doing it again undoes it.
+    Flip { layer: u64, across: bool }
+    /// Several actions as one step, in the order they're done.
+    Many { parts: Vec<Action> }
 }
 
 pub struct Step { id: u64, label: str, action: Action, bytes: u64 }
@@ -31,6 +35,8 @@ pub struct History {
     undo: Vec<Step> = []
     redo: Vec<Step> = []
     next_id: u64 = 1u64
+    /// The step before the oldest one here, or 0 if that was the start.
+    base: u64 = 0u64
     budget: u64 = HISTORY_BYTES
     used: u64 = 0u64
 }
@@ -49,7 +55,15 @@ pub fn Action.bytes(a: Action) -> u64 {
         .Presence { held, .. } => layer_bytes(held)
         .Move { .. } => 0u64
         .Props { before, after, .. } => before.name.len() + after.name.len()
+        .Flip { .. } => 0u64
+        .Many { parts } => all_bytes(parts)
     }
+}
+
+fn all_bytes(parts: [Action]) -> u64 {
+    let n: u64 = 0
+    for p in parts { n += p.bytes() }
+    n
 }
 
 pub fn History.can_undo(h: History) -> bool { !h.undo.is_empty() }
@@ -65,7 +79,7 @@ fn last_label(steps: [Step]) -> Option<str> { if steps.len == 0u64 { .None } els
 
 /// The id of the step the document is at, or 0 at the start.
 pub fn History.state(h: History) -> u64 {
-    if h.undo.is_empty() { 0u64 } else { h.undo[h.undo.len() - 1u64].id }
+    if h.undo.is_empty() { h.base } else { h.undo[h.undo.len() - 1u64].id }
 }
 
 /// Records a step the document has just done. Drops what was undone, and the oldest steps past the limits, but never this one.
@@ -86,6 +100,7 @@ fn History.recount(mut h: History) {
     h.used = used
 }
 
+/// Drops the oldest steps past the limits, but never the last one.
 fn History.trim(mut h: History) {
     let drop: u64 = 0
     while h.undo.len() - drop > 1u64 && (h.undo.len() - drop > MAX_STEPS || h.used > h.budget) {
@@ -93,13 +108,28 @@ fn History.trim(mut h: History) {
         drop += 1u64
     }
     if drop == 0u64 { return }
+    h.base = h.undo[drop - 1u64].id
+    h.undo = without_first(std.mem.take(mut h.undo), drop)
+}
+
+/// Drops the steps furthest ahead past the memory limit, but never the next one. Undone steps can hold more than they did.
+fn History.trim_ahead(mut h: History) {
+    let drop: u64 = 0
+    while h.redo.len() - drop > 1u64 && h.used > h.budget {
+        h.used -= h.redo[drop].bytes
+        drop += 1u64
+    }
+    if drop > 0u64 { h.redo = without_first(std.mem.take(mut h.redo), drop) }
+}
+
+fn without_first(move steps: Vec<Step>, n: u64) -> Vec<Step> {
     let kept: Vec<Step> = []
     let i: u64 = 0
-    for s in move std.mem.take(mut h.undo) {
-        if i >= drop { kept.push(move s) }
+    for s in move steps {
+        if i >= n { kept.push(move s) }
         i += 1u64
     }
-    h.undo = move kept
+    kept
 }
 
 pub fn History.set_budget(mut h: History, bytes: u64) {

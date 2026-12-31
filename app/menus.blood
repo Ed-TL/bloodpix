@@ -3,11 +3,12 @@ namespace bloodpix
 
 const MENU_W: f32 = 48.0
 const MENU_LIST_W: f32 = 248.0
+const MENU_ITEM_H: f32 = 28.0
 
 struct MenuItem { label: str, keys: str = "", enabled: bool = true, ticked: bool = false, msg: Msg }
 
 fn menu_place(m: Menu) -> f32 {
-    let at: f32 = match m { .Closed | .File => 0.0, .Edit => 1.0, .Select => 2.0, .Layer => 3.0, .View => 4.0 }
+    let at: f32 = match m { .Closed | .File => 0.0, .Edit => 1.0, .Select => 2.0, .Layer | .Row { .. } => 3.0, .View => 4.0 }
     8.0 + at * (MENU_W + 2.0)
 }
 
@@ -30,7 +31,8 @@ fn menu_button(mut v: ui.View<Msg>, a: App, label: str, menu: Menu) {
 
 /// Groups of items, with a line between the groups.
 fn menu_groups(a: App) -> Vec<Vec<MenuItem>> {
-    let many = a.doc.layers.len() > 1u64
+    let n = a.doc.layers.len()
+    let chosen = a.chosen_layers().len()
     let layer = a.doc.active
     let selected = !a.doc.selection.is_empty()
     match a.menu {
@@ -71,16 +73,24 @@ fn menu_groups(a: App) -> Vec<Vec<MenuItem>> {
             ],
             [MenuItem { label: "Delete pixels", keys: "Del", enabled: selected, msg: .DeleteSelected }],
         ]
-        .Layer => [
+        .Layer | .Row { .. } => [
             [
                 MenuItem { label: "New layer", msg: .AddLayer },
                 MenuItem { label: "Duplicate", msg: .DuplicateLayer },
                 MenuItem { label: "Rename", msg: .StartRename },
-                MenuItem { label: "Delete", enabled: many, msg: .DeleteLayer },
+                MenuItem { label: "Delete", enabled: chosen < n, msg: .DeleteLayer },
             ],
             [
-                MenuItem { label: "Move up", enabled: layer + 1u64 < a.doc.layers.len(), msg: .ShiftLayer { up: true } },
+                MenuItem { label: "Move up", enabled: layer + 1u64 < n, msg: .ShiftLayer { up: true } },
                 MenuItem { label: "Move down", enabled: layer > 0u64, msg: .ShiftLayer { up: false } },
+            ],
+            [
+                MenuItem { label: "Flip horizontally", keys: "Shift+H", msg: .Flip { across: true } },
+                MenuItem { label: "Flip vertically", keys: "Shift+V", msg: .Flip { across: false } },
+            ],
+            [
+                MenuItem { label: if chosen > 1u64 { "Merge $chosen layers" } else { "Merge down" }, keys: "Ctrl+M", enabled: chosen > 1u64 || layer > 0u64, msg: .MergeLayers },
+                MenuItem { label: "Flatten image", enabled: n > 1u64, msg: .FlattenLayers },
             ],
         ]
         .View => [
@@ -108,13 +118,25 @@ fn menu_layer(mut v: ui.View<Msg>, a: App) {
         v.on_input_masked(ui.InputMask.of(.Down).union(ui.InputMask.of(.Move))) { move e =>
             match e.kind {
                 .Down { button: _, clicks: _ } => .Send(Msg.OpenMenu { menu: .Closed })
-                .Move => if menu_under(e.x, e.y) is .Some(m) && m != open { .Send(Msg.OpenMenu { menu: m }) } else { .Pass }
+                .Move => if open is .Row { .. } { .Pass } else if menu_under(e.x, e.y) is .Some(m) && m != open { .Send(Msg.OpenMenu { menu: m }) } else { .Pass }
                 _ => .Pass
             }
         }
-        let frame = v.style(ui.Style { pad: ui.Insets { left: menu_place(a.menu), top: TOP_H - 6.0, right: 0.0, bottom: 0.0 } })
+        let (left, top) = if a.menu is .Row { x, y } { a.menu_corner(x, y, groups) } else { (menu_place(a.menu), TOP_H - 6.0) }
+        let frame = v.style(ui.Style { pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } })
         v.col("frame", ui.Box { style: frame, w: .Fill, h: .Fill }) { mut v => menu_list(mut v, groups) }
     }
+}
+
+/// Where a menu opened at a place goes, so that all of it is inside the window: to the left of the place if there's no room
+/// to the right, and higher if there's none below.
+fn App.menu_corner(a: App, x: f32, y: f32, groups: [Vec<MenuItem>]) -> (f32, f32) {
+    let w = (a.view.w / a.scale).to_f32() + TOOLS_W + PANEL_W
+    let h = (a.view.h / a.scale).to_f32() + TOP_H + STATUS_H
+    let tall: f32 = 1.0
+    for g in groups { tall += g.len().to_f32() * MENU_ITEM_H + 9.0 }
+    let left = if x + MENU_LIST_W + 6.0 <= w { x } else { x - MENU_LIST_W }
+    (std.num.max(left, 0.0f32), std.num.max(std.num.min(y, h - tall - 6.0), 0.0f32))
 }
 
 fn menu_under(x: f32, y: f32) -> Option<Menu> {
@@ -153,7 +175,7 @@ fn menu_list(mut v: ui.View<Msg>, groups: [Vec<MenuItem>]) {
             }
             for i in 0..groups[g].len() {
                 let item = groups[g][i]
-                v.stack_at("item", g * 16u64 + i, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 } }) { mut v =>
+                v.stack_at("item", g * 16u64 + i, ui.Box { w: .Fill, h: .Fixed { pt: MENU_ITEM_H } }) { mut v =>
                     if item.enabled {
                         let st = v.style(ui.Style { radius: 5.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(t.accent), pressed_bg: .Some(t.accent), focus_for: v.scope_id().child("hit") })
                         v.button_box("hit", "", .Fill, .Fill, st, Msg.Pick { group: g, item: i })
@@ -238,6 +260,11 @@ fn size_field(mut v: ui.View<Msg>, key: str, label: str, value: str, send: |move
         v.text("label", label, text_style(mut v, 12.0, ui.FACE_REGULAR, t.muted))
         v.field("value", label, value, ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: field_style(mut v, "value", 13.0, true) }, |move text| send(move text))
     }
+}
+
+/// Tells when the field declared last gets the keyboard, and sends `done` when it loses it.
+fn field_use(mut v: ui.View<Msg>, move done: Msg) {
+    v.on_input_masked(ui.InputMask.of(.Focus).union(ui.InputMask.of(.Blur))) { move e => .Send(if e.kind is .Focus { Msg.InField } else { done.clone() }) }
 }
 
 fn field_style(mut v: ui.View<Msg>, key: str, pt: f32, good: bool) -> ui.StyleId {

@@ -26,7 +26,7 @@ fn with_ext(path: str, ext: str) -> str {
 }
 
 /// The project's file name, or the name of the image it started from.
-pub fn App.file_name(a: App) -> str { if a.path is .Some(p) { base_name(p) } else { a.import_name.clone() ?? "Untitled" } }
+pub fn App.file_name(a: App) -> str { if a.path is .Some(p) { base_name(p) } else if a.import_path is .Some(p) { stem(base_name(p)) } else { "Untitled" } }
 
 /// Does what the last messages left for the main loop. False if there was nothing.
 fn App.do_pending(mut a: App) -> bool needs { native.Dialogs, native.Clipboard, std.sys.Fs } {
@@ -70,7 +70,8 @@ pub fn App.open(mut a: App, path: str) needs { std.sys.Fs } {
     } else {
         let image = try { pix.Image.from_file_bytes(bytes)? } catch { e => return a.say("$name didn't open. ${e.why}", true) }
         a.show(pix.Document.from_image(move image), .None)
-        a.import_name = .Some(stem(name))
+        a.import_path = .Some(path.clone())
+        if path.lower().ends_with(".png") { a.export_path = .Some(path.clone()) }
     }
 }
 
@@ -87,8 +88,24 @@ fn App.save(mut a: App, ask: bool) -> bool needs { native.Dialogs, std.sys.Fs } 
     true
 }
 
+/// Where the image belongs as a PNG: where it went last, or else next to the file it came from. Nothing if it has no file yet.
+fn App.png_path(a: App) -> Option<str> {
+    if a.export_path is .Some(p) { return .Some(p.clone()) }
+    let from = if a.path is .Some(_) { a.path.clone() } else { a.import_path.clone() }
+    if from is .Some(p) { .Some("${folder(p)}${stem(base_name(p))}.png") } else { .None }
+}
+
+/// Where the image can be exported without asking. A file that's there already may be something else, unless the image came
+/// from it or went to it.
+fn App.png_target(a: App) -> Option<str> needs { std.sys.Fs } {
+    let .Some(path) = a.png_path() else { return .None }
+    let taken = try { std.sys.Fs.exists(path)? } catch { _ => true }
+    if taken && a.export_path is .None { .None } else { .Some(path) }
+}
+
 fn App.export(mut a: App, ask: bool) needs { native.Dialogs, std.sys.Fs } {
-    let path = if a.export_path is .Some(p) && !ask { p.clone() } else {
+    let known: Option<str> = if ask { .None } else { a.png_target() }
+    let path = if known is .Some(p) { p.clone() } else {
         let .Some(picked) = a.ask_where("Export as PNG", "png") else { return }
         picked
     }
@@ -100,9 +117,10 @@ fn App.export(mut a: App, ask: bool) needs { native.Dialogs, std.sys.Fs } {
 
 /// Asks for a file to write, starting from the names the document has already.
 fn App.ask_where(mut a: App, title: str, ext: str) -> Option<str> needs { native.Dialogs } {
-    let name = if a.path is .Some(_) { stem(a.file_name()) } else { a.file_name() }
-    let near = if ext != PROJECT_EXT && a.export_path is .Some(_) { a.export_path.clone() } else { a.path.clone() }
-    let what: native.Ask = if ext == PROJECT_EXT { .SaveProject } else { .SavePng }
+    let project = ext == PROJECT_EXT
+    let near = if project { a.path.clone() } else { a.png_path() }
+    let name = if !project && near is .Some(p) { stem(base_name(p)) } else if a.path is .Some(p) { stem(base_name(p)) } else { a.file_name() }
+    let what: native.Ask = if project { .SaveProject } else { .SavePng }
     let picked = try { native.ask_file(what, title, if near is .Some(p) { folder(p) } else { "" }, "$name.$ext")? } catch { _ => { a.say("The file dialog didn't open.", true); return .None } }
     if picked is .Some(p) { .Some(with_ext(p, ext)) } else { .None }
 }

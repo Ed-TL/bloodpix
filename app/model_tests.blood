@@ -159,11 +159,11 @@ test "the arrow keys move the selected pixels and Delete clears them, but not wh
     send(mut a, .Nudge { dx: 1, dy: 0 })
     send(mut a, .DeleteSelected)
     send(mut a, .Escape)
-    send(mut a, .RenameDone)
+    send(mut a, .RenameDone { leave: true })
     assert a.doc.selection.count == 36u64
     send(mut a, .SetHex { text: "12" })
     send(mut a, .DeleteSelected)
-    send(mut a, .HexDone)
+    send(mut a, .HexDone { leave: true })
     assert a.doc.pixel(6, 16) == a.tools.fg
     send(mut a, .DeleteSelected)
     assert a.doc.pixel(6, 16) == pix.CLEAR && a.doc.selection.count == 36u64
@@ -318,7 +318,7 @@ test "the hex field changes the colour only when it holds one" {
     assert a.hex == .Some("12")
     send(mut a, .SetHex { text: "#ff8000" })
     assert a.tools.fg == pix.Color.rgba(255u8, 128u8, 0u8, 255u8)
-    send(mut a, .HexDone)
+    send(mut a, .HexDone { leave: true })
     assert a.hex is .None
 }
 
@@ -378,11 +378,11 @@ test "renaming ends with the new name, and an empty one changes nothing" {
     let a = editor(1.0)
     send(mut a, .StartRename)
     send(mut a, .RenameTo { text: "Sky" })
-    send(mut a, .RenameDone)
+    send(mut a, .RenameDone { leave: true })
     assert a.doc.layers[0].name == "Sky"
     send(mut a, .StartRename)
     send(mut a, .RenameTo { text: "" })
-    send(mut a, .RenameDone)
+    send(mut a, .RenameDone { leave: true })
     assert a.doc.layers[0].name == "Sky"
     assert a.rename is .None
 }
@@ -503,6 +503,46 @@ test "projects and images open, and a file that can't leaves everything as it wa
         assert b.doc.pixel(3, 4) == a.tools.fg
     }
 }
+
+test "an image is exported without asking when it's clear where to" {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, native.Dialogs, FakeClipboard } {
+        let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
+        defer dir.close_quiet()
+        let (project, png, photo) = (dir.join("cat.vkpx")?, dir.join("cat.png")?, dir.join("photo.jpg")?)
+        // Without a file there's nowhere to put it.
+        let a = editor(1.0)
+        assert a.png_path() is .None && a.png_target() is .None
+        // A project's goes next to it, and there again.
+        a.path = .Some(project.clone())
+        a.run(.Save { ask: false })
+        assert a.png_target() == .Some(png.clone())
+        for x in [3i64, 5i64] {
+            drag(mut a, .Left, (x, 4), (x, 4), NONE)
+            a.run(.Export { ask: false })
+            assert a.notice is .Some(n) && !n.bad && n.text == "Exported cat.png"
+            let b = App.new(pix.Document.new(8, 8))
+            b.open(png)
+            assert b.doc.pixel(x, 4) == a.tools.fg && a.png_target() == .Some(png.clone())
+        }
+
+        // After the project is opened again, the file that's there could be something else. It's still what the dialog proposes.
+        let c = App.new(pix.Document.new(8, 8))
+        c.open(project)
+        assert c.png_target() is .None && c.png_path() == .Some(png.clone())
+        // An opened PNG goes back to its file, until it's exported to another.
+        c.open(png)
+        assert c.png_target() == .Some(png.clone()) && c.file_name() == "cat"
+        c.export_path = .Some(dir.join("dog.png")?)
+        assert c.png_target() == c.export_path && c.png_path() == c.export_path
+        // Another kind of image never gets PNG data in its own file.
+        std.sys.Fs.write_atomic(photo, c.doc.to_png()?)?
+        c.open(photo)
+        assert c.export_path is .None && c.png_target() == .Some(dir.join("photo.png")?)
+        c.show(pix.Document.new(8, 8), .None)
+        assert c.png_path() is .None && c.file_name() == "Untitled"
+    }
+}
+
 test "the first tooltip waits, and the next ones open at once" {
     let a = editor(1.0)
     send(mut a, .Hover { text: "Pencil", keys: "B", x: 0.0, y: 0.0, below: false })
