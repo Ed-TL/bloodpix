@@ -35,6 +35,8 @@ fn App.do_pending(mut a: App) -> bool needs { native.Dialogs, native.Clipboard, 
     // A file made during a gesture would miss the pixels being moved, so jobs wait for its end.
     if !a.tools.active() && std.mem.take(mut a.job) is .Some(job) {
         a.run(job)
+        // A new image or the copied size can have come up.
+        a.fill_size_fields()
         done = true
     }
     done

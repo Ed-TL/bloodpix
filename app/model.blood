@@ -2,7 +2,7 @@
 namespace bloodpix
 
 @derive(Copy, Eq, Show)
-pub enum Menu { Closed, File, Edit, Select, Layer, View
+pub enum Menu { Closed, File, Edit, Select, Image, Layer, View
     /// The layer menu where a layer was right-clicked, in points from the corner of the window.
     Row { x: f32, y: f32 }
 }
@@ -15,6 +15,10 @@ pub enum Next { New, Open, Quit }
 pub enum Dialog {
     Closed
     New { w: str, h: str }
+    /// The size of the canvas, and the side or corner where the picture stays.
+    Canvas { w: str, h: str, at: pix.Pivot }
+    /// The size that everything is scaled to, also as a percentage of the width.
+    Sprite { w: str, h: str, percent: str }
     Unsaved { next: Next }
 }
 
@@ -41,9 +45,15 @@ pub struct Rename { id: u64, text: str }
 @derive(Copy, Eq, Show)
 pub enum BoxPart { X, Y, Width, Height, Angle }
 
-/// One of those while it's being typed.
+/// A number in a dialog that asks for a size.
+@derive(Copy, Eq, Show)
+pub enum SizePart { Width, Height, Percent }
+
+/// One of the transform tool's numbers while it's being typed.
 @derive(Eq, Show)
 pub struct Typed { part: BoxPart, text: str }
+
+pub struct SizeFields { width: ui.TextField = ui.TextField {}, height: ui.TextField = ui.TextField {}, percent: ui.TextField = ui.TextField {} }
 
 pub struct App {
     doc: pix.Document
@@ -88,6 +98,13 @@ pub struct App {
     share: bool = false
     menu: Menu = .Closed
     dialog: Dialog = .Closed
+    /// The dialog for scaling keeps the proportions.
+    keep_sides: bool = true
+    /// The fields of the dialog that asks for a size: what's selected in them, and their own undo. The dialog has the text.
+    size_fields: SizeFields = SizeFields {}
+    /// The first of them has got the keyboard. After a press on one of the dialog's buttons it gets it back, so that Enter
+    /// does what the dialog is for.
+    size_ready: bool = false
     rename: Option<Rename> = .None
     tip: Option<Tip> = .None
     notice: Option<Notice> = .None
@@ -109,7 +126,6 @@ pub struct App {
     after_save: Option<Next> = .None
 }
 
-@derive(Eq, Show)
 pub enum Msg {
     Down { button: ui.Button, x: f32, y: f32, mods: ui.Mods }
     Move { x: f32, y: f32, mods: ui.Mods }
@@ -209,8 +225,21 @@ pub enum Msg {
     SaveAs
     Export
     ExportAs
+    CanvasSize
+    SpriteSize
+    Trim
+    Crop
+    /// A dialog that asks for a size has opened after a save, and wants the keyboard.
+    SizeOpen
+    /// Typing, or a move of the caret, in such a dialog.
+    EditSize { part: SizePart, change: ui.FieldChange }
+    /// What it's told.
     NewWidth { text: str }
     NewHeight { text: str }
+    NewPercent { text: str }
+    SetAnchor { at: pix.Pivot }
+    SetKeepSides { on: bool }
+    Resize
     Preset { side: i64 }
     Create
     SaveFirst
@@ -473,7 +502,6 @@ fn whole_number(text: str) -> Option<i64> {
 pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let wakes = !(msg is .TipDue | .NoticeOver | .Sized | .March)
     if wakes { a.input_ns = a.now_ns }
-    let asked = a.dialog is .New { w: _, h: _ }
     match move msg {
         .Down { button, x, y, mods } => a.press(button, x.to_f64() * a.scale, y.to_f64() * a.scale, mods)
         .Move { x, y, mods } => {
@@ -682,7 +710,11 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
 
         // During a gesture there's only the gesture to take back. Moving the view or picking a colour leaves nothing to undo.
-        .Undo => { if a.tools.active() { a.stop_gesture() } else if a.held is .None { let _ = a.doc.undo() } }
+        .Undo => {
+            // What the last message told of may be what's taken back.
+            if a.notice is .Some(n) && !n.bad { a.notice = .None }
+            if a.tools.active() { a.stop_gesture() } else if a.held is .None { let _ = a.doc.undo() }
+        }
         .Redo => { if !a.tools.active() && a.held is .None { let _ = a.doc.redo() } }
         .Fit => {
             a.fitted = true
@@ -705,9 +737,40 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .SaveAs => a.job = .Some(.Save { ask: true })
         .Export => a.job = .Some(.Export { ask: false })
         .ExportAs => a.job = .Some(.Export { ask: true })
-        .NewWidth { text } => { if a.dialog is .New { w: _, h } { a.dialog = .New { w: move text, h: h.clone() } } }
-        .NewHeight { text } => { if a.dialog is .New { w, h: _ } { a.dialog = .New { w: w.clone(), h: move text } } }
-        .Preset { side } => { if a.dialog is .New { w: _, h: _ } { a.dialog = .New { w: "$side", h: "$side" } } }
+        .CanvasSize => { if !a.tools.active() { a.dialog = .Canvas { w: "${a.doc.w}", h: "${a.doc.h}", at: pix.Pivot { x: 0, y: 0 } } } }
+        .SpriteSize => { if !a.tools.active() { a.dialog = .Sprite { w: "${a.doc.w}", h: "${a.doc.h}", percent: "100" } } }
+        .Trim => a.trim()
+        .Crop => a.crop()
+        .SizeOpen => ()
+        .EditSize { part, change } => return a.edit_size(part, change)
+        .NewWidth { text } => a.type_side(move text, true)
+        .NewHeight { text } => a.type_side(move text, false)
+        .NewPercent { text } => {
+            a.type_percent(move text)
+            a.size_ready = false
+        }
+        .SetAnchor { at } => {
+            if a.dialog is .Canvas { w, h, .. } { a.dialog = .Canvas { w: w.clone(), h: h.clone(), at } }
+            a.size_ready = false
+        }
+        .SetKeepSides { on } => {
+            a.keep_sides = on
+            a.size_ready = false
+            if on && a.dialog is .Sprite { w, .. } {
+                let again = w.clone()
+                a.type_side(move again, true)
+            }
+        }
+        .Resize => {
+            if a.apply_size() {
+                a.dialog = .Closed
+                cmds.focus(canvas_id())
+            }
+        }
+        .Preset { side } => {
+            if a.dialog is .New { w: _, h: _ } { a.dialog = .New { w: "$side", h: "$side" } }
+            a.size_ready = false
+        }
         .Create => {
             if a.dialog is .New { w, h } && new_size(w, h) is .Some((nw, nh)) {
                 a.dialog = .Closed
@@ -752,10 +815,162 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .NoticeOver => a.notice = .None
         .Sized => a.sized_ns = 0u64
     }
-    if a.dialog is .New { w: _, h: _ } && !asked { cmds.focus(new_width_id()) }
+    a.fill_size_fields()
+    if a.dialog.has_size() && !a.size_ready {
+        a.size_fields.width.select_all()
+        cmds.focus(new_width_id())
+    }
+    a.size_ready = a.dialog.has_size()
+    if a.doc.take_shift() is .Some(s) { a.follow_size(s) }
     a.sync_hsv()
     // Once another layer is active, the ones that were selected with the old one no longer are.
     if !a.chosen.contains(a.doc.layers[a.doc.active].id) { a.chosen.clear() }
+}
+
+// ---- Another size
+
+pub fn Dialog.has_size(d: Dialog) -> bool { d is .New { .. } | .Canvas { .. } | .Sprite { .. } }
+
+/// Shows the dialog's numbers in its fields. A new one is all selected, so that typing replaces it.
+pub fn App.fill_size_fields(mut a: App) {
+    let (w, h, percent) = match a.dialog {
+        .New { w, h } => (w.clone(), h.clone(), "")
+        .Canvas { w, h, .. } => (w.clone(), h.clone(), "")
+        .Sprite { w, h, percent } => (w.clone(), h.clone(), percent.clone())
+        _ => {
+            a.size_fields = SizeFields {}
+            return
+        }
+    }
+    fill_field(mut a.size_fields.width, w)
+    fill_field(mut a.size_fields.height, h)
+    fill_field(mut a.size_fields.percent, percent)
+}
+
+fn fill_field(mut f: ui.TextField, text: str) {
+    if f.value == text { return }
+    f.set(text)
+    f.select_all()
+}
+
+fn App.edit_size(mut a: App, part: SizePart, change: ui.FieldChange) {
+    let text = match part {
+        .Width => edited(mut a.size_fields.width, change)
+        .Height => edited(mut a.size_fields.height, change)
+        .Percent => edited(mut a.size_fields.percent, change)
+    }
+    let .Some(now) = text else { return }
+    match part {
+        .Width => a.type_side(move now, true)
+        .Height => a.type_side(move now, false)
+        .Percent => a.type_percent(move now)
+    }
+    a.fill_size_fields()
+}
+
+/// Does the change, and gives the text if that's another one now.
+fn edited(mut f: ui.TextField, change: ui.FieldChange) -> Option<str> {
+    let was = f.value.clone()
+    let _ = f.apply_change(change)
+    if f.value == was { .None } else { .Some(f.value.clone()) }
+}
+
+/// Takes what was typed as the width, or as the height if not `across`.
+fn App.type_side(mut a: App, move text: str, across: bool) {
+    match a.dialog.clone() {
+        .New { w, h } => a.dialog = if across { .New { w: move text, h } } else { .New { w, h: move text } }
+        .Canvas { w, h, at } => a.dialog = if across { .Canvas { w: move text, h, at } } else { .Canvas { w, h: move text, at } }
+        .Sprite { w, h, .. } => {
+            let other: Option<i64> = .None
+            if a.keep_sides && whole_number(text) is .Some(n) && n > 0 {
+                other = .Some(if across { pix.in_proportion(n, a.doc.w, a.doc.h) } else { pix.in_proportion(n, a.doc.h, a.doc.w) })
+            }
+            let (nw, nh) = if across {
+                (text.clone(), if other is .Some(n) { "$n" } else { h.clone() })
+            } else {
+                (if other is .Some(n) { "$n" } else { w.clone() }, text.clone())
+            }
+            let percent = if whole_number(nw) is .Some(n) { percent_of(n, a.doc.w) } else { "" }
+            a.dialog = .Sprite { w: move nw, h: move nh, percent: move percent }
+        }
+        _ => ()
+    }
+}
+
+/// Takes what was typed as the percentage, which counts for both sides.
+fn App.type_percent(mut a: App, move text: str) {
+    if !(a.dialog is .Sprite { .. }) { return }
+    let percent = std.num.clamp(number(text) ?? 0.0, 0.0f64, 999_999.0f64)
+    let w = part_of(a.doc.w, percent)
+    let h = part_of(a.doc.h, percent)
+    a.dialog = .Sprite { w: "$w", h: "$h", percent: move text }
+}
+
+/// At least one pixel, unless it's to be nothing.
+fn part_of(side: i64, percent: f64) -> i64 {
+    // Divided last, so that 29 % of 50 is 14.5 and not a bit less.
+    if percent == 0.0 { 0i64 } else { std.num.max((side.to_f64() * percent / 100.0).round().to_i64(), 1i64) }
+}
+
+/// What percentage `n` is of `whole`, with at most two decimals. Never "0" for something, as that would mean nothing.
+fn percent_of(n: i64, whole: i64) -> str {
+    let k = (20_000 * n + whole) / (2 * whole)
+    if k == 0 && n > 0 { k = 1 }
+    let (tenth, hundredth) = (k / 10 % 10, k % 10)
+    if k % 100 == 0 { "${k / 100}" } else if hundredth == 0 { "${k / 100}.$tenth" } else { "${k / 100}.$tenth$hundredth" }
+}
+
+/// Why the document can't have the size typed into a dialog, if it can't.
+fn App.size_fault(a: App, w: str, h: str) -> Option<str> {
+    let (nw, nh) = (whole_number(w) ?? 0i64, whole_number(h) ?? 0i64)
+    if nw < 1 || nh < 1 || nw > pix.MAX_SIDE || nh > pix.MAX_SIDE { return .Some("Each side has to be a whole number from 1 to ${pix.MAX_SIDE}.") }
+    if !pix.size_ok(nw, nh) { return .Some("That's more than ${pix.MAX_PIXELS / 1_000_000} million pixels.") }
+    if a.dialog is .New { .. } || a.doc.can_be(nw, nh) { return .None }
+    .Some("With ${a.doc.layers.len()} layers that's too large to save.")
+}
+
+/// The size in the dialog, if the document can have it and doesn't already.
+fn App.size_asked(a: App) -> Option<(i64, i64)> {
+    let (w, h) = match a.dialog {
+        .Canvas { w, h, .. } => new_size(w, h)?
+        .Sprite { w, h, .. } => new_size(w, h)?
+        _ => return .None
+    }
+    if (w == a.doc.w && h == a.doc.h) || !a.doc.can_be(w, h) { .None } else { .Some((w, h)) }
+}
+
+/// Does what the dialog says. False if that's nothing.
+fn App.apply_size(mut a: App) -> bool {
+    let .Some((w, h)) = a.size_asked() else { return false }
+    if a.dialog is .Canvas { at, .. } { a.doc.resize_canvas(w, h, at) } else { a.doc.resize_sprite(w, h) }
+}
+
+fn App.trim(mut a: App) {
+    if a.tools.active() || a.is_typing() { return }
+    let used = a.doc.used()
+    if used.is_empty() { return a.say("The image is empty, so there's nothing to trim.", false) }
+    let hidden = a.doc.hides_outside(used)
+    if !a.doc.trim(used) { return a.say("There are no empty edges to trim.", false) }
+    a.say("Trimmed to ${a.doc.w} × ${a.doc.h}.${if hidden { " A hidden layer was cut too." } else { "" }}", false)
+}
+
+fn App.crop(mut a: App) {
+    if a.tools.active() || a.is_typing() || a.doc.selection.is_empty() { return }
+    if a.doc.crop() { a.say("Cropped to ${a.doc.w} × ${a.doc.h}.", false) } else { a.say("The selection reaches every edge, so there's nothing to crop.", false) }
+}
+
+/// Keeps the picture in place on the screen when the document gets another size, and shows all of it again if it did before.
+fn App.follow_size(mut a: App, s: pix.Shift) {
+    a.view.follow(s, a.doc.w, a.doc.h)
+    // What's left can be somewhere else than where the user was looking.
+    if !a.view.shows(a.doc.w, a.doc.h) { a.fitted = true }
+    if a.fitted {
+        a.view.ease_fit(a.doc.w, a.doc.h, FIT_PAD * a.scale)
+        // A scaled picture is about as large on the screen as it was, and only its pixels aren't.
+        if s.across != 1.0 || s.down != 1.0 { a.view.settle() }
+    }
+    // A line from the end of the last stroke would start somewhere else now.
+    a.tools.forget_stroke()
 }
 
 // ---- Several layers

@@ -82,6 +82,26 @@ pub fn View.resize(mut v: View, w: f64, h: f64) {
     v.h = h
 }
 
+/// Goes along with an image that is `iw` by `ih` after a change of size. Its pixels stay where they are if only its edges
+/// moved. If it was scaled, its part nearest to the middle of the canvas area stays.
+pub fn View.follow(mut v: View, s: Shift, iw: i64, ih: i64) {
+    let (was_w, was_h) = (iw.to_f64() / s.across, ih.to_f64() / s.down)
+    v.at = v.at.follow(s, was_w, was_h, v.w * 0.5, v.h * 0.5)
+    v.to = v.to.follow(s, was_w, was_h, v.w * 0.5, v.h * 0.5)
+}
+
+fn Pose.follow(p: Pose, s: Shift, was_w: f64, was_h: f64, cx: f64, cy: f64) -> Pose {
+    // How far the point that stays is from the corner.
+    let dx = std.num.clamp(cx - p.x, 0.0f64, was_w * p.zoom)
+    let dy = std.num.clamp(cy - p.y, 0.0f64, was_h * p.zoom)
+    Pose { zoom: p.zoom, x: p.x - s.x * p.zoom - dx * (s.across - 1.0), y: p.y - s.y * p.zoom - dy * (s.down - 1.0) }
+}
+
+/// Whether some of an `iw` by `ih` image is in the canvas area once the easing is over.
+pub fn View.shows(v: View, iw: i64, ih: i64) -> bool {
+    v.to.x < v.w && v.to.y < v.h && v.to.x + iw.to_f64() * v.to.zoom > 0.0 && v.to.y + ih.to_f64() * v.to.zoom > 0.0
+}
+
 /// Moves the easing on by `seconds`. The path doesn't depend on the frame rate.
 pub fn View.advance(mut v: View, seconds: f64) {
     if !v.moving() || !(seconds > 0.0) { return }

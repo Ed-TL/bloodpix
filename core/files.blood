@@ -19,7 +19,23 @@ priv const MAGIC: u32 = 0x58504b56u32
 priv const VERSION: u16 = 3u16
 priv const LOCKED: u16 = 1u16
 priv const MAX_NAME: u64 = 255u64
+/// How large a whole project file may be. vkpix has the same limit.
 pub const MAX_FILE_BYTES: u64 = 536_870_912u64
+/// What a file has besides its layers, with the largest palette, and what a layer has besides its pixels, without its name.
+priv const HEAD_BYTES: u64 = 1072u64
+priv const LAYER_BYTES: u64 = 14u64
+
+/// Whether a project of this size fits in a file whatever its layers are called.
+fn fits_file(w: i64, h: i64, layers: u64) -> bool {
+    HEAD_BYTES + ((w * h * 4).to_u64() + LAYER_BYTES + MAX_NAME) * layers <= MAX_FILE_BYTES
+}
+
+/// How large the project file of `d` is.
+fn file_size(d: Document) -> u64 {
+    let n = HEAD_BYTES - (MAX_PALETTE - d.palette.len()) * 4u64
+    for l in d.layers { n += (d.w * d.h * 4).to_u64() + LAYER_BYTES + short_name(l.name, MAX_NAME).len() }
+    n
+}
 
 /// The first `max` bytes of `name`, or a few less rather than half a character.
 fn short_name(name: str, max: u64) -> str {
@@ -34,8 +50,9 @@ pub fn Project.to_bytes(p: Project) -> Vec<u8> fails { BadFile } { project_bytes
 /// A project file of a document that stays open.
 pub fn project_bytes(d: Document, fg: Color, bg: Color, grid: bool, time_ms: u64) -> Vec<u8> fails { BadFile } {
     let size = (d.w * d.h * 4).to_u64()
-    if size * d.layers.len() > MAX_FILE_BYTES { fail BadFile { why: "The layers are too large to save in one project." } }
-    let b = std.bytes.Bytes.with_capacity(size * d.layers.len() + 4096u64 + d.layers.len() * 271u64)
+    let whole = file_size(d)
+    if whole > MAX_FILE_BYTES { fail BadFile { why: "The layers are too large to save in one project." } }
+    let b = std.bytes.Bytes.with_capacity(whole)
     b.push_u32_le(MAGIC)
     b.push_u16_le(VERSION)
     b.push_u16_le(0u16)

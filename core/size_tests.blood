@@ -1,0 +1,219 @@
+/// Another size for the whole document.
+namespace pix
+
+/// A document whose pixels all differ: two layers of `w` by `h`.
+fn numbered(w: i64, h: i64) -> Document {
+    let d = Document.new(w, h)
+    let _ = d.add_layer()
+    for l in 0u64..2u64 {
+        for i in 0u64..(w * h).to_u64() { d.layers[l].image.px[i] = 0xff000000u32 + l.to_u32() * 0x10000u32 + i.to_u32() }
+    }
+    d.history = History {}
+    d.mark_saved()
+    d
+}
+
+/// The document's size, layers and selection, for telling whether undo brings it all back.
+fn sized(d: Document) -> str { "${d.w}x${d.h} ${d.selection.area} ${d.selection.count} ${all_of(d)}" }
+
+fn trimmed(mut d: Document) -> bool {
+    let r = d.used()
+    d.trim(r)
+}
+
+fn looks(d: Document) -> str { "${d.w}x${d.h} ${all_of(d)}" }
+
+fn assert_resized(mut d: Document, label: str, was: str) {
+    let now = sized(d)
+    assert d.history.undo.len() == 1u64 && d.history.undo_label() == .Some(label.clone()) && d.selection.is_empty()
+    for _ in 0i64..2 {
+        assert d.undo() && sized(d) == was && !d.dirty() && d.history.undo.is_empty()
+        assert d.redo() && sized(d) == now && d.dirty()
+    }
+}
+
+const SIDES: [Pivot; 9] = [
+    Pivot { x: 0, y: 0 }, Pivot { x: 1, y: 0 }, Pivot { x: 2, y: 0 },
+    Pivot { x: 0, y: 1 }, Pivot { x: 1, y: 1 }, Pivot { x: 2, y: 1 },
+    Pivot { x: 0, y: 2 }, Pivot { x: 1, y: 2 }, Pivot { x: 2, y: 2 },
+]
+
+test "a larger or smaller canvas keeps the pixels at the chosen side" {
+    for at in SIDES {
+        for (w, h) in [(9i64, 8i64), (2i64, 1i64), (9i64, 2i64), (4i64, 8i64), (1i64, 3i64)] {
+            let d = numbered(5, 4)
+            select_box(mut d, pt(1, 1), pt(2, 1))
+            let was = sized(d)
+            let old = d.clone()
+            assert d.resize_canvas(w, h, at) && d.w == w && d.h == h
+            // As vkpix has it: the middle is rounded towards the old corner.
+            let x = [0i64, (w - 5) / 2, w - 5][at.x.to_u64()]
+            let y = [0i64, (h - 4) / 2, h - 4][at.y.to_u64()]
+            for l in 0u64..2u64 {
+                assert d.layers[l].image.w == w && d.layers[l].image.px.len() == (w * h).to_u64()
+                for py in 0i64..h { for px in 0i64..w { assert d.layers[l].image.at(px, py) == old.layers[l].image.at(px - x, py - y) } }
+            }
+            assert_resized(mut d, "Canvas size", was)
+        }
+    }
+    let d = numbered(5, 4)
+    assert d.resize_canvas(2, 1, Pivot { x: 1, y: 1 }) && d.layers[0].image.px[0] == 0xff000000u32 + 6u32
+}
+
+test "scaling takes the pixel under the middle of each new one, on every layer" {
+    for (w, h) in [(10i64, 8i64), (15i64, 4i64), (5i64, 1i64), (2i64, 3i64), (1i64, 1i64), (7i64, 9i64)] {
+        let d = numbered(5, 4)
+        select_box(mut d, pt(0, 0), pt(1, 1))
+        let was = sized(d)
+        let old = d.clone()
+        assert d.resize_sprite(w, h)
+        for l in 0u64..2u64 {
+            for y in 0i64..h {
+                for x in 0i64..w { assert d.layers[l].image.at(x, y) == old.layers[l].image.at((2 * x + 1) * 5 / (2 * w), (2 * y + 1) * 4 / (2 * h)) }
+            }
+        }
+        assert_resized(mut d, "Sprite size", was)
+    }
+    // Twice as large and back changes nothing.
+    let d = numbered(5, 4)
+    let was = all_of(d)
+    assert d.resize_sprite(10, 8) && d.resize_sprite(5, 4) && all_of(d) == was
+}
+
+test "trimming goes by what shows, and cuts every layer" {
+    let d = Document.new(6, 5)
+    dot(mut d, 2, 1, INK)
+    dot(mut d, 4, 3, WHITE)
+    let _ = d.add_layer()
+    dot(mut d, 1, 4, RED)
+    d.set_visible(d.layers[1].id, false)
+    d.history = History {}
+    d.mark_saved()
+    let was = sized(d)
+    assert d.used() == Rect { x0: 2, y0: 1, x1: 5, y1: 4 } && d.hides_outside(d.used())
+    assert trimmed(mut d) && d.w == 3 && d.h == 3
+    assert d.layers[0].image.at(0, 0) == INK && d.layers[0].image.at(2, 2) == WHITE
+    assert d.layers[1].image.used().is_empty() && !d.layers[1].visible
+    assert_resized(mut d, "Trim", was)
+    // It's as tight as it gets.
+    assert !trimmed(mut d) && d.history.undo.len() == 1u64
+    let empty = Document.new(3, 3)
+    assert !trimmed(mut empty) && !empty.dirty()
+}
+
+test "the used part of an image is found from any side" {
+    let m = Image.new(7, 5)
+    assert m.used().is_empty()
+    for (x, y) in [(3i64, 2i64), (6i64, 2i64), (3i64, 4i64), (0i64, 3i64), (5i64, 0i64)] {
+        // A colour that's entirely clear doesn't count.
+        m.px[m.index(6, 4)] = 0x00ffffffu32
+        let was = m.used()
+        m.px[m.index(x, y)] = 0x01000000u32
+        assert m.used() == was.join(Rect { x0: x, y0: y, x1: x + 1, y1: y + 1 })
+    }
+    assert m.used() == m.bounds()
+}
+
+test "cropping keeps the box around the selection" {
+    let d = numbered(5, 4)
+    assert !d.crop()
+    d.select(Selection.whole(5, 4))
+    assert !d.crop() && !d.dirty() && !d.selection.is_empty()
+    d.select(Selection.from_runs([Run { y: 1, x0: 2, x1: 3 }, Run { y: 2, x0: 1, x1: 4 }], 5, 4))
+    let was = sized(d)
+    let old = d.clone()
+    assert d.crop() && d.w == 3 && d.h == 2
+    for l in 0u64..2u64 { for y in 0i64..2 { for x in 0i64..3 { assert d.layers[l].image.at(x, y) == old.layers[l].image.at(x + 1, y + 1) } } }
+    assert_resized(mut d, "Crop", was)
+}
+
+test "steps before and after a new size undo and redo as they were" {
+    let d = Document.new(6, 4)
+    let seen: Vec<str> = [looks(d)]
+    dot(mut d, 5, 3, RED)
+    seen.push(looks(d))
+    select_box(mut d, pt(3, 1), pt(5, 3))
+    assert d.crop()
+    seen.push(looks(d))
+    select_box(mut d, pt(1, 1), pt(2, 2))
+    d.move_selected(-1, -1)
+    seen.push(looks(d))
+    d.select(Selection {})
+    dot(mut d, 0, 0, BLUE)
+    seen.push(looks(d))
+    assert d.resize_canvas(5, 6, Pivot { x: 2, y: 2 })
+    seen.push(looks(d))
+    select_box(mut d, pt(2, 3), pt(3, 4))
+    d.delete_selected()
+    seen.push(looks(d))
+    assert d.resize_sprite(10, 6)
+    seen.push(looks(d))
+    let steps = d.history.undo.len()
+    assert steps + 1u64 == seen.len()
+    for _ in 0i64..2 {
+        for i in 0u64..steps { assert d.undo() && looks(d) == seen[steps - 1u64 - i] }
+        assert !d.undo() && !d.dirty() && d.w == 6
+        for i in 0u64..steps { assert d.redo() && looks(d) == seen[i + 1u64] }
+        assert !d.redo() && d.w == 10
+    }
+}
+test "sizes that can't be are refused, and nothing changes during a stroke" {
+    let d = numbered(5, 4)
+    let was = sized(d)
+    for (w, h) in [(5i64, 4i64), (0i64, 4i64), (5i64, -1i64), (MAX_SIDE + 1, 4i64), (MAX_SIDE, MAX_SIDE)] {
+        assert !d.resize_canvas(w, h, Pivot { x: 0, y: 0 }) && !d.resize_sprite(w, h)
+    }
+    d.begin_stroke("Pencil")
+    d.select(Selection.whole(2, 2))
+    assert !d.resize_canvas(9, 9, Pivot { x: 0, y: 0 }) && !d.resize_sprite(9, 9) && !trimmed(mut d) && !d.crop()
+    d.cancel_stroke()
+    assert sized(d) == was && !d.dirty() && d.take_shift() is .None
+    // Two layers of 64 million pixels fit in a project, and three don't.
+    assert d.can_be(8000, 8000)
+    let _ = d.add_layer()
+    assert !d.can_be(8000, 8000) && d.can_be(8000, 5000) && d.can_be(5, 3)
+}
+
+test "a new size says where the picture went" {
+    let d = numbered(4, 4)
+    assert d.resize_canvas(8, 6, Pivot { x: 1, y: 2 })
+    assert d.take_shift() == .Some(Shift { x: 2.0, y: 2.0 }) && d.take_shift() is .None
+    assert d.undo() && d.take_shift() == .Some(Shift { x: -2.0, y: -2.0 })
+    assert d.redo() && d.take_shift() == .Some(Shift { x: 2.0, y: 2.0 })
+    assert d.resize_sprite(16, 3) && d.take_shift() == .Some(Shift { across: 2.0, down: 0.5 })
+    assert d.undo() && d.take_shift() == .Some(Shift { across: 0.5, down: 2.0 })
+    select_box(mut d, pt(3, 1), pt(4, 3))
+    assert d.crop() && d.take_shift() == .Some(Shift { x: -3.0, y: -1.0 })
+}
+
+test "a resized document keeps the old images only while it needs them" {
+    let d = numbered(10, 10)
+    assert d.resize_sprite(20, 20) && d.history.used >= 800u64 && d.history.used < 1200u64
+    assert d.undo() && d.history.used < 400u64
+    assert d.redo() && d.history.used >= 800u64
+    // The newest step stays also when it's larger than the limit.
+    d.history.set_budget(10u64)
+    assert d.history.undo.len() == 1u64 && d.undo() && d.w == 10
+}
+
+test "a size that's allowed can be saved, and the file has the size it's said to have" {
+    let d = numbered(5, 4)
+    d.rename(d.layers[0].id, "Ääni")
+    d.set_palette([RED, BLUE, INK], "Palette")
+    for _ in 0i64..2 {
+        assert project_bytes(d, INK, WHITE, true, 77u64)?.len() == file_size(d)
+        let _ = d.add_layer()
+        d.rename(d.layers[d.active].id, "0123456789".repeat(40u64))
+    }
+    // Eight layers of 4096 by 4096 are 512 MB without the rest of the file, and that's all a file may have.
+    let e = Document.new(4, 4)
+    for _ in 0i64..7 { let _ = e.add_layer() }
+    assert !e.can_be(4096, 4096) && e.can_be(4096, 4095)
+}
+
+test "a resized document is saved and read back" {
+    let d = numbered(5, 4)
+    assert d.resize_canvas(7, 3, Pivot { x: 1, y: 1 })
+    let p = Project.from_bytes(project_bytes(d, INK, WHITE, false, 0u64)?)?
+    assert p.doc.w == 7 && p.doc.h == 3 && bytes_of(p.doc.layers[1].image) == bytes_of(d.layers[1].image)
+}

@@ -1,0 +1,397 @@
+/// The Image menu: canvas and sprite size, trimming and cropping, driven by the messages the window sends.
+namespace bloodpix
+
+/// What the open dialog shows, a space between the fields.
+fn typed_in(a: App) -> str {
+    match a.dialog {
+        .New { w, h } => "$w $h"
+        .Canvas { w, h, .. } => "$w $h"
+        .Sprite { w, h, percent } => "$w $h $percent"
+        _ => ""
+    }
+}
+
+/// Where the corner of an image pixel is on the screen.
+fn seen_at(a: App, x: i64, y: i64) -> (f64, f64) { (a.view.to.x + x.to_f64() * a.view.to.zoom, a.view.to.y + y.to_f64() * a.view.to.zoom) }
+
+test "the canvas gets the typed size, and the picture stays at the chosen side" {
+    let a = editor(1.0)
+    drag(mut a, .Left, (3, 4), (3, 4), NONE)
+    send(mut a, .CanvasSize)
+    assert a.dialog == .Canvas { w: "40", h: "30", at: pix.Pivot { x: 0, y: 0 } }
+    // It has that size already.
+    send(mut a, .Resize)
+    assert a.dialog.has_size() && a.doc.history.undo.len() == 1u64
+    send(mut a, .NewWidth { text: "48" })
+    send(mut a, .NewHeight { text: "20" })
+    send(mut a, .SetAnchor { at: pix.Pivot { x: 1, y: 2 } })
+    assert typed_in(a) == "48 20"
+    send(mut a, .Resize)
+    assert a.dialog is .Closed && a.doc.w == 48 && a.doc.h == 20
+    assert a.doc.history.undo_label() == .Some("Canvas size")
+    send(mut a, .Undo)
+    assert a.doc.w == 40 && a.doc.h == 30 && a.doc.pixel(3, 4) == a.tools.fg
+    send(mut a, .Redo)
+    assert a.doc.w == 48 && a.doc.pixel(7, 0) == pix.CLEAR
+}
+
+test "the dialog says what each side gets or loses" {
+    let d = pix.Document.new(40, 30)
+    for (w, h, x, y, want) in [
+        (40i64, 30i64, 0i64, 0i64, "The canvas is 40 × 30 now."),
+        (48i64, 30i64, 0i64, 0i64, "Pixels: right +8"),
+        (48i64, 30i64, 2i64, 0i64, "Pixels: left +8"),
+        (47i64, 21i64, 1i64, 1i64, "Pixels: left +3, right +4, top −4, bottom −5"),
+        (10i64, 31i64, 2i64, 2i64, "Pixels: left −30, top +1"),
+    ] {
+        assert edges_text(d, (w, h), pix.Pivot { x, y }) == want
+    }
+}
+
+test "the sides and the percentage follow each other while the proportions are kept" {
+    let a = editor(1.0)
+    send(mut a, .SpriteSize)
+    assert typed_in(a) == "40 30 100"
+    for (msg, want) in [
+        (Msg.NewWidth { text: "80" }, "80 60 200"),
+        (Msg.NewHeight { text: "15" }, "20 15 50"),
+        (Msg.NewPercent { text: "300" }, "120 90 300"),
+        (Msg.NewPercent { text: "12,5" }, "5 4 12,5"),
+        (Msg.NewPercent { text: "0.1" }, "1 1 0.1"),
+        (Msg.NewWidth { text: "41" }, "41 31 102.5"),
+        // While something is half typed, the other side waits.
+        (Msg.NewWidth { text: "" }, " 31 "),
+        (Msg.NewWidth { text: "1" }, "1 1 2.5"),
+        (Msg.SetKeepSides { on: false }, "1 1 2.5"),
+        (Msg.NewHeight { text: "90" }, "1 90 2.5"),
+        (Msg.NewWidth { text: "40" }, "40 90 100"),
+        (Msg.SetKeepSides { on: true }, "40 30 100"),
+        (Msg.NewPercent { text: "50" }, "20 15 50"),
+    ] {
+        send(mut a, msg.clone())
+        assert typed_in(a) == want
+    }
+    send(mut a, .Resize)
+    assert a.doc.w == 20 && a.doc.h == 15 && a.doc.history.undo_label() == .Some("Sprite size")
+    // The choice is remembered, the size isn't.
+    send(mut a, .SetKeepSides { on: false })
+    send(mut a, .SpriteSize)
+    assert typed_in(a) == "20 15 100" && !a.keep_sides
+}
+
+test "a percentage is rounded as it's written, and written so that it gives the same size" {
+    for (side, percent, want) in [(50i64, 29.0f64, 15i64), (50i64, 57.0f64, 29i64), (100i64, 29.0f64, 29i64), (40i64, 12.5f64, 5i64), (1000i64, 0.1f64, 1i64), (3i64, 0.0f64, 0i64)] {
+        assert part_of(side, percent) == want
+    }
+    for (n, whole, want) in [(1i64, 1000i64, "0.1"), (1i64, 8192i64, "0.01"), (1i64, 30_000i64, "0.01"), (1i64, 3i64, "33.33"), (80i64, 40i64, "200"), (0i64, 40i64, "0"), (99_999i64, 1i64, "9999900")] {
+        assert percent_of(n, whole) == want
+    }
+    for whole in [1i64, 3i64, 17i64, 320i64, 1000i64, 4999i64] {
+        for n in 1i64..200 { if n * 100 / whole < 90_000 { assert part_of(whole, number(percent_of(n, whole)) ?? 0.0) == n } }
+    }
+}
+
+test "a size that can't be is explained, and changes nothing" {
+    let a = layered(3u64, 0u64)
+    send(mut a, .SpriteSize)
+    for (w, h, want) in [
+        ("", "30", "Each side"), ("0", "30", "Each side"), ("8193", "1", "Each side"), ("4x", "30", "Each side"), ("123456", "30", "Each side"),
+        ("8192", "8192", "That's more than 64 million"), ("8000", "8000", "With 3 layers"),
+    ] {
+        a.dialog = .Sprite { w: w.clone(), h: h.clone(), percent: "" }
+        assert a.size_fault(w, h) is .Some(f) && f.starts_with(want)
+        send(mut a, .Resize)
+        assert a.doc.w == 40 && a.dialog.has_size()
+        a.dialog = .Canvas { w: w.clone(), h: h.clone(), at: pix.Pivot {} }
+        send(mut a, .Resize)
+        assert a.doc.w == 40 && a.dialog.has_size()
+    }
+    for bad in ["", "x", "0", "-20", "9999999"] {
+        send(mut a, .SpriteSize)
+        send(mut a, .NewPercent { text: bad.clone() })
+        assert a.size_asked() is .None
+    }
+    // A new image has just one layer.
+    a.dialog = .New { w: "8000", h: "8000" }
+    assert a.size_fault("8000", "8000") is .None && a.size_fault("8000", "7000") is .None
+    assert a.doc.history.undo.is_empty()
+}
+
+test "trimming and cropping say what came of it" {
+    let a = editor(1.0)
+    for (msg, want) in [(Msg.Trim, "The image is empty, so there's nothing to trim."), (Msg.Crop, "")] {
+        a.notice = .None
+        send(mut a, msg.clone())
+        assert (if a.notice is .Some(n) { n.text.clone() } else { "" }) == want && !a.doc.dirty()
+    }
+    drag(mut a, .Left, (3, 4), (9, 4), NONE)
+    send(mut a, .Trim)
+    assert a.doc.w == 7 && a.doc.h == 1 && a.notice is .Some(n) && n.text == "Trimmed to 7 × 1."
+    send(mut a, .Trim)
+    assert a.notice is .Some(n) && n.text == "There are no empty edges to trim."
+    send(mut a, .Undo)
+    assert a.notice is .None
+    // Something that nobody sees is lost as well.
+    send(mut a, .AddLayer)
+    drag(mut a, .Left, (20, 20), (20, 20), NONE)
+    send(mut a, .ShowLayer { id: a.doc.layers[1].id, visible: false })
+    send(mut a, .Trim)
+    assert a.doc.w == 7 && a.notice is .Some(n) && n.text == "Trimmed to 7 × 1. A hidden layer was cut too."
+    send(mut a, .Undo)
+
+    send(mut a, .SelectAll)
+    send(mut a, .Crop)
+    assert a.doc.w == 40 && a.notice is .Some(n) && n.text == "The selection reaches every edge, so there's nothing to crop."
+    a.tools.tool = .Select
+    drag(mut a, .Left, (0, 0), (0, 0), NONE)
+    send(mut a, .Deselect)
+    drag(mut a, .Left, (2, 3), (6, 8), NONE)
+    send(mut a, .Crop)
+    assert a.doc.w == 5 && a.doc.h == 6 && a.doc.selection.is_empty()
+    assert a.notice is .Some(n) && n.text == "Cropped to 5 × 6."
+}
+
+test "nothing gets another size in the middle of a stroke" {
+    let a = editor(1.0)
+    let (x, y) = middle_of(a, 3, 4)
+    send(mut a, .Down { button: .Left, x, y, mods: NONE })
+    for m in [Msg.CanvasSize, Msg.SpriteSize, Msg.Trim, Msg.Crop] {
+        send(mut a, m.clone())
+        assert a.dialog is .Closed && a.doc.w == 40 && a.tools.active()
+    }
+}
+
+test "the picture stays in place on the screen when only the edges move" {
+    let a = editor(1.0)
+    drag(mut a, .Left, (3, 4), (9, 4), NONE)
+    let place = seen_at(a, 3, 4)
+    send(mut a, .Trim)
+    assert seen_at(a, 0, 0) == place && a.view.at == a.view.to
+    send(mut a, .Undo)
+    assert seen_at(a, 3, 4) == place
+    send(mut a, .Redo)
+    send(mut a, .CanvasSize)
+    send(mut a, .NewWidth { text: "17" })
+    send(mut a, .SetAnchor { at: pix.Pivot { x: 2, y: 0 } })
+    send(mut a, .Resize)
+    assert seen_at(a, 10, 0) == place && a.view.to.zoom == 4.0
+}
+
+test "a scaled picture keeps its middle on the screen" {
+    let a = editor(1.0)
+    // Pixel 20, 15 is in the middle of the canvas area.
+    a.view.at = pix.Pose { zoom: 4.0, x: 300.0 - 80.0, y: 200.0 - 60.0 }
+    a.view.to = a.view.at
+    send(mut a, .SpriteSize)
+    send(mut a, .NewPercent { text: "200" })
+    send(mut a, .Resize)
+    assert a.doc.w == 80 && a.view.to.zoom == 4.0 && seen_at(a, 40, 30) == (300.0f64, 200.0f64)
+    send(mut a, .Undo)
+    assert a.doc.w == 40 && seen_at(a, 20, 15) == (300.0f64, 200.0f64)
+}
+
+test "a picture that's beside the middle doesn't leave the screen when it's scaled" {
+    let a = editor(1.0)
+    // Its left edge is 50 pixels to the right of the middle.
+    a.view.at = pix.Pose { zoom: 4.0, x: 350.0, y: 150.0 }
+    a.view.to = a.view.at
+    send(mut a, .SpriteSize)
+    send(mut a, .NewPercent { text: "800" })
+    send(mut a, .Resize)
+    assert a.doc.w == 320 && a.view.to.x == 350.0 && a.view.to.zoom == 4.0 && !a.fitted
+    send(mut a, .Undo)
+    assert a.view.to.x == 350.0 && a.view.to.y == 150.0
+}
+
+test "what's left of a picture comes into view if it's somewhere else" {
+    let a = editor(1.0)
+    drag(mut a, .Left, (38, 28), (39, 29), NONE)
+    // Close up on the empty corner.
+    a.view.at = pix.Pose { zoom: 64.0, x: 0.0, y: 0.0 }
+    a.view.to = a.view.at
+    send(mut a, .Trim)
+    assert a.doc.w == 2 && a.fitted && a.view.shows(2, 2)
+}
+
+test "an image that fits the window still does with its new size" {
+    let a = editor(1.0)
+    drag(mut a, .Left, (3, 4), (9, 8), NONE)
+    a.fitted = true
+    a.view.fit(40, 30, FIT_PAD)
+    let place = seen_at(a, 3, 4)
+    send(mut a, .Trim)
+    // It eases there from where it was.
+    assert a.fitted && a.view.moving() && (a.view.at.x, a.view.at.y) == place
+    let want = pix.View { w: a.view.w, h: a.view.h }
+    want.fit(a.doc.w, a.doc.h, FIT_PAD)
+    assert a.view.to == want.to
+    send(mut a, .SpriteSize)
+    send(mut a, .NewPercent { text: "400" })
+    send(mut a, .Resize)
+    want.fit(a.doc.w, a.doc.h, FIT_PAD)
+    assert !a.view.moving() && a.view.at == want.at
+}
+
+test "a line doesn't go on from a place the picture has left" {
+    let a = editor(1.0)
+    drag(mut a, .Left, (3, 4), (9, 4), NONE)
+    send(mut a, .CanvasSize)
+    send(mut a, .NewWidth { text: "50" })
+    send(mut a, .SetAnchor { at: pix.Pivot { x: 2, y: 0 } })
+    send(mut a, .Resize)
+    let painted: i64 = 0
+    drag(mut a, .Left, (20, 20), (20, 20), ui.Mods { shift: true })
+    for y in 0i64..30 { for x in 0i64..50 { if a.doc.pixel(x, y) == a.tools.fg { painted += 1 } } }
+    assert painted == 8
+}
+
+/// Lets a second go by, from second `at` on. What fades in takes the keyboard only after a while.
+fn wait(mut scene: ui.Scene<Msg>, mut a: App, mut sh: ui.FakeShell, at: u64) {
+    for i in 0u64..5u64 {
+        scene.input_with(mut a, .Tick { now_ns: at * 1_000_000_000u64 + i * 200_000_000u64 }, paint, act)
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    }
+}
+
+/// Types into the field that has the keyboard.
+fn type_in(mut scene: ui.Scene<Msg>, mut a: App, mut sh: ui.FakeShell, text: str) {
+    for i in 0u64..text.len() { scene.input_with(mut a, .Commit { text: text[i..i + 1u64].clone() }, paint, act) }
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+}
+
+test "typing replaces the number that was there, in each field" {
+    let a = editor(1.0)
+    let scene = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    wait(mut scene, mut a, mut sh, 1u64)
+    ui.dispatch_with(mut scene, mut a, .SpriteSize, paint, act)
+    wait(mut scene, mut a, mut sh, 2u64)
+    type_in(mut scene, mut a, mut sh, "80")
+    assert typed_in(a) == "80 60 200"
+    scene.input_with(mut a, .Key { key: .Tab }, paint, act)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    type_in(mut scene, mut a, mut sh, "15")
+    assert typed_in(a) == "20 15 50"
+    scene.input_with(mut a, .Key { key: .Tab }, paint, act)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    type_in(mut scene, mut a, mut sh, "300")
+    assert typed_in(a) == "120 90 300"
+    scene.input_with(mut a, .Key { key: .Backspace }, paint, act)
+    assert typed_in(a) == "12 9 30"
+    scene.close()
+}
+
+test "the dialog for a new image has its numbers also when it comes after a save" {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, native.Dialogs, FakeClipboard } {
+        let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
+        defer dir.close_quiet()
+        let a = editor(1.0)
+        drag(mut a, .Left, (3, 4), (3, 4), NONE)
+        a.path = .Some(dir.join("cat.vkpx")?)
+        send(mut a, .Ask { next: .New })
+        assert a.dialog is .Unsaved { .. } && !a.size_ready
+        send(mut a, .SaveFirst)
+        assert a.do_pending() && a.dialog.has_size() && a.size_fields.width.value == "40" && a.size_fields.width.selected() == "40"
+        send(mut a, .SizeOpen)
+        assert a.size_ready
+        send(mut a, .CloseDialog)
+        assert !a.size_ready && a.size_fields.width.value == ""
+    }
+}
+
+fn dialog_part(name: str) -> ui.Id { ui.key("window").child("dialog").child("center").child("card").child(name) }
+
+test "each menu opens under its button, and its button is found again there" {
+    let a = editor(1.0)
+    let scene = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    for (menu, name) in [(Menu.File, "File"), (Menu.Edit, "Edit"), (Menu.Select, "Select"), (Menu.Image, "Image"), (Menu.Layer, "Layer"), (Menu.View, "View")] {
+        let id = ui.key("window").child("frame").child("top").child("menus").child(name)
+        click(mut scene, mut a, mut sh, id)
+        assert a.menu == menu
+        let list = scene.rect_of(ui.key("window").child("menu").child("frame").child("list")) ?? ui.Rect.zero()
+        let button = scene.rect_of(id) ?? ui.Rect.zero()
+        assert (list.x - button.x).abs() < 1.0
+        assert menu_under(button.x + 1.0, button.y + 4.0) == .Some(menu) && menu_under(button.x + button.w - 1.0, button.y + 4.0) == .Some(menu)
+        scene.input_with(mut a, .Key { key: .Escape }, paint, act)
+        assert a.menu is .Closed
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    }
+    scene.close()
+}
+
+test "the canvas gets another size with the mouse and the keyboard" {
+    let a = editor(1.0)
+    drag(mut a, .Left, (3, 4), (9, 4), NONE)
+    let scene = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    wait(mut scene, mut a, mut sh, 1u64)
+    click(mut scene, mut a, mut sh, ui.key("window").child("frame").child("top").child("menus").child("Image"))
+    assert a.menu == .Image
+    click(mut scene, mut a, mut sh, ui.key("window").child("menu").child("frame").child("list").child("item").index(0u64).child("hit"))
+    assert a.menu is .Closed && typed_in(a) == "40 30"
+    wait(mut scene, mut a, mut sh, 2u64)
+    assert scene.focused() == new_width_id()
+    scene.input_with(mut a, .Commit { text: "64" }, paint, act)
+    assert typed_in(a) == "64 30"
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    click(mut scene, mut a, mut sh, dialog_part("anchor").child("at").index(1u64).index(2u64).child("hit"))
+    assert a.dialog == .Canvas { w: "64", h: "30", at: pix.Pivot { x: 2, y: 1 } }
+    // The keyboard is back in the field, so Enter doesn't press the dot again.
+    assert scene.focused() == new_width_id()
+    scene.input_with(mut a, .Key { key: .Enter }, paint, act)
+    assert a.dialog is .Closed && a.doc.w == 64 && a.doc.pixel(27, 4) == a.tools.fg
+    wait(mut scene, mut a, mut sh, 3u64)
+    assert scene.focused() == canvas_id()
+    scene.close()
+}
+
+test "Enter works right after a click on a preset or the checkbox" {
+    let a = editor(1.0)
+    let scene = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
+    let sh = ui.FakeShell {}
+    wait(mut scene, mut a, mut sh, 1u64)
+    ui.dispatch_with(mut scene, mut a, .SpriteSize, paint, act)
+    wait(mut scene, mut a, mut sh, 2u64)
+    click(mut scene, mut a, mut sh, dialog_part("presets").child("200 %"))
+    assert typed_in(a) == "80 60 200" && scene.focused() == new_width_id()
+    scene.input_with(mut a, .Key { key: .Enter }, paint, act)
+    assert a.doc.w == 80 && a.doc.h == 60 && a.dialog is .Closed
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    a.doc.mark_saved()
+    ui.dispatch_with(mut scene, mut a, .Ask { next: .New }, paint, act)
+    wait(mut scene, mut a, mut sh, 4u64)
+    click(mut scene, mut a, mut sh, dialog_part("presets").child("16"))
+    // The same number again, with the caret after it: it's still replaced.
+    type_in(mut scene, mut a, mut sh, "64")
+    assert typed_in(a) == "64 16"
+    click(mut scene, mut a, mut sh, dialog_part("presets").child("64"))
+    type_in(mut scene, mut a, mut sh, "32")
+    assert typed_in(a) == "32 64"
+    click(mut scene, mut a, mut sh, dialog_part("presets").child("16"))
+    scene.input_with(mut a, .Key { key: .Enter }, paint, act)
+    assert a.doc.w == 16 && a.doc.h == 16 && a.dialog is .Closed
+    scene.close()
+}
+
+test "shortcuts don't reach the image while a dialog is open" {
+    let a = layered(2u64, 1u64)
+    let scene = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    for open in [Msg.CanvasSize, Msg.SpriteSize, Msg.Ask { next: .New }] {
+        ui.dispatch_with(mut scene, mut a, open.clone(), paint, act)
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+        scene.input_with(mut a, .Key { key: letter(109u32), mods: ui.Mods { cmd: true } }, paint, act)
+        assert a.doc.layers.len() == 2u64
+        scene.input_with(mut a, .Key { key: .Escape }, paint, act)
+        assert a.dialog is .Closed
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    }
+    scene.input_with(mut a, .Key { key: letter(109u32), mods: ui.Mods { cmd: true } }, paint, act)
+    assert a.doc.layers.len() == 1u64
+    scene.close()
+}

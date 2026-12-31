@@ -24,6 +24,9 @@ pub enum Action {
     Props { layer: u64, before: LayerProps, after: LayerProps }
     /// Turns a layer over: left to right if `across`, or else upside down. Doing it again undoes it.
     Flip { layer: u64, across: bool }
+    /// Gives the document another size. `held` has the images from before while it has that size, and `selection` is what
+    /// was selected then. Nothing is selected afterwards.
+    Resize { w: i64, h: i64, how: Fitting, selection: Selection, held: Vec<Image> }
     /// Several actions as one step, in the order they're done.
     Many { parts: Vec<Action> }
 }
@@ -56,8 +59,15 @@ pub fn Action.bytes(a: Action) -> u64 {
         .Move { .. } => 0u64
         .Props { before, after, .. } => before.name.len() + after.name.len()
         .Flip { .. } => 0u64
+        .Resize { selection, held, .. } => selection.bytes() + image_bytes(held)
         .Many { parts } => all_bytes(parts)
     }
+}
+
+fn image_bytes(images: [Image]) -> u64 {
+    let n: u64 = 0
+    for m in images { n += m.px.len() * 4u64 }
+    n
 }
 
 fn all_bytes(parts: [Action]) -> u64 {

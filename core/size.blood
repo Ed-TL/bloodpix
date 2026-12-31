@@ -1,0 +1,163 @@
+/// Another size for the whole document: a larger or smaller canvas, all layers scaled, and cutting off what isn't needed.
+namespace pix
+
+/// How the layers get their new size.
+@derive(Copy, Eq, Show)
+pub enum Fitting {
+    /// Their pixels stay as they are, and the old top left corner comes to `x`, `y`. What's outside is cut off.
+    Place { x: i64, y: i64 }
+    /// They're scaled, by taking the nearest pixels.
+    Stretch
+}
+
+/// Where the picture went when the document last changed size: what was at `px`, `py` is at `x + px * across`,
+/// `y + py * down`.
+@derive(Copy, Eq, Show)
+pub struct Shift { x: f64 = 0.0, y: f64 = 0.0, across: f64 = 1.0, down: f64 = 1.0 }
+
+/// Says how the picture moved if the document has changed size since the last call.
+pub fn Document.take_shift(mut d: Document) -> Option<Shift> { std.mem.replace(mut d.shift, .None) }
+
+/// The canvas of another size, `w` by `h`: how far the picture's top left corner moves if it stays at the side or corner `at`.
+pub fn Document.offset(d: Document, w: i64, h: i64, at: Pivot) -> (i64, i64) { ((w - d.w) * at.x / 2, (h - d.h) * at.y / 2) }
+
+/// Whether the document may have this size. All layers together have to fit in a project file, unless they get smaller.
+pub fn Document.can_be(d: Document, w: i64, h: i64) -> bool {
+    size_ok(w, h) && (w * h <= d.w * d.h || fits_file(w, h, d.layers.len()))
+}
+
+/// Makes the canvas larger or smaller as one undo step. The picture stays at the side or corner `at`. False if the size is
+/// the same or not possible.
+pub fn Document.resize_canvas(mut d: Document, w: i64, h: i64, at: Pivot) -> bool {
+    let (x, y) = d.offset(w, h, at)
+    d.resize("Canvas size", w, h, .Place { x, y })
+}
+
+/// Scales every layer as one undo step. False if the size is the same or not possible.
+pub fn Document.resize_sprite(mut d: Document, w: i64, h: i64) -> bool { d.resize("Sprite size", w, h, .Stretch) }
+
+/// Cuts off what's outside `used`, which `Document.used` gives, as one undo step. False if that's nothing, or if all of the
+/// document is clear.
+pub fn Document.trim(mut d: Document, used: Rect) -> bool { d.cut_to("Trim", used) }
+
+/// Cuts everything off that isn't in the box around the selection, as one undo step. False if that's nothing.
+pub fn Document.crop(mut d: Document) -> bool {
+    let r = d.selection.area
+    d.cut_to("Crop", r)
+}
+
+fn Document.cut_to(mut d: Document, move label: str, r: Rect) -> bool {
+    !r.is_empty() && d.resize(move label, r.w(), r.h(), .Place { x: -r.x0, y: -r.y0 })
+}
+
+/// The box around the pixels of the visible layers that aren't clear.
+pub fn Document.used(d: Document) -> Rect {
+    let r = Rect {}
+    for l in d.layers { if l.visible { r = r.join(l.image.used()) } }
+    r
+}
+
+/// Whether a hidden layer has something outside `r`.
+pub fn Document.hides_outside(d: Document, r: Rect) -> bool {
+    for l in d.layers {
+        if !l.visible {
+            let u = l.image.used()
+            if u.common(r) != u { return true }
+        }
+    }
+    false
+}
+
+fn Document.resize(mut d: Document, move label: str, w: i64, h: i64, how: Fitting) -> bool {
+    if d.drawing || (w == d.w && h == d.h) || !d.can_be(w, h) { return false }
+    d.end_edit()
+    let selection = d.selection.clone()
+    let held = d.refit(w, h, how)
+    d.history.push(move label, .Resize { w, h, how, selection: move selection, held: move held })
+    true
+}
+
+/// Gives the layers their new size and hands over the images they had. Nothing stays selected.
+fn Document.refit(mut d: Document, w: i64, h: i64, how: Fitting) -> Vec<Image> {
+    let next = Vec.with_capacity<Image>(d.layers.len())
+    for l in d.layers {
+        next.push(match how {
+            .Place { x, y } => l.image.placed(w, h, x, y)
+            .Stretch => l.image.stretched(w, h)
+        })
+    }
+    let (was_w, was_h) = (d.w, d.h)
+    let old = d.swap_images(move next)
+    d.put_selection(Selection {})
+    d.shift = .Some(match how {
+        .Place { x, y } => Shift { x: x.to_f64(), y: y.to_f64() }
+        .Stretch => Shift { across: w.to_f64() / was_w.to_f64(), down: h.to_f64() / was_h.to_f64() }
+    })
+    old
+}
+
+/// Takes `refit` back.
+fn Document.put_back(mut d: Document, move held: Vec<Image>, how: Fitting, selection: Selection) {
+    let (was_w, was_h) = (d.w, d.h)
+    let _ = d.swap_images(move held)
+    d.put_selection(selection.clone())
+    d.shift = .Some(match how {
+        .Place { x, y } => Shift { x: -x.to_f64(), y: -y.to_f64() }
+        .Stretch => Shift { across: d.w.to_f64() / was_w.to_f64(), down: d.h.to_f64() / was_h.to_f64() }
+    })
+}
+
+/// Gives each layer the image at its place in `next`, and hands over the ones they had.
+fn Document.swap_images(mut d: Document, move next: Vec<Image>) -> Vec<Image> {
+    let old = Vec.with_capacity<Image>(next.len())
+    let at: u64 = 0
+    for m in move next {
+        old.push(std.mem.replace(mut d.layers[at].image, move m))
+        at += 1u64
+    }
+    d.w = d.layers[0].image.w
+    d.h = d.layers[0].image.h
+    d.changed(.All)
+    old
+}
+
+/// A `w` by `h` image with this one's top left corner at `x`, `y`.
+fn Image.placed(m: Image, w: i64, h: i64, x: i64, y: i64) -> Image {
+    let out = Image.new(w, h)
+    let r = Rect { x0: x, y0: y, x1: x + m.w, y1: y + m.h }.clip(w, h)
+    for row in r.y0..r.y1 {
+        let from = m.index(r.x0 - x, row - y)
+        let to = out.index(r.x0, row)
+        let n = r.w().to_u64()
+        let _ = std.slice.copy_from(mut out.px.slice_mut(to, to + n), m.px[from..from + n])
+    }
+    out
+}
+
+/// The image scaled to `w` by `h`, by taking the nearest pixels.
+fn Image.stretched(m: Image, w: i64, h: i64) -> Image {
+    let cols = Vec.with_capacity<u64>(w.to_u64())
+    for x in 0i64..w { cols.push(nearest(x, m.w, w)) }
+    let px = Vec.with_capacity<u32>((w * h).to_u64())
+    for y in 0i64..h {
+        let row = nearest(y, m.h, h) * m.w.to_u64()
+        for c in cols { px.push(m.px[row + c]) }
+    }
+    Image { w, h, px: move px }
+}
+
+/// The box around the pixels that aren't clear.
+fn Image.used(m: Image) -> Rect {
+    let r = Rect {}
+    let w = m.w.to_u64()
+    for y in 0i64..m.h {
+        let row = y.to_u64() * w
+        let from: u64 = 0
+        while from < w && m.px[row + from] >> 24u32 == 0u32 { from += 1u64 }
+        if from == w { continue }
+        let to = w
+        while m.px[row + to - 1u64] >> 24u32 == 0u32 { to -= 1u64 }
+        r = r.join(Rect { x0: from.to_i64(), y0: y, x1: to.to_i64(), y1: y + 1 })
+    }
+    r
+}

@@ -65,6 +65,7 @@ pub struct Document {
     priv touched: Vec<u8> = []
     priv edit: Option<PropEdit> = .None
     priv lifted: Option<Lifted> = .None
+    priv shift: Option<Shift> = .None
 }
 
 pub fn Document.new(w: i64, h: i64) -> Document requires size_ok(w, h) {
@@ -756,6 +757,11 @@ fn Document.apply(mut d: Document, move action: Action, undo: bool) -> Action {
         .Flip { layer, across } => {
             d.flip_layer(layer, across)
             .Flip { layer, across }
+        }
+        .Resize { w, h, how, selection, held } => {
+            let kept: Vec<Image> = []
+            if undo { d.put_back(move held, how, selection) } else { kept = d.refit(w, h, how) }
+            .Resize { w, h, how, selection: move selection, held: move kept }
         }
         .Many { parts } => {
             let done = Vec.with_capacity<Action>(parts.len())

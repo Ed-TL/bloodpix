@@ -1,15 +1,25 @@
 /// The menus of the top bar, and the dialogs.
 namespace bloodpix
 
-const MENU_W: f32 = 48.0
+const MENU_GAP: f32 = 2.0
+/// The menus as the top bar has them, from the left.
+const MENUS: [Menu; 6] = [Menu.File, Menu.Edit, Menu.Select, Menu.Image, Menu.Layer, Menu.View]
 const MENU_LIST_W: f32 = 248.0
 const MENU_ITEM_H: f32 = 28.0
 
 struct MenuItem { label: str, keys: str = "", enabled: bool = true, ticked: bool = false, msg: Msg }
 
+/// How wide its button is.
+fn menu_width(m: Menu) -> f32 { match m { .Select | .Image => 52.0, .Layer => 48.0, .View => 46.0, _ => 40.0 } }
+
+/// Where its button starts.
 fn menu_place(m: Menu) -> f32 {
-    let at: f32 = match m { .Closed | .File => 0.0, .Edit => 1.0, .Select => 2.0, .Layer | .Row { .. } => 3.0, .View => 4.0 }
-    8.0 + at * (MENU_W + 2.0)
+    let at: f32 = 8.0
+    for other in MENUS {
+        if other == m { return at }
+        at += menu_width(other) + MENU_GAP
+    }
+    8.0
 }
 
 fn menu_button(mut v: ui.View<Msg>, a: App, label: str, menu: Menu) {
@@ -25,7 +35,7 @@ fn menu_button(mut v: ui.View<Msg>, a: App, label: str, menu: Menu) {
         radius: 6.0
         focus_for: id
     })
-    v.button_box(label, label, .Fixed { pt: MENU_W }, .Fixed { pt: 28.0 }, st, Msg.OpenMenu { menu: if on { .Closed } else { menu } })
+    v.button_box(label, label, .Fixed { pt: menu_width(menu) }, .Fixed { pt: 28.0 }, st, Msg.OpenMenu { menu: if on { .Closed } else { menu } })
     v.describe(if on { ui.EXPANDED } else { 0u8 }, "")
 }
 
@@ -72,6 +82,16 @@ fn menu_groups(a: App) -> Vec<Vec<MenuItem>> {
                 MenuItem { label: "Invert", keys: "Ctrl+Shift+I", msg: .InvertSelection },
             ],
             [MenuItem { label: "Delete pixels", keys: "Del", enabled: selected, msg: .DeleteSelected }],
+        ]
+        .Image => [
+            [
+                MenuItem { label: "Canvas size…", msg: .CanvasSize },
+                MenuItem { label: "Sprite size…", msg: .SpriteSize },
+            ],
+            [
+                MenuItem { label: "Trim", msg: .Trim },
+                MenuItem { label: "Crop to selection", enabled: selected, msg: .Crop },
+            ],
         ]
         .Layer | .Row { .. } => [
             [
@@ -141,8 +161,8 @@ fn App.menu_corner(a: App, x: f32, y: f32, groups: [Vec<MenuItem>]) -> (f32, f32
 
 fn menu_under(x: f32, y: f32) -> Option<Menu> {
     if y < 8.0 || y > 36.0 { return .None }
-    for m in [Menu.File, Menu.Edit, Menu.Select, Menu.Layer, Menu.View] {
-        if x >= menu_place(m) && x < menu_place(m) + MENU_W { return .Some(m) }
+    for m in MENUS {
+        if x >= menu_place(m) && x < menu_place(m) + menu_width(m) { return .Some(m) }
     }
     .None
 }
@@ -198,7 +218,9 @@ fn menu_list(mut v: ui.View<Msg>, groups: [Vec<MenuItem>]) {
 fn dialog_layer(mut v: ui.View<Msg>, a: App) {
     match a.dialog {
         .Closed => ()
-        .New { w, h } => new_dialog(mut v, w, h)
+        .New { w, h } => new_dialog(mut v, a, w, h)
+        .Canvas { w, h, at } => canvas_dialog(mut v, a, w, h, at)
+        .Sprite { w, h, .. } => sprite_dialog(mut v, a, w, h)
         .Unsaved { next } => unsaved_dialog(mut v, a, next)
     }
 }
@@ -223,42 +245,103 @@ fn dialog_button(mut v: ui.View<Msg>, key: str, label: str, kind: ui.kit.ButtonK
     ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { kind, size: .Md, disabled }, DARK, move msg)
 }
 
-/// The width field, for giving it the keyboard.
+/// The width field of the dialogs that have one, for giving it the keyboard.
 fn new_width_id() -> ui.Id { ui.key("window").child("dialog").child("center").child("card").child("size").child("width").child("value") }
 
-fn new_dialog(mut v: ui.View<Msg>, w: str, h: str) {
-    let t = ink()
-    let good = new_size(w, h) is .Some(_)
+fn new_dialog(mut v: ui.View<Msg>, a: App, w: str, h: str) {
+    let fault = a.size_fault(w, h)
+    let good = fault is .None
     dialog_card(mut v, "New image") { mut v =>
         if good { v.key(.Enter, ui.Mods {}, Msg.Create) }
         v.row("size", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
-            size_field(mut v, "width", "Width", w) { move text => Msg.NewWidth { text } }
-            size_field(mut v, "height", "Height", h) { move text => Msg.NewHeight { text } }
+            size_field(mut v, "width", "Width", a.size_fields.width, .Width)
+            size_field(mut v, "height", "Height", a.size_fields.height, .Height)
         }
         v.row("presets", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-            for side in [16i64, 32i64, 64i64, 128i64, 256i64] {
-                let st = v.style(ui.Style {
-                    font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Center)
-                    color: .Some(t.muted), hover_color: .Some(t.text)
-                    bg: .Some(raised_ink()), hover_bg: .Some(edge_ink()), pressed_bg: .Some(edge_ink()), radius: 6.0
-                })
-                v.button_box("$side", "$side", .Fill, .Fixed { pt: 26.0 }, st, Msg.Preset { side })
-            }
+            for side in [16i64, 32i64, 64i64, 128i64, 256i64] { preset_button(mut v, "$side", Msg.Preset { side }) }
         }
-        let note = if good { "Pixels. Each side can be 1 to ${pix.MAX_SIDE}." } else { "Each side has to be a whole number from 1 to ${pix.MAX_SIDE}." }
-        v.text("note", note, text_style(mut v, 12.0, ui.FACE_REGULAR, if good { t.muted } else { ui.Color.from_rgb(0xfb9890u32, 1.0) }))
-        v.row("buttons", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { mut v =>
-            dialog_button(mut v, "cancel", "Cancel", .Secondary, false, Msg.CloseDialog)
-            dialog_button(mut v, "create", "Create", .Primary, !good, Msg.Create)
-        }
+        size_note(mut v, fault, "Pixels. Each side can be 1 to ${pix.MAX_SIDE}.")
+        dialog_end(mut v, "create", "Create", good, Msg.Create)
     }
 }
 
-fn size_field(mut v: ui.View<Msg>, key: str, label: str, value: str, send: |move str| -> Msg) {
+fn canvas_dialog(mut v: ui.View<Msg>, a: App, w: str, h: str, at: pix.Pivot) {
+    let ready = a.size_asked() is .Some(_)
+    dialog_card(mut v, "Canvas size") { mut v =>
+        if ready { v.key(.Enter, ui.Mods {}, Msg.Resize) }
+        v.row("size", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+            size_field(mut v, "width", "Width", a.size_fields.width, .Width)
+            size_field(mut v, "height", "Height", a.size_fields.height, .Height)
+        }
+        v.row("anchor", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 12.0 }) { mut v =>
+            dot_picker(mut v, "at", 20.0, at, "Keep the picture at the") { at => Msg.SetAnchor { at } }
+            v.text("where", "The picture stays ${if at == (pix.Pivot { x: 1, y: 1 }) { "in" } else { "at" }} the ${pivot_name(at)}.", text_style(mut v, 13.0, ui.FACE_REGULAR, ink().text))
+        }
+        size_note(mut v, a.size_fault(w, h), edges_text(a.doc, new_size(w, h) ?? (a.doc.w, a.doc.h), at))
+        dialog_end(mut v, "resize", "Resize", ready, Msg.Resize)
+    }
+}
+
+/// How many pixels each side of the canvas gets or loses.
+fn edges_text(d: pix.Document, size: (i64, i64), at: pix.Pivot) -> str {
+    let (w, h) = size
+    let (x, y) = d.offset(w, h, at)
+    let out = ""
+    for (name, by) in [("left", x), ("right", w - d.w - x), ("top", y), ("bottom", h - d.h - y)] {
+        if by == 0 { continue }
+        let sign = if by > 0 { "+" } else { "−" }
+        out = "$out${if out == "" { "Pixels: " } else { ", " }}$name $sign${by.abs()}"
+    }
+    if out == "" { "The canvas is ${d.w} × ${d.h} now." } else { out }
+}
+
+fn sprite_dialog(mut v: ui.View<Msg>, a: App, w: str, h: str) {
+    let ready = a.size_asked() is .Some(_)
+    dialog_card(mut v, "Sprite size") { mut v =>
+        if ready { v.key(.Enter, ui.Mods {}, Msg.Resize) }
+        v.row("size", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+            size_field(mut v, "width", "Width", a.size_fields.width, .Width)
+            size_field(mut v, "height", "Height", a.size_fields.height, .Height)
+            size_field(mut v, "percent", "Scale %", a.size_fields.percent, .Percent)
+        }
+        v.row("presets", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            for part in [50i64, 200i64, 300i64, 400i64, 800i64] { preset_button(mut v, "$part %", Msg.NewPercent { text: "$part" }) }
+        }
+        ui.kit.checkbox(mut v, "keep", "Keep the proportions", if a.keep_sides { .Checked } else { .Unchecked }, Msg.SetKeepSides { on: !a.keep_sides }, DARK)
+        size_note(mut v, a.size_fault(w, h), "Scales every layer from ${a.doc.w} × ${a.doc.h}. The pixels stay sharp.")
+        dialog_end(mut v, "resize", "Resize", ready, Msg.Resize)
+    }
+}
+
+fn preset_button(mut v: ui.View<Msg>, label: str, move msg: Msg) {
+    let t = ink()
+    let st = v.style(ui.Style {
+        font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Center)
+        color: .Some(t.muted), hover_color: .Some(t.text)
+        bg: .Some(raised_ink()), hover_bg: .Some(edge_ink()), pressed_bg: .Some(edge_ink()), radius: 6.0
+    })
+    v.button_box(label, label, .Fill, .Fixed { pt: 26.0 }, st, move msg)
+}
+
+/// What's wrong with the typed size, or else `text`.
+fn size_note(mut v: ui.View<Msg>, fault: Option<str>, text: str) {
+    let note = if fault is .Some(f) { f.clone() } else { text.clone() }
+    v.text("note", note, text_style(mut v, 12.0, ui.FACE_REGULAR, if fault is .None { ink().muted } else { ui.Color.from_rgb(0xfb9890u32, 1.0) }))
+}
+
+/// Cancel, and the button that does what the dialog is for.
+fn dialog_end(mut v: ui.View<Msg>, key: str, label: str, ready: bool, move msg: Msg) {
+    v.row("buttons", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { mut v =>
+        dialog_button(mut v, "cancel", "Cancel", .Secondary, false, Msg.CloseDialog)
+        dialog_button(mut v, key, label, .Primary, !ready, msg.clone())
+    }
+}
+
+fn size_field(mut v: ui.View<Msg>, key: str, label: str, f: ui.TextField, part: SizePart) {
     let t = ink()
     v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
         v.text("label", label, text_style(mut v, 12.0, ui.FACE_REGULAR, t.muted))
-        v.field("value", label, value, ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: field_style(mut v, "value", 13.0, true) }, |move text| send(move text))
+        v.text_field("value", label, f, ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: field_style(mut v, "value", 13.0, true) }) { move change => Msg.EditSize { part, change } }
     }
 }
 

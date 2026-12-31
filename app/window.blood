@@ -9,7 +9,8 @@ fn canvas_id() -> ui.Id { ui.key("window").child("frame").child("middle").child(
 pub fn draw(_win: ui.app.Main, a: App, mut v: ui.View<Msg>) {
     let t = ink()
     v.stack("window", ui.Box.fill()) { mut v =>
-        shortcuts(mut v)
+        // A dialog has the keyboard to itself.
+        if a.dialog is .Closed { shortcuts(mut v) }
         let base = v.style(ui.Style { bg: .Some(t.surface) })
         v.col("frame", ui.Box { style: base, w: .Fill, h: .Fill }) { mut v =>
             top_bar(mut v, a)

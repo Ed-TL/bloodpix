@@ -82,10 +82,11 @@ fn tool_button(mut v: ui.View<Msg>, a: App, item: ToolItem, on: bool) {
 fn top_bar(mut v: ui.View<Msg>, a: App) {
     let st = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0) })
     v.row("top", ui.Box { style: st, w: .Fill, h: .Fixed { pt: TOP_H - 1.0 }, align: .Center, gap: 12.0 }) { mut v =>
-        v.row("menus", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
+        v.row("menus", ui.Box { w: .Hug, h: .Hug, gap: MENU_GAP }) { mut v =>
             menu_button(mut v, a, "File", .File)
             menu_button(mut v, a, "Edit", .Edit)
             menu_button(mut v, a, "Select", .Select)
+            menu_button(mut v, a, "Image", .Image)
             menu_button(mut v, a, "Layer", .Layer)
             menu_button(mut v, a, "View", .View)
         }
@@ -138,6 +139,9 @@ fn tool_options(mut v: ui.View<Msg>, a: App) {
     }
 }
 
+/// The width of a window whose top bar has room for all options of the transform tool.
+const ROOMY_W: f32 = 960.0
+
 /// The numbers of the box around the selection, and how the grips change it.
 fn transform_options(mut v: ui.View<Msg>, a: App) {
     if a.doc.selection.is_empty() && !a.tools.active() { return tool_help(mut v, "Select pixels first, for example all of them with Ctrl+A.") }
@@ -154,6 +158,8 @@ fn transform_options(mut v: ui.View<Msg>, a: App) {
     }
     box_field(mut v, a, "Angle", "Angle", .Angle, 48.0)
     pivot_picker(mut v, a)
+    // A narrow window has no room for these. They're in the Layer menu too.
+    if v.vp().w < ROOMY_W { return }
     v.row("flips", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
         icon_button(mut v, a, "across", 28.0, .Flip { across: true }, false, true, Hint { text: "Flip horizontally", keys: "Shift+H" }, Msg.Flip { across: true })
         icon_button(mut v, a, "down", 28.0, .Flip { across: false }, false, true, Hint { text: "Flip vertically", keys: "Shift+V" }, Msg.Flip { across: false })
@@ -175,32 +181,42 @@ fn box_field(mut v: ui.View<Msg>, a: App, sign: str, name: str, part: BoxPart, w
 
 const PIVOT_NAMES: [str; 9] = ["top left", "top", "top right", "left", "middle", "right", "bottom left", "bottom", "bottom right"]
 
-/// Nine dots, one for each point of the box that it can turn around.
+/// The point of the box that it turns around.
 fn pivot_picker(mut v: ui.View<Msg>, a: App) {
+    dot_picker(mut v, "pivot", 8.0, a.tools.pivot, "Turn around the") { pivot => Msg.SetPivot { pivot } }
+    hint(mut v, a, Hint { text: "The point it turns around" })
+}
+
+/// Nine dots, for the corners, the sides and the middle of a box. Each has `cell` points to press on.
+fn dot_picker(mut v: ui.View<Msg>, key: str, cell: f32, at: pix.Pivot, what: str, send: pix.Pivot -> Msg) {
     let frame = v.style(ui.Style { radius: 6.0, border_w: 1.0, border: .Some(edge_ink()), bg: .Some(ink().bg), pad: ui.Insets.all(2.0) })
-    v.col("pivot", ui.Box { style: frame, w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 } }) { mut v =>
+    let whole = cell * 3.0 + 4.0
+    v.col(key, ui.Box { style: frame, w: .Fixed { pt: whole }, h: .Fixed { pt: whole } }) { mut v =>
         for y in 0i64..3 {
-            v.row_ix(y.to_u64(), ui.Box { w: .Fill, h: .Fixed { pt: 8.0 } }) { mut v =>
+            v.row_ix(y.to_u64(), ui.Box { w: .Fill, h: .Fixed { pt: cell } }) { mut v =>
                 for x in 0i64..3 {
-                    let pivot = pix.Pivot { x, y }
-                    let on = a.tools.pivot == pivot
-                    v.stack_ix(x.to_u64(), ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, align: .Center, justify: .Center }) { mut v =>
-                        let side: f32 = if on { 6.0 } else { 3.0 }
-                        v.rect("dot", ui.Box { style: v.style(ui.Style { corners: .Circle, bg: .Some(if on { ink().accent } else { ink().muted }) }), w: .Fixed { pt: side }, h: .Fixed { pt: side } })
-                        v.decorative()
+                    let spot = pix.Pivot { x, y }
+                    let on = at == spot
+                    v.stack_ix(x.to_u64(), ui.Box { w: .Fixed { pt: cell }, h: .Fixed { pt: cell }, align: .Center, justify: .Center }) { mut v =>
+                        let side = cell * (if on { 0.75 } else { 0.375 })
+                        v.row("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                            v.rect("dot", ui.Box { style: v.style(ui.Style { corners: .Circle, bg: .Some(if on { ink().accent } else { ink().muted }) }), w: .Fixed { pt: side }, h: .Fixed { pt: side } })
+                            v.decorative()
+                        }
                         let hit = v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: 2.0, focus_for: v.scope_id().child("hit") })
-                        v.button_box("hit", "", .Fill, .Fill, hit, Msg.SetPivot { pivot })
-                        v.describe_label("Turn around the ${PIVOT_NAMES[(y * 3 + x).to_u64()]}")
+                        v.button_box("hit", "", .Fill, .Fill, hit, send(spot))
+                        v.describe_label("$what ${pivot_name(spot)}")
                     }
                 }
             }
         }
     }
-    hint(mut v, a, Hint { text: "The point it turns around" })
 }
 
+fn pivot_name(p: pix.Pivot) -> str { PIVOT_NAMES[(p.y * 3 + p.x).to_u64()].clone() }
+
 /// What to do with a selection once there is one, or else `first`.
-fn move_help(a: App, first: str) -> str { if a.doc.selection.is_empty() { first.clone() } else { "Drag the selection or press the arrow keys to move its pixels." } }
+fn move_help(a: App, first: str) -> str { if a.doc.selection.is_empty() { first.clone() } else { "Drag it or press the arrow keys to move the pixels." } }
 
 fn tool_help(mut v: ui.View<Msg>, text: str) { v.text("help", text, text_style(mut v, 12.0, ui.FACE_REGULAR, ink().muted)) }
 

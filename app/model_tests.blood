@@ -426,7 +426,7 @@ test "a new image gets the typed size, if it's one an image can have" {
 }
 
 test "every menu item does something the editor knows, and closes the menu" {
-    for menu in [Menu.File, Menu.Edit, Menu.Select, Menu.Layer, Menu.View] {
+    for menu in MENUS {
         let probe = editor(1.0)
         send(mut probe, .OpenMenu { menu })
         let groups = menu_groups(probe)
