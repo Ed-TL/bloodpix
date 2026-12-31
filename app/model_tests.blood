@@ -64,6 +64,24 @@ test "the middle button and Space pan, and paint nothing" {
     assert a.doc.dirty()
 }
 
+test "without word of the key coming up, Space, Escape or a tool ends the panning" {
+    let a = editor(1.0)
+    send(mut a, .Space { down: true })
+    assert a.space && a.grabs()
+    send(mut a, .Space { down: true })
+    assert !a.space
+    // Where the key coming up is told, it's still held here.
+    send(mut a, .Space { down: true })
+    send(mut a, .SetTool { tool: .Fill })
+    assert a.space == key_ups() && a.tools.tool == .Fill
+    a.space = true
+    send(mut a, .CycleShape { kind: .Ellipse })
+    assert a.space == key_ups()
+    a.space = true
+    send(mut a, .Escape)
+    assert a.space == key_ups()
+}
+
 test "Alt takes a colour with any tool, and leaves the tool as it was" {
     let a = editor(1.0)
     drag(mut a, .Left, (3, 4), (3, 4), NONE)

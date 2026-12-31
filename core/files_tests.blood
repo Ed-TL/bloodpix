@@ -91,3 +91,35 @@ test "a PNG shows the blended layers and reads back the same" {
     } catch { BadFile { .. } => false }
     assert !ok
 }
+
+fn push_big(mut out: Vec<u8>, n: u32) { for shift in [24u32, 16u32, 8u32, 0u32] { out.push(((n >> shift) & 255u32).to_u8()) } }
+
+test "a PNG in thousands of small chunks opens" {
+    let m = Image.new(64, 64)
+    for y in 0i64..64 { for x in 0i64..64 {
+        let at: [u8; 2] = [x.to_u8(), y.to_u8()]
+        m.px[(y * 64 + x).to_u64()] = std.hash.crc32(at) | 0xff00_0000u32
+    } }
+    let whole = m.to_png()?
+    let out = whole[0..8].to_vec()
+    let (at, chunks) = (8u64, 0u64)
+    while at < whole.len() {
+        let len = big_u32_at(whole, at).to_u64()
+        let (name, data) = (whole[at + 4u64..at + 8u64], whole[at + 8u64..at + 8u64 + len])
+        let step = if name.eq(b"IDAT") { 1u64 } else { std.num.max(len, 1u64) }
+        let from = 0u64
+        while from < std.num.max(len, 1u64) {
+            let to = std.num.min(from + step, len)
+            let body = name.to_vec()
+            body.push_bytes(data[from..to])
+            push_big(mut out, (to - from).to_u32())
+            out.push_bytes(body)
+            push_big(mut out, std.hash.crc32(body))
+            from += step
+            chunks += 1u64
+        }
+        at += len + 12u64
+    }
+    assert chunks > 5000u64
+    assert Image.from_file_bytes(out)?.px == m.px
+}

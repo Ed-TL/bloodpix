@@ -99,6 +99,7 @@ pub struct App {
     panning: bool = false
     /// Alt takes colours with any tool.
     picking: bool = false
+    /// The view moves with the pointer. Space does that while it's held, or on Linux until it's pressed again.
     space: bool = false
     alt: bool = false
     wheel: f32 = 0.0
@@ -514,6 +515,9 @@ fn App.spot(a: App, x: f64, y: f64) -> pix.Spot { pix.Spot { x: (x - a.view.at.x
 /// The tool that a press would use now. Alt means something else to the transform tool.
 pub fn App.tool_now(a: App) -> pix.Tool { if a.alt && !a.tools.active() && a.tools.tool != .Transform { .Picker } else { a.tools.tool } }
 
+/// Whether `ui` tells when a key comes up. It doesn't on Linux in Blood 0.0.28.
+fn key_ups() -> bool { !(std.os.target() is .Linux) }
+
 fn App.stop_gesture(mut a: App) {
     a.tools.cancel(mut a.doc)
     a.held = .None
@@ -644,7 +648,8 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.alt = false
         }
         .Wheel { x, y, steps, mods } => a.turn_wheel(x.to_f64() * a.scale, y.to_f64() * a.scale, steps, mods)
-        .Space { down } => a.space = down
+        // If it's still on, nobody told that the key came up.
+        .Space { down } => a.space = down && !a.space
         .Mods { mods } => {
             a.alt = mods.opt
             // Shift and Alt change what a drag does without the pointer moving.
@@ -654,10 +659,16 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.keys = on
             if on { a.in_field = false } else { a.space = false }
         }
-        .Escape => { if a.held is .Some(_) { a.stop_gesture() } else if !a.is_typing() { a.doc.select(pix.Selection {}) } }
+        .Escape => { if a.held is .Some(_) { a.stop_gesture() } else if a.space && !key_ups() { a.space = false } else if !a.is_typing() { a.doc.select(pix.Selection {}) } }
 
-        .SetTool { tool } => { if !a.tools.active() { a.tools.tool = tool } }
-        .CycleShape { kind } => { if !a.tools.active() { a.tools.cycle_shape(kind) } }
+        .SetTool { tool } => {
+            if !a.tools.active() { a.tools.tool = tool }
+            if !key_ups() { a.space = false }
+        }
+        .CycleShape { kind } => {
+            if !a.tools.active() { a.tools.cycle_shape(kind) }
+            if !key_ups() { a.space = false }
+        }
         .SetShape { kind } => a.tools.set_shape(kind)
         .SetFilled { filled } => a.tools.filled = filled
         .SetFillAll { all } => a.tools.fill_all = all

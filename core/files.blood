@@ -206,6 +206,8 @@ pub fn png_of(w: i64, h: i64, move bytes: Vec<u8>) -> Vec<u8> fails { BadFile } 
 /// Reads a PNG, or another image format the `image` package knows.
 pub fn Image.from_file_bytes(bytes: [u8]) -> Image fails { BadFile } {
     let caps = image.Caps { max_pixels: MAX_PIXELS.to_u64() }
+    // Some programs write large PNGs in many thousands of small chunks, and none is shorter than 12 bytes.
+    if bytes.len >= 8u64 && bytes[0..8].eq(b"\x89PNG\r\n\x1a\n") { caps.max_chunks = std.num.max(caps.max_chunks, bytes.len / 12u64) }
     let read = try { image.decode(bytes, caps)? } catch {
         image.Error.PixelLimit { .. } => fail BadFile { why: "The image is too large." }
         image.Error.Unsupported => fail BadFile { why: "This kind of image is not supported." }
