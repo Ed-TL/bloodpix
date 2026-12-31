@@ -11,15 +11,53 @@ pub fn Tiling.wrap(t: Tiling, p: Point, w: i64, h: i64) -> Point {
     Point { x: if t.across { p.x.rem_floor(w) } else { p.x }, y: if t.down { p.y.rem_floor(h) } else { p.y } }
 }
 
-/// Paints the pixels that `r` shows. A run that goes over an edge goes on from the opposite one.
-fn Tiling.paint(t: Tiling, mut d: Document, r: Run, color: Color) {
-    let y = if t.down { r.y.rem_floor(d.h) } else { r.y }
+/// The pixels of a `w` by `h` image that `r` shows. A run that goes over an edge goes on from the opposite one, so there can be
+/// two. Otherwise the second one is empty. Where the image doesn't repeat, they can be outside it.
+fn Tiling.split(t: Tiling, r: Run, w: i64, h: i64) -> [Run; 2] {
+    let y = if t.down { r.y.rem_floor(h) } else { r.y }
     let n = r.x1 - r.x0
-    if !t.across || n <= 0 { return d.paint(Run { y, ..r }, color) }
-    if n >= d.w { return d.paint(Run { y, x0: 0, x1: d.w }, color) }
-    let x0 = r.x0.rem_floor(d.w)
-    d.paint(Run { y, x0, x1: std.num.min(x0 + n, d.w) }, color)
-    if x0 + n > d.w { d.paint(Run { y, x0: 0, x1: x0 + n - d.w }, color) }
+    let none = Run { y, x0: 0, x1: 0 }
+    if !t.across || n <= 0 { return [Run { y, ..r }, none] }
+    if n >= w { return [Run { y, x0: 0, x1: w }, none] }
+    let x0 = r.x0.rem_floor(w)
+    [Run { y, x0, x1: std.num.min(x0 + n, w) }, Run { y, x0: 0, x1: std.num.max(x0 + n - w, 0i64) }]
+}
+
+/// Paints the pixels that `r` shows.
+fn Tiling.paint(t: Tiling, mut d: Document, r: Run, color: Color) {
+    for part in t.split(r, d.w, d.h) { d.paint(part, color) }
+}
+
+/// A box around the pixels of a `w` by `h` image that `r` shows.
+fn Tiling.within(t: Tiling, r: Rect, w: i64, h: i64) -> Rect {
+    let p = t.wrap(Point { x: r.x0, y: r.y0 }, w, h)
+    let b = Rect { x0: p.x, y0: p.y, x1: p.x + r.w(), y1: p.y + r.h() }
+    if t.across && b.x1 > w { b = Rect { x0: 0, x1: w, ..b } }
+    if t.down && b.y1 > h { b = Rect { y0: 0, y1: h, ..b } }
+    b.clip(w, h)
+}
+
+/// `s` with what's on the copies brought onto a `w` by `h` image, and without what's beside them all. It mustn't be larger than
+/// the image in the ways that this repeats.
+fn Tiling.fold(t: Tiling, s: Selection, w: i64, h: i64) -> Selection {
+    let p = t.wrap(Point { x: s.area.x0, y: s.area.y0 }, w, h)
+    let at = Rect { x0: p.x, y0: p.y, x1: p.x + s.area.w(), y1: p.y + s.area.h() }
+    if at.clip(w, h) == at {
+        let whole = s.clone()
+        whole.area = at
+        return whole
+    }
+    let runs: Vec<Run> = []
+    for r in s.runs() { for part in t.split(r, w, h) { runs.push(part) } }
+    Selection.from_runs(runs, w, h)
+}
+
+/// The two places along one side of the image where something that starts at `at` starts. If the image repeats that way, what
+/// goes over the end is also there from before the beginning. Otherwise the second place is outside.
+fn starts(at: i64, side: i64, repeats: bool) -> [i64; 2] {
+    if !repeats { return [at, side] }
+    let a = at.rem_floor(side)
+    [a, a - side]
 }
 
 /// Copies next to each other: from `x0` up to `x1` images to the right of the original, and from `y0` up to `y1` below it.

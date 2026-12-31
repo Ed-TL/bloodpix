@@ -97,11 +97,6 @@ pub fn Selection.inverted(s: Selection, w: i64, h: i64) -> Selection {
     Selection.from_runs(s.runs_in(Rect { x0: 0, y0: 0, x1: w, y1: h }, false), w, h)
 }
 
-/// The part inside a `w` by `h` image.
-pub fn Selection.clipped(s: Selection, w: i64, h: i64) -> Selection {
-    if s.area.clip(w, h) == s.area { s.clone() } else { Selection.from_runs(s.runs(), w, h) }
-}
-
 /// About how much memory it takes.
 pub fn Selection.bytes(s: Selection) -> u64 { s.mask.len() + s.corners.len() * 4u64 + s.ends.len() * 8u64 }
 

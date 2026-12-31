@@ -49,8 +49,8 @@ pub struct Tools {
     keep_shape: bool = false
     keep_middle: bool = false
     pivot: Pivot = Pivot {}
-    /// How the image repeats. Strokes, shapes and fills go over its edges then, and the other tools work on the copy where they
-    /// start.
+    /// How the image repeats. Strokes, shapes, fills, the wand and moves go over its edges then. All but strokes and shapes work
+    /// on the copy where they start.
     tiling: Tiling = Tiling {}
     /// The copy where the selection was last worked on: how many images it's to the right of the original, and below it.
     home: Point = Point {}
@@ -249,7 +249,7 @@ fn Tools.drag_to(mut t: Tools, mut d: Document, p: Point, shift: bool, exact: Op
             if !t.left { return }
             if t.moving {
                 // The pixels are lifted by the first move, so that a click changes nothing.
-                if first { let _ = d.lift() }
+                if first { let _ = d.lift(t.tiling) }
                 d.move_lifted(p.x - t.start.x, p.y - t.start.y)
             } else if tool == .Wand {
                 t.select_like(mut d, p)
@@ -319,7 +319,7 @@ pub fn Tools.frame(t: Tools, d: Document, s: Stage) -> Option<Frame> {
 
 /// Selects what the wand takes at `p`, whichever copy that's on.
 fn Tools.select_like(t: Tools, mut d: Document, p: Point) {
-    let runs = matching(d.layers[d.active].image, Selection {}, t.tiling.wrap(p, d.w, d.h), t.tolerance, t.wand_all)
+    let runs = matching(d.layers[d.active].image, Selection {}, t.tiling.wrap(p, d.w, d.h), t.tolerance, t.wand_all, t.tiling)
     d.select(Selection.from_runs(runs, d.w, d.h))
 }
 

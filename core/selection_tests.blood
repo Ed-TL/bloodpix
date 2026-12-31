@@ -441,13 +441,14 @@ test "hidden and locked layers can be selected on, but not moved or deleted" {
 }
 
 /// What a move should leave, worked out pixel by pixel.
-fn moved_pixels(m: Image, s: Selection, dx: i64, dy: i64) -> Vec<u32> {
+fn moved_pixels(m: Image, s: Selection, dx: i64, dy: i64, tiling: Tiling) -> Vec<u32> {
     let out = m.px.clone()
     for y in 0i64..m.h { for x in 0i64..m.w { if s.has(x, y) { out[m.index(x, y)] = 0u32 } } }
     for y in 0i64..m.h {
         for x in 0i64..m.w {
             let p = m.at(x, y).bits
-            if s.has(x, y) && p >> 24u32 != 0u32 && m.contains(x + dx, y + dy) { out[m.index(x + dx, y + dy)] = p }
+            let to = tiling.wrap(pt(x + dx, y + dy), m.w, m.h)
+            if s.has(x, y) && p >> 24u32 != 0u32 && m.contains(to.x, to.y) { out[m.index(to.x, to.y)] = p }
         }
     }
     out
@@ -455,7 +456,7 @@ fn moved_pixels(m: Image, s: Selection, dx: i64, dy: i64) -> Vec<u32> {
 
 test "moves match moving pixel by pixel, and look the same before and after they're let go" {
     let k = Dice { n: 3u64 }
-    for _ in 0i64..200 {
+    for tiling in TILINGS { for _ in 0i64..150 {
         let d = painting()
         d.set_active(k.roll(3u64))
         for _ in 0i64..60 {
@@ -468,8 +469,9 @@ test "moves match moving pixel by pixel, and look the same before and after they
         let s = d.selection.clone()
         let from = s.runs()[0]
         let (dx, dy) = (k.within(-26, 27), k.within(-20, 21))
-        if dx == 0 && dy == 0 { continue }
-        let t = Tools { tool: .Wand }
+        // All the way around is no move at all.
+        if tiling.wrap(pt(dx, dy), 23, 17) == pt(0, 0) { continue }
+        let t = Tools { tool: .Wand, tiling }
         assert t.press(mut d, pt(from.x0, from.y), false, false) == .Started
         t.drag(mut d, pt(from.x0 + k.within(-9, 9), from.y + k.within(-9, 9)), false)
         t.drag(mut d, pt(from.x0 + dx, from.y + dy), false)
@@ -481,11 +483,19 @@ test "moves match moving pixel by pixel, and look the same before and after they
         t.release(mut d, pt(from.x0 + dx, from.y + dy), false)
         flatten(d, whole, mut after, mut row)
         assert before.px == after.px
-        assert d.layers[d.active].image.px == moved_pixels(was, s, dx, dy)
-        for y in 0i64..17 { for x in 0i64..23 { assert d.selection.has(x, y) == s.has(x - dx, y - dy) } }
+        assert d.layers[d.active].image.px == moved_pixels(was, s, dx, dy, tiling)
+        let there: u64 = 0
+        for y in 0i64..17 { for x in 0i64..23 {
+            let to = tiling.wrap(pt(x + dx, y + dy), 23, 17)
+            if s.has(x, y) && was.contains(to.x, to.y) {
+                there += 1u64
+                assert d.selection.has(to.x, to.y)
+            }
+        } }
+        assert d.selection.count == there
         assert d.selection == Selection.from_runs(d.selection.runs(), 23, 17)
         assert d.undo() && d.layers[d.active].image.px == was.px && d.selection == s
-    }
+    } }
 }
 
 test "moving by keys is one step each time" {
@@ -549,16 +559,16 @@ test "selecting, moving and drawing a lasso redraw all that changes" {
         Pose { zoom: 0.31, x: 9.4, y: 12.7 }, Pose { zoom: 24.0, x: -100.0, y: -60.5 }
     ]
     for pose in poses {
-        for scale in [1.0f64, 2.0f64] {
+        for tiling in TILINGS { for scale in [1.0f64, 2.0f64] {
             let d = painting()
             let c = Canvas {}
-            let look = Look { pose, scale, grid: true }
+            let look = Look { pose, scale, grid: true, tiling }
             let path: Vec<Point> = []
             for turn in 0u32..24u32 {
                 match turn % 6u32 {
                     0u32 => d.select(k.selection(23, 17, 6u64))
-                    1u32 => d.move_selected(k.within(-4, 5), k.within(-4, 5))
-                    2u32 => { let _ = d.lift() }
+                    1u32 => d.move_selected(k.within(-4, 5), k.within(-4, 5), tiling)
+                    2u32 => { let _ = d.lift(tiling) }
                     3u32 => d.move_lifted(k.within(-9, 10), k.within(-9, 10))
                     4u32 => if turn < 12u32 { d.cancel_stroke() } else { d.end_stroke() }
                     _ => { let _ = d.undo() }
@@ -571,6 +581,6 @@ test "selecting, moving and drawing a lasso redraw all that changes" {
                 assert whole.draw(mut d, 90, 70, look, path)
                 assert c.bytes == whole.bytes
             }
-        }
+        } }
     }
 }

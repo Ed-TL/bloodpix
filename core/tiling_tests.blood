@@ -106,7 +106,7 @@ test "other tools do on a copy what they do on the image" {
     } } } }
 }
 
-test "a flood fill goes on over the edges where the image repeats" {
+test "a flood fill and the wand go on over the edges where the image repeats" {
     // Two walls from edge to edge leave a corner on each side, and the middle.
     for (tiling, want) in [(Tiling {}, 4u64), (Tiling { across: true }, 8), (Tiling { down: true }, 8), (BOTH, 16)] {
         let d = Document.new(8, 8)
@@ -130,14 +130,29 @@ test "a flood fill goes on over the edges where the image repeats" {
         select_box(mut d, pt(1, 0), pt(7, 7))
         assert t.press(mut d, from, false, false) == .Done
         assert d.pixel(0, 7) == CLEAR && d.pixel(7, 7) == INK && d.pixel(1, 7) == CLEAR
-        // The wand still takes only what's joined within the image.
+        // The wand takes the same pixels.
         d.select(Selection {})
         assert d.undo()
         t.tool = .Wand
         assert t.press(mut d, from, false, false) == .Started
         t.release(mut d, from, false)
-        assert d.selection.count == 4u64
+        assert d.selection.count == want
+        for y in 0i64..8 { for x in 0i64..8 { if d.selection.has(x, y) { assert (x < 2 || x > 5) && (y < 2 || y > 5) } } }
     }
+}
+
+test "moving everything shifts the whole image around, and back again" {
+    let d = weave()
+    let was = d.layers[d.active].image.clone()
+    d.select(Selection.whole(d.w, d.h))
+    d.move_selected(5, -3, BOTH)
+    for y in 0i64..d.h { for x in 0i64..d.w {
+        let to = BOTH.wrap(pt(x + 5, y - 3), d.w, d.h)
+        assert d.pixel(to.x, to.y) == was.at(x, y)
+    } }
+    assert d.selection == Selection.whole(d.w, d.h)
+    d.move_selected(-5, 3, BOTH)
+    assert d.layers[d.active].image.px == was.px
 }
 
 test "without copies, a press beside the image does nothing" {

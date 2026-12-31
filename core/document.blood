@@ -36,8 +36,9 @@ pub fn Damage.join(a: Damage, b: Damage) -> Damage {
 struct PropEdit { layer: u64, label: str, before: LayerProps }
 
 /// Selected pixels under way to another place or form. `image` has the size of the selection's box, and is clear where
-/// nothing is selected. The document's selection always is where they are, and `from` is where it was.
-struct Lifted { image: Image, from: Selection }
+/// nothing is selected. The document's selection always is where they are, and `from` is where it was. What goes over the edges
+/// comes back at the opposite ones if `tiling` repeats the image that way. They mustn't be larger than the image then.
+struct Lifted { image: Image, from: Selection, tiling: Tiling = Tiling {} }
 
 pub struct Document {
     w: i64
@@ -240,7 +241,7 @@ pub fn Document.cancel_stroke(mut d: Document) {
     if d.is_tuning() { return d.cancel_tune() }
     if d.is_reducing() { return d.cancel_reduce() }
     if std.mem.replace(mut d.lifted, .None) is .Some(l) {
-        d.changed(.Region { rect: d.selection.area.clip(d.w, d.h) })
+        d.changed(.Region { rect: l.tiling.within(d.selection.area, d.w, d.h) })
         d.put_selection(l.from.clone())
     }
     d.restart_stroke()
@@ -315,14 +316,15 @@ pub fn Document.piece(d: Document) -> Option<Piece> {
 }
 
 /// Lifts the selected pixels off the active layer, for `move_lifted` and `reshape`. `end_stroke` puts them down as one undo
-/// step, and `cancel_stroke` puts them back. False if nothing is selected or the layer can't be painted on.
-pub fn Document.lift(mut d: Document, move label: str = "Move selection") -> bool {
+/// step, and `cancel_stroke` puts them back. `tiling` is how the image repeats for them. False if nothing is selected or the
+/// layer can't be painted on.
+pub fn Document.lift(mut d: Document, tiling: Tiling = Tiling {}) -> bool {
     if d.drawing || d.active_read_only() { return false }
     let .Some(p) = d.piece() else { return false }
-    d.begin_stroke(move label)
+    d.begin_stroke("Move selection")
     d.clear_selected()
     let Piece { image, shape } = move p
-    d.lifted = .Some(Lifted { image: move image, from: move shape })
+    d.lifted = .Some(Lifted { image: move image, from: move shape, tiling })
     true
 }
 
@@ -340,9 +342,9 @@ fn Document.pick_up(mut d: Document, move label: str) -> Option<Piece> {
 fn Document.reshape(mut d: Document, move p: Piece) {
     let .Some(l) = std.mem.replace(mut d.lifted, .None) else { return }
     let was = d.selection.area.clip(d.w, d.h)
-    let Lifted { image: _, from } = move l
+    let Lifted { image: _, from, tiling } = move l
     let Piece { image, shape } = move p
-    d.lifted = .Some(Lifted { image: move image, from: move from })
+    d.lifted = .Some(Lifted { image: move image, from: move from, tiling })
     d.put_selection(move shape)
     d.changed(.Region { rect: was.join(d.selection.area.clip(d.w, d.h)) })
 }
@@ -356,7 +358,8 @@ pub fn Document.move_lifted(mut d: Document, dx: i64, dy: i64) {
     if to == was { return }
     d.selection.area = to
     d.selection_rev += 1u64
-    d.changed(.Region { rect: was.clip(d.w, d.h).join(to.clip(d.w, d.h)) })
+    let area = l.tiling.within(was, d.w, d.h).join(l.tiling.within(to, d.w, d.h))
+    d.changed(.Region { rect: area })
 }
 
 /// Paints the lifted pixels where they are now, and keeps the part of the selection that's inside the image. Clear pixels
@@ -364,24 +367,26 @@ pub fn Document.move_lifted(mut d: Document, dx: i64, dy: i64) {
 fn Document.put_down(mut d: Document) -> Option<Moved> {
     let .Some(l) = std.mem.replace(mut d.lifted, .None) else { return .None }
     let a = d.selection.area
-    let r = a.clip(d.w, d.h)
-    for y in r.y0..r.y1 {
-        let from = l.image.index(r.x0 - a.x0, y - a.y0)
-        let to = (y * d.w + r.x0).to_u64()
-        for k in 0u64..r.w().to_u64() {
-            let p = l.image.px[from + k]
-            if p >> 24u32 != 0u32 { let _ = d.put(to + k, p) }
+    for top in starts(a.y0, d.h, l.tiling.down) { for left in starts(a.x0, d.w, l.tiling.across) {
+        let r = Rect { x0: left, y0: top, x1: left + a.w(), y1: top + a.h() }.clip(d.w, d.h)
+        for y in r.y0..r.y1 {
+            let from = l.image.index(r.x0 - left, y - top)
+            let to = (y * d.w + r.x0).to_u64()
+            for k in 0u64..r.w().to_u64() {
+                let p = l.image.px[from + k]
+                if p >> 24u32 != 0u32 { let _ = d.put(to + k, p) }
+            }
         }
-    }
-    d.changed(.Region { rect: r })
-    let after = d.selection.clipped(d.w, d.h)
+    } }
+    d.changed(.Region { rect: l.tiling.within(a, d.w, d.h) })
+    let after = l.tiling.fold(d.selection, d.w, d.h)
     d.put_selection(after.clone())
     .Some(Moved { before: l.from.clone(), after: move after })
 }
 
-/// Moves the selected pixels and the selection as one undo step.
-pub fn Document.move_selected(mut d: Document, dx: i64, dy: i64) {
-    if !d.lift() { return }
+/// Moves the selected pixels and the selection as one undo step. `tiling` is how the image repeats for them.
+pub fn Document.move_selected(mut d: Document, dx: i64, dy: i64, tiling: Tiling = Tiling {}) {
+    if !d.lift(tiling) { return }
     d.move_lifted(dx, dy)
     d.end_stroke()
 }
@@ -463,14 +468,17 @@ fn Document.seen_row(d: Document, at: u64, y: i64, x0: i64, x1: i64, mut out: Ve
     let row = (y * d.w).to_u64()
     for x in x0.to_u64()..x1.to_u64() { out[x] = d.layers[at].image.px[row + x] }
     let .Some(l) = d.lifted else { return }
-    let r = Rect { x0, y0: y, x1, y1: y + 1 }.common(d.selection.area)
-    if r.is_empty() { return }
-    let from = l.image.index(r.x0 - d.selection.area.x0, y - d.selection.area.y0)
-    let to = r.x0.to_u64()
-    for k in 0u64..r.w().to_u64() {
-        let p = l.image.px[from + k]
-        if p >> 24u32 != 0u32 { out[to + k] = p }
-    }
+    let a = d.selection.area
+    for top in starts(a.y0, d.h, l.tiling.down) { for left in starts(a.x0, d.w, l.tiling.across) {
+        let r = Rect { x0, y0: y, x1, y1: y + 1 }.common(Rect { x0: left, y0: top, x1: left + a.w(), y1: top + a.h() })
+        if r.is_empty() { continue }
+        let from = l.image.index(r.x0 - left, y - top)
+        let to = r.x0.to_u64()
+        for k in 0u64..r.w().to_u64() {
+            let p = l.image.px[from + k]
+            if p >> 24u32 != 0u32 { out[to + k] = p }
+        }
+    } }
 }
 
 // ---- Palette

@@ -83,6 +83,37 @@ test "the pointer knows what's under it on a copy" {
     assert a.doc.pixel(5, 7) == a.tools.fg && a.doc.pixel(3, 4) == pix.CLEAR && a.doc.selection.area == pix.Rect { x0: 4, y0: 7, x1: 8, y1: 8 }
 }
 
+/// Whether just these pixels of row `y` are selected.
+fn there(a: App, y: i64, xs: [i64]) -> bool {
+    for x in xs { if !a.doc.selection.has(x, y) { return false } }
+    a.doc.selection.count == xs.len
+}
+
+test "what's selected goes over an edge and comes back at the other side" {
+    let a = tiled(1.0)
+    drag(mut a, .Left, (38, 0), (38, 0), NONE)
+    a.doc.select(pix.Selection.from_runs([pix.Run { y: 0, x0: 37, x1: 40 }], 40, 30))
+    // By the arrow keys, by typing and by dragging.
+    send(mut a, .Nudge { dx: 2, dy: 0 })
+    assert there(a, 0, [39, 0, 1]) && a.doc.pixel(0, 0) == a.tools.fg
+    send(mut a, .Nudge { dx: 0, dy: -1 })
+    assert there(a, 29, [39, 0, 1]) && a.doc.pixel(0, 29) == a.tools.fg
+    send(mut a, .TypeBox { part: .X, text: "-3" })
+    send(mut a, .BoxDone { leave: true })
+    assert there(a, 29, [36, 37, 38]) && a.doc.pixel(37, 29) == a.tools.fg
+    send(mut a, .TypeBox { part: .Y, text: "31" })
+    send(mut a, .BoxDone { leave: true })
+    assert there(a, 1, [36, 37, 38]) && a.doc.pixel(37, 1) == a.tools.fg
+    send(mut a, .SetTool { tool: .Select })
+    drag(mut a, .Left, (37, 1), (43, -1), NONE)
+    assert there(a, 29, [2, 3, 4]) && a.doc.pixel(3, 29) == a.tools.fg
+    assert a.doc.history.undo.len() == 6u64
+    // Without tiling it's cut off.
+    send(mut a, .ToggleTiling { across: true })
+    send(mut a, .Nudge { dx: -4, dy: 0 })
+    assert there(a, 29, [0]) && a.doc.pixel(3, 29) == pix.CLEAR && a.doc.pixel(39, 29) == pix.CLEAR
+}
+
 test "files get only the image" {
     let a = tiled(1.0)
     drag(mut a, .Left, (-2, 5), (1, 5), NONE)
