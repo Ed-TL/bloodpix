@@ -27,6 +27,8 @@ pub enum Dialog {
     Sheet
     /// Files that are there already where the sheet would go as `path`.
     Replace { path: str, files: Vec<str> }
+    /// A file that's there already where the project would go, or the image as a PNG.
+    Overwrite { path: str, png: bool }
     /// The size and the place of the tile grid.
     Tiles
     Unsaved { next: Next }
@@ -137,6 +139,12 @@ pub struct App {
     /// How far the outline's dashes have moved, as `pix.Look` has it.
     march: u32 = 0u32
     job: Option<Job> = .None
+    /// The job waits for a file dialog, which has the user's attention meanwhile, and whether the user wants it gone.
+    asking: bool = false
+    stop_asking: bool = false
+    /// The file that the user has agreed to replace, for the job that comes next.
+    agreed: Option<str> = .None
+    pictures: Pictures = Pictures {}
     quit: bool = false
     /// The image file that became this document.
     import_path: Option<str> = .None
@@ -156,7 +164,7 @@ pub struct App {
     count_at: Option<CountPart> = .None
     count_field: ui.TextField = ui.TextField {}
     control: Control = Control {}
-    /// The language that the user chose, whether Windows is in Finnish, and the texts that come of those.
+    /// The language that the user chose, whether the system is in Finnish, and the texts that come of those.
     language: Language = .System
     system_finnish: bool = false
     words: Words = Words {}
@@ -320,6 +328,8 @@ pub enum Msg {
     BackToNumber
     /// Tab goes on from the card's last button to its first field, or `back` from there to the button.
     GoRound { back: bool }
+    /// Replaces the file that was asked about.
+    Overwrite
     SaveFirst
     DropChanges
     /// Opens the copy that the dialog is about, or deletes it.
@@ -601,7 +611,14 @@ fn whole_number(text: str) -> Option<i64> {
     .Some(n)
 }
 
+/// Whether a message counts while a file dialog is open. The user can't do anything else then.
+fn Msg.passes_dialog(m: Msg) -> bool { m is .TipDue | .NoticeOver | .Sized | .March | .CopyDue | .Leave | .Stop | .Focused { .. } }
+
 pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if a.asking && !msg.passes_dialog() {
+        if msg is .Escape | .CloseDialog | .Ask { next: .Quit } { a.stop_asking = true }
+        return
+    }
     let had_card = a.has_card()
     let wakes = !(msg is .TipDue | .NoticeOver | .Sized | .March | .CopyDue)
     if wakes { a.input_ns = a.now_ns }
@@ -967,11 +984,19 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 a.go(next)
             }
         }
+        .Overwrite => {
+            if a.dialog is .Overwrite { path, png } {
+                a.agreed = .Some(path.clone())
+                a.dialog = .Closed
+                a.job = .Some(if png { Job.Export { ask: true } } else { Job.Save { ask: true } })
+            }
+        }
         .BringBack => a.job = .Some(.BringBack)
         .DropCopy => a.job = .Some(.DropCopy)
         .CloseDialog => {
             // The question about files goes back to the sheet.
             let back = a.dialog is .Replace { .. }
+            if a.dialog is .Overwrite { .. } { a.after_save = .None }
             a.dialog = if back { .Sheet } else { .Closed }
             cmds.focus(if back { a.card_end_id() } else { canvas_id() })
         }

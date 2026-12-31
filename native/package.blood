@@ -1,4 +1,4 @@
-/// `native`: what the editor needs from Windows and `ui` doesn't have.
+/// `native`: what the editor needs from Windows or Linux and `ui` doesn't have.
 Package {
     name: "native"
     src: "."
@@ -6,6 +6,12 @@ Package {
     ffi: Ffi {
         symbols: ["native_*"]
         common: Link { c_sources: ["files.c", "clipboard.c", "pipe.c", "language.c"], c_flags: ["-std=c17", "-Wall", "-Wextra"] }
+        // The clipboard goes through Wayland, and the file dialogs through D-Bus.
+        linux: Link {
+            c_sources: ["linux/clipboard.c", "linux/ext-data-control-v1.c", "linux/dialog.c", "linux/socket.c", "linux/system.c"]
+            c_flags: ["-D_GNU_SOURCE", "-I/usr/include/dbus-1.0", "-I/usr/lib/x86_64-linux-gnu/dbus-1.0/include", "-I/usr/lib/aarch64-linux-gnu/dbus-1.0/include"]
+            libs: ["wayland-client", "dbus-1"]
+        }
         windows: Link { libs: ["advapi32", "comdlg32", "gdi32", "ole32", "user32"] }
     }
 }

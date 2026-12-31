@@ -53,6 +53,7 @@ test "sheets go to the files that were asked for" {
         assert !std.sys.Fs.exists(dir.join("new.png")?)?
         // The tests run on some drive, and a name after its letter is in its current folder.
         let here = std.path.resolve(".")?
-        assert place_of("${here[0u64..2u64]}a.png") == place_of("A.png") && place_of("a.png") != place_of("b.png")
+        if std.os.target() is .Windows { assert place_of("${here[0u64..2u64]}a.png") == place_of("A.png") }
+        assert place_of("$here/a.png") == place_of("a.png") && place_of("a.png") != place_of("b.png")
     }
 }

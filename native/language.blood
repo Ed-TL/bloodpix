@@ -1,7 +1,7 @@
-/// The language of Windows.
+/// The language of the system.
 namespace native
 
 pub extern service Languages { fn finnish() -> i32 = "native_speaks_finnish" }
 
-/// Whether the user has Windows in Finnish.
+/// Whether the user has the system in Finnish.
 pub fn speaks_finnish() -> bool needs { Languages } { Languages.finnish() != 0 }

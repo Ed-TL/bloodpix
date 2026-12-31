@@ -32,6 +32,8 @@ pub struct Control {
     shot_ns: u64 = 0u64
     /// How many turns in a row the window has had nothing to draw.
     calm: u64 = 0u64
+    /// The picture of the window, with its size, where the system gives none and the main loop makes it.
+    picture: Option<(Vec<u8>, i64, i64)> = .None
     /// What's left of the last answer, and when some of it last went.
     unsent: Vec<u8> = []
     moved_ns: u64 = 0u64
@@ -171,11 +173,14 @@ fn Control.may_shoot(mut c: Control, now: u64) -> Shot {
         return .Later
     }
     let waited = now - c.shot_ns
-    let shows = waited >= SHOT_NS && c.calm >= 2u64
+    let shows = c.is_settled(now)
     if !shows && waited < LONGEST_SHOT_NS { return .Later }
     c.shot_ns = 0u64
     if shows { .Now } else { .Never }
 }
+/// Whether a picture was asked for, and the window has drawn everything since.
+fn Control.is_settled(c: Control, now: u64) -> bool { c.shot_ns != 0u64 && now - c.shot_ns >= SHOT_NS && c.calm >= 2u64 }
+
 /// How soon the pipe is looked at again.
 fn Control.look_ms(c: Control, now: u64) -> u64 {
     let quiet = now - c.last_ns
@@ -218,7 +223,8 @@ fn App.obey(mut a: App, line: str, win: Seen) -> str needs { native.Windows, nat
         "state" => return "{\"ok\":true,\"state\":${a.state_json(win)}}"
         "screenshot" => {
             if path == "" { fail pix.Refused { why: "Usage: screenshot <path.png>" } }
-            let .Some((bytes, w, h)) = native.window_picture() else { fail pix.Refused { why: "Could not capture the window." } }
+            let made = std.mem.take(mut a.control.picture)
+            let .Some((bytes, w, h)) = (if made is .Some(_) { move made } else { native.window_picture() }) else { fail pix.Refused { why: "Could not capture the window." } }
             let png = try { pix.png_of(w, h, move bytes)? } catch { e => fail pix.Refused { why: e.why } }
             let to = pix.with_ext(path, "png")
             let _ = try { std.sys.Fs.write_atomic(to, png)? } catch { _ => fail pix.Refused { why: "${pix.base_name(to)} can't be written." } }

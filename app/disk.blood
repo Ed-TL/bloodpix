@@ -8,6 +8,14 @@ pub fn App.file_name(a: App) -> str { if a.path is .Some(p) { pix.base_name(p) }
 
 /// Does what the last messages left for the main loop. False if there was nothing.
 fn App.do_pending(mut a: App) -> bool needs { native.Dialogs, native.Clipboard, std.sys.Fs } {
+    if std.mem.replace(mut a.stop_asking, false) && a.asking {
+        native.Dialogs.stop()
+        a.asking = false
+        a.job = .None
+        a.after_save = .None
+        return true
+    }
+    let asked = a.asking
     let done = std.mem.replace(mut a.share, false)
     if done { a.share_clip() }
     if std.mem.replace(mut a.unsaved_settings, false) {
@@ -18,6 +26,11 @@ fn App.do_pending(mut a: App) -> bool needs { native.Dialogs, native.Clipboard, 
     // that in it, so jobs wait for the end of both.
     if !a.tools.active() && !a.doc.is_trying() && std.mem.take(mut a.job) is .Some(job) {
         a.run(job)
+        if a.asking {
+            // The job starts over on the next turn, and gets no further than here until the file dialog has an answer.
+            a.job = .Some(job)
+            return done || !asked
+        }
         // A new image or the copied size can have come up.
         a.fill_numbers()
         done = true
@@ -25,17 +38,21 @@ fn App.do_pending(mut a: App) -> bool needs { native.Dialogs, native.Clipboard, 
     done
 }
 
-/// Does a job. A file dialog blocks the window meanwhile, as Windows programs do.
+/// Does a job. A file dialog blocks the window meanwhile, as Windows programs do. On Linux the window has to go on, so there
+/// `asking` tells that the job isn't done yet.
 fn App.run(mut a: App, job: Job) needs { native.Dialogs, native.Clipboard, std.sys.Fs } {
     match job {
         .Open => {
             let near = if a.path is .Some(p) { pix.folder(p) } else { "" }
-            let picked = try { native.ask_file(.Open, a.tr("Open"), near, "", [a.tr("Projects and images"), a.tr("All files")])? } catch { _ => return a.say(a.tr("The file dialog didn't open."), true) }
-            if picked is .Some(path) { a.open(path) }
+            if a.ask(.Open, a.tr("Open"), near, "", [a.tr("Projects and images"), a.tr("All files")]) is .Some(path) { a.open(path) }
         }
         .Save { ask } => {
             let next = std.mem.take(mut a.after_save)
             let done = a.save(ask)
+            if a.asking || a.dialog is .Overwrite { .. } {
+                a.after_save = move next
+                return
+            }
             if done && next is .Some(n) { if n is .Quit { a.quit = true } else { a.go(n) } }
         }
         .Export { ask } => a.export(ask)
@@ -111,7 +128,7 @@ fn App.png_target(a: App) -> Option<str> needs { std.sys.Fs } {
 }
 
 fn App.export(mut a: App, ask: bool) needs { native.Dialogs, std.sys.Fs } {
-    let known: Option<str> = if ask { .None } else { a.png_target() }
+    let known: Option<str> = if ask || a.asking { .None } else { a.png_target() }
     let path = if known is .Some(p) { p.clone() } else {
         let .Some(picked) = a.ask_where(a.tr("Export as PNG"), "png") else { return }
         picked
@@ -126,28 +143,46 @@ fn App.export_to(mut a: App, path: str) needs { std.sys.Fs } fails { Trouble } {
     a.export_path = .Some(path.clone())
 }
 
+/// Whether the system's file dialog asks before a file is replaced. On Linux that depends on the desktop, so there the editor
+/// always asks itself.
+fn dialogs_ask() -> bool { !(std.os.target() is .Linux) }
+
+fn is_there(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.exists(path)? } catch { _ => true } }
+
 /// Asks for a file to write, starting from the names the document has already.
 fn App.ask_where(mut a: App, title: str, ext: str) -> Option<str> needs { native.Dialogs, std.sys.Fs } {
+    if std.mem.take(mut a.agreed) is .Some(path) { return .Some(path) }
     let project = ext == PROJECT_EXT
     let near = if project { a.path.clone() } else { a.png_path() }
     let name = if !project && near is .Some(p) { pix.stem(pix.base_name(p)) } else if a.path is .Some(p) { pix.stem(pix.base_name(p)) } else { a.file_name() }
     let what: native.Ask = if project { .SaveProject } else { .SavePng }
-    a.ask_path(what, title, if near is .Some(p) { pix.folder(p) } else { "" }, "$name.$ext", ext)
+    let .Some(path) = a.ask_path(what, title, if near is .Some(p) { pix.folder(p) } else { "" }, "$name.$ext", ext) else { return .None }
+    // The document's own file may be replaced without asking.
+    let own = if project { a.path.clone() } else { a.export_path.clone() }
+    if dialogs_ask() || own == .Some(path.clone()) || !is_there(path) { return .Some(path) }
+    a.dialog = .Overwrite { path, png: !project }
+    .None
 }
 
-/// Whether there's a file at `path` that Windows hasn't asked about, as the dialog gave another name.
-fn is_unasked(typed: str, path: str) -> bool needs { std.sys.Fs } { path != typed && (try { std.sys.Fs.exists(path)? } catch { _ => true }) }
+/// Shows a file dialog, or looks whether the one that's open has an answer. Nothing if the user cancels or isn't done.
+fn App.ask(mut a: App, what: native.Ask, title: str, near: str, name: str, kinds: [str]) -> Option<str> needs { native.Dialogs } {
+    let asked = try { native.ask_file(what, title, near, name, kinds)? } catch { _ => { a.say(a.tr("The file dialog didn't open."), true); native.Asked.Cancelled } }
+    a.asking = asked is .Open
+    if move asked is .Chosen { path } { .Some(path) } else { .None }
+}
+
+/// Whether there's a file at `path` that the dialog hasn't asked about, as it gave another name.
+fn is_unasked(typed: str, path: str) -> bool needs { std.sys.Fs } { path != typed && is_there(path) }
 
 /// Shows the dialog for a file to write. If the name needs its extension and that file is there already, the dialog comes again
-/// with the whole name, so that Windows asks about replacing it.
+/// with the whole name, so that it asks about replacing it.
 fn App.ask_path(mut a: App, what: native.Ask, title: str, near: str, name: str, ext: str) -> Option<str> needs { native.Dialogs, std.sys.Fs } {
     let (dir, start) = (near.clone(), name.clone())
     let kind = a.tr(if what == .SaveProject { "Project" } else { "PNG image" })
     while true {
-        let picked = try { native.ask_file(what, title, dir, start, [kind.clone()])? } catch { _ => { a.say(a.tr("The file dialog didn't open."), true); return .None } }
-        let .Some(typed) = picked else { return .None }
+        let .Some(typed) = a.ask(what, title, dir, start, [kind.clone()]) else { return .None }
         let path = pix.with_ext(typed, ext)
-        if !is_unasked(typed, path) { return .Some(path) }
+        if !dialogs_ask() || !is_unasked(typed, path) { return .Some(path) }
         dir = pix.folder(path)
         start = pix.base_name(path)
     }

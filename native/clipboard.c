@@ -91,7 +91,7 @@ int64_t native_clipboard_put(const uint8_t *png, size_t png_size, const uint8_t 
     uint32_t count = GetClipboardSequenceNumber();
     return GetClipboardOwner() == window ? (int64_t)count : -2;
 }
-#else
+#elif !defined(__linux__)
 uint32_t native_clipboard_count(void) { return 0; }
 int32_t native_clipboard_has_image(void) { return 0; }
 int64_t native_clipboard_get(int32_t what, uint8_t *out, size_t room) {

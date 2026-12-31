@@ -230,6 +230,12 @@ test "a copy never gets the files of another document" {
 test "a file that the program is started with has its whole path" {
     provide { native.Paths } {
         let whole = native.full_path("cat.vkpx")
+        if !(std.os.target() is .Windows) {
+            assert whole.ends_with("/cat.vkpx") && whole.starts_with("/") && native.full_path(whole) == whole
+            assert native.full_path("./cat.vkpx") == whole && native.full_path("/usr//./bin/../cat 🐈.vkpx") == "/usr/cat 🐈.vkpx"
+            assert native.full_path("/") == "/" && native.full_path("/none/../cat.vkpx") == "/none/../cat.vkpx"
+            return
+        }
         assert whole.ends_with("\\cat.vkpx") && whole.byte(1u64) == 58u8 && native.full_path(whole) == whole
         assert native.full_path("C:/art/../pets/cat.vkpx") == "C:\\pets\\cat.vkpx"
     }

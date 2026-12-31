@@ -419,12 +419,13 @@ fn App.is_ours(a: App, file: str) -> bool needs { std.sys.Fs } {
     false
 }
 
-/// Files that are there already and that nobody has agreed to lose. Windows has asked about `path` itself.
+/// Files that are there already and that nobody has agreed to lose. `path` itself is one only if the file dialog hasn't asked
+/// about it.
 fn App.sheet_losses(a: App, path: str) -> Vec<str> needs { std.sys.Fs } {
     let out: Vec<str> = []
     for (png, json) in a.sheet_targets(path) {
         for file in [png.clone(), if json is .Some(j) { j.clone() } else { png.clone() }] {
-            if file.lower() == path.lower() || out.contains(file) { continue }
+            if (dialogs_ask() && file.lower() == path.lower()) || out.contains(file) { continue }
             let there = try { std.sys.Fs.exists(file)? } catch { _ => true }
             if there && !a.is_ours(file) { out.push(file.clone()) }
         }

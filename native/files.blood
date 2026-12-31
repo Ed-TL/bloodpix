@@ -1,8 +1,10 @@
-/// The file dialogs of Windows, and its paths.
+/// The file dialogs of the system, and its paths.
 namespace native
 
 pub extern service Dialogs {
     fn ask_file(what: i32, @ptr title: [u16], @ptr kinds: [u16], @ptr folder: [u16], mut path: [u16]) -> i32 = "native_ask_file"
+    /// Takes away a dialog that's open.
+    fn stop() = "native_ask_stop"
 }
 
 pub extern service Paths {
@@ -22,16 +24,20 @@ fn Ask.patterns(a: Ask) -> Vec<str> {
     }
 }
 
+/// What came of a dialog. Windows waits until the user is done with it. On Linux it's a program of its own, and stays open
+/// while the editor goes on.
+@derive(Eq, Show)
+pub enum Asked { Chosen { path: str }, Cancelled, Open }
+
 /// The dialog could not be shown.
 @derive(Eq, Show)
 pub struct NoDialog {}
 
 priv const PATH_MAX: u64 = 32768u64
 
-/// Asks for a file and waits for the answer. `name` is suggested, and `folder` is shown first unless it's empty.
+/// Asks for a file. While the dialog is open, asking again gives its answer once there's one. `name` is suggested, and `folder` is shown first unless it's empty.
 /// `kinds` are the names of the kinds of files: projects and images, and all files for opening, or else one.
-/// Gives nothing if the user cancels.
-pub fn ask_file(what: Ask, title: str, folder: str, name: str, kinds: [str]) -> Option<str> needs { Dialogs } fails { NoDialog } {
+pub fn ask_file(what: Ask, title: str, folder: str, name: str, kinds: [str]) -> Asked needs { Dialogs } fails { NoDialog } {
     let path = Vec.filled<u16>(PATH_MAX, 0u16)
     let start = std.sys.utf8_to_utf16_nul(name)
     for i in 0u64..std.num.min(start.len(), PATH_MAX - 1u64) { path[i] = start[i] }
@@ -42,13 +48,15 @@ pub fn ask_file(what: Ask, title: str, folder: str, name: str, kinds: [str]) -> 
     filter.push(0u16)
     let answer = Dialogs.ask_file(kind, std.sys.utf8_to_utf16_nul(title), filter, std.sys.utf8_to_utf16_nul(folder), mut path)
     if answer < 0 { fail NoDialog {} }
-    if answer == 0 { return .None }
+    if answer == 0 { return .Cancelled }
+    if answer == 2 { return .Open }
     let n: u64 = 0u64
     while n < PATH_MAX && path[n] != 0u16 { n += 1u64 }
-    .Some(try { std.sys.utf16_slice_to_utf8(path[0u64..n])? } catch { _ => fail NoDialog {} })
+    .Chosen { path: try { std.sys.utf16_slice_to_utf8(path[0u64..n])? } catch { _ => fail NoDialog {} } }
 }
 
-/// `path` from its drive on, so that it means the same file wherever the program is started. Itself if Windows can't tell.
+/// `path` from its drive or root on, so that it means the same file wherever the program is started. Itself if the system can't
+/// tell.
 pub fn full_path(path: str) -> str needs { Paths } {
     let full = Vec.filled<u16>(PATH_MAX, 0u16)
     let n = Paths.full_path(std.sys.utf8_to_utf16_nul(path), mut full)

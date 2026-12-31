@@ -43,7 +43,7 @@ int32_t native_full_path(const uint16_t *path, uint16_t *full, size_t full_len) 
     DWORD n = GetFullPathNameW((const wchar_t *)path, (DWORD)full_len, (wchar_t *)full, NULL);
     return n < full_len ? (int32_t)n : 0;
 }
-#else
+#elif !defined(__linux__)
 int32_t native_full_path(const uint16_t *path, uint16_t *full, size_t full_len) {
     (void)path, (void)full, (void)full_len;
     return 0;
@@ -52,4 +52,9 @@ int32_t native_ask_file(int32_t what, const uint16_t *title, const uint16_t *kin
     (void)what, (void)title, (void)kinds, (void)folder, (void)path, (void)path_len;
     return -1;
 }
+#endif
+
+#ifndef __linux__
+// The dialogs of Windows are never left open.
+void native_ask_stop(void) {}
 #endif

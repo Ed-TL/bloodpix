@@ -2,10 +2,13 @@
 namespace bloodpix
 
 const WIN: ui.app.Main = ui.app.MAIN
+/// How often an open file dialog is asked whether the user is done.
+const ASKING_MS: u64 = 30
 
 fn shell(a: App, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     let mark = if a.doc.dirty() { "● " } else { "" }
-    sh.window_with(WIN, "$mark${a.file_name()} – bloodpix", ui.app.WindowSpec {
+    // Linux desktops know the program, and with that its icon, by the first title.
+    sh.window_with(WIN, if a.now_ns == 0u64 { "bloodpix" } else { "$mark${a.file_name()} – bloodpix" }, ui.app.WindowSpec {
         kind: .Standard { initial_size: ui.Size { w: 1280.0, h: 800.0 }, min: .Some(ui.Size { w: 900.0, h: 640.0 }) }
         capacity: 1024u64
     })
@@ -49,7 +52,9 @@ fn show_canvas(mut a: App, mut r: ui.app.Runner<ui.app.Main, Msg>) -> bool needs
     if !a.draw_scene(w.to_i64(), h.to_i64()) { return false }
     let bytes = a.canvas.bytes
     let (cw, ch) = (a.canvas.w.to_u64(), a.canvas.h.to_u64())
-    let _ = r.with_window(WIN) { mut sh => let _ = sh.upload_external(CANVAS_SLOT, bytes, cw, ch, .Rgba8) }
+    let id = a.pictures.canvas
+    let _ = r.with_window(WIN) { mut sh => id = place_picture(mut sh, CANVAS_SLOT, id, bytes, cw, ch) }
+    a.pictures.canvas = id
     r.invalidate(WIN)
     true
 }
@@ -69,32 +74,98 @@ fn App.draw_scene(mut a: App, w: i64, h: i64) -> bool {
 /// Draws the colour panel's pictures again when their colours change.
 fn show_picker(mut a: App, mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost } {
     let (hue, scale, c) = (a.hsv.h, a.scale, a.color())
-    if a.picker.draw_shades(hue, scale) { send_picture(mut r, SHADES_SLOT, a.picker.shades) }
-    if a.picker.draw_hues(scale) { send_picture(mut r, HUES_SLOT, a.picker.hues) }
-    if a.picker.draw_alphas(c, scale) { send_picture(mut r, ALPHAS_SLOT, a.picker.alphas) }
+    if a.picker.draw_shades(hue, scale) { a.pictures.shades = send_picture(mut r, SHADES_SLOT, a.pictures.shades, a.picker.shades) }
+    if a.picker.draw_hues(scale) { a.pictures.hues = send_picture(mut r, HUES_SLOT, a.pictures.hues, a.picker.hues) }
+    if a.picker.draw_alphas(c, scale) { a.pictures.alphas = send_picture(mut r, ALPHAS_SLOT, a.pictures.alphas, a.picker.alphas) }
 }
 
-fn send_picture(mut r: ui.app.Runner<ui.app.Main, Msg>, slot: ui.ExternalSlot, p: Picture) needs { ui.WindowHost } {
-    let _ = r.with_window(WIN) { mut sh => let _ = sh.upload_external(slot, p.bytes, p.w, p.h, .Rgba8) }
+fn send_picture(mut r: ui.app.Runner<ui.app.Main, Msg>, slot: ui.ExternalSlot, was: ui.ImageId, p: Picture) -> ui.ImageId needs { ui.WindowHost } {
+    let id = was
+    let _ = r.with_window(WIN) { mut sh => id = place_picture(mut sh, slot, was, p.bytes, p.w, p.h) }
     r.invalidate(WIN)
+    id
+}
+
+/// Puts a picture into its slot, and tells where it is then. On Linux `ui` has no slots, so it replaces the ordinary image that
+/// it was before.
+fn place_picture(mut sh: ui.Window, slot: ui.ExternalSlot, was: ui.ImageId, bytes: [u8], w: u64, h: u64) -> ui.ImageId needs { ui.WindowHost } {
+    if sh.upload_external(slot, bytes, w, h, .Rgba8) { return ui.ImageId.external(slot) }
+    let id = sh.replace_image(if was.is_external() { ui.ImageId.none() } else { was }, bytes, w, h)
+    if id.is_none() { was } else { id }
+}
+
+/// What the window looks like, as R, G, B, A bytes with the width and the height. It's drawn once more where nobody sees it, as
+/// `ui` can only read that on Linux.
+fn picture_of(mut a: App, win: ui.WindowInfo) -> Option<(Vec<u8>, i64, i64)> needs { ui.WindowHost } {
+    let r = ui.app.Runner.open_headless<ui.app.Main, Msg>(if win.scale > 1.0 { .Retina2x } else { .Scale1x })
+    let size = ui.Size { w: win.w, h: win.h }
+    let out: Option<(Vec<u8>, i64, i64)> = .None
+    for turn in 0u64..3u64 {
+        let on = r.next(mut a, { _a, mut sh => sh.window_with(WIN, "bloodpix", ui.app.WindowSpec { kind: .Standard { initial_size: size }, capacity: 1024u64 }) }, draw, { mut _a, move _msg, mut _cmds => () })
+        if !on { break }
+        let _ = r.with_window(WIN) { mut sh =>
+            if turn == 0u64 { lend_pictures(a, mut sh) }
+            if turn == 2u64 {
+                let px = sh.pixel_size()
+                let bytes = Vec.filled<u8>(px.byte_len(), 0u8)
+                if !px.is_empty() && sh.read_pixels(mut bytes) == bytes.len() {
+                    // They come as B, G, R, A.
+                    for i in 0u64..bytes.len() / 4u64 {
+                        let b = bytes[i * 4u64]
+                        bytes[i * 4u64] = bytes[i * 4u64 + 2u64]
+                        bytes[i * 4u64 + 2u64] = b
+                    }
+                    out = .Some((move bytes, px.w.to_i64(), px.h.to_i64()))
+                }
+            }
+        }
+        r.invalidate(WIN)
+    }
+    r.close()
+    out
+}
+
+/// Gives another window the pictures. A new window numbers its images from 1 on, so in this order they get the same numbers.
+fn lend_pictures(a: App, mut sh: ui.Window) needs { ui.WindowHost } {
+    let k = a.picker
+    for n in 1u32..5u32 {
+        if a.pictures.shades.raw == n { let _ = sh.upload_image(k.shades.bytes, k.shades.w, k.shades.h) }
+        if a.pictures.hues.raw == n { let _ = sh.upload_image(k.hues.bytes, k.hues.w, k.hues.h) }
+        if a.pictures.alphas.raw == n { let _ = sh.upload_image(k.alphas.bytes, k.alphas.w, k.alphas.h) }
+        if a.pictures.canvas.raw == n { let _ = sh.upload_image(a.canvas.bytes, a.canvas.w.to_u64(), a.canvas.h.to_u64()) }
+    }
+}
+
+/// The folders for the settings and for unsaved work. Windows has one for both.
+fn homes() -> Option<(str, str)> needs { std.sys.Env } {
+    if std.os.target() is .Windows {
+        let .Some(local) = std.sys.Env.var("LOCALAPPDATA") else { return .None }
+        return .Some(("$local/bloodpix", "$local/bloodpix"))
+    }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let settings = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    let state = std.sys.Env.var("XDG_STATE_HOME") ?? ""
+    // Only whole paths count.
+    if !settings.starts_with("/") { settings = "$home/.config" }
+    if !state.starts_with("/") { state = "$home/.local/state" }
+    if settings.starts_with("/") && state.starts_with("/") && home != "" { .Some(("$settings/bloodpix", "$state/bloodpix")) } else { .None }
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let a = App.new(pix.Document.new(320, 240))
     let start = start_from(std.os.args())
     provide { ui.WindowHost, native.Dialogs, native.Paths, native.Pipe, native.Windows, native.Languages, native.ClipboardCalls, native.Clipboard.System } {
-        let home: Option<str> = .None
-        if std.sys.Env.var("LOCALAPPDATA") is .Some(local) { home = .Some("$local/bloodpix") }
+        let home = homes()
         // Before anything is said.
         a.system_finnish = native.speaks_finnish()
-        if home is .Some(h) { a.load_settings("$h/settings.toml") } else { a.set_language(.System) }
+        if home is .Some((h, _)) { a.load_settings("$h/settings.toml") } else { a.set_language(.System) }
         if start.file is .Some(path) {
             a.open(native.full_path(path))
         } else if copied_size() is .Some((w, h)) {
             a.show(pix.Document.new(w, h), .None)
             a.say(a.tr("The canvas has the size of the copied image."), false)
         }
-        if home is .Some(h) {
+        if home is .Some((_, h)) {
             let dir = "$h/unsaved"
             let now = std.sys.Clock.wall().ns
             a.left_copies = find_copies(dir, now)
@@ -113,10 +184,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
             if a.keep_copy() { r.invalidate(WIN) }
             if a.control.on {
                 let info = r.window(WIN)
+                if std.os.target() is .Linux && a.control.is_settled(a.now_ns) && info is .Some(w) { a.control.picture = picture_of(mut a, w) }
                 let size = if info is .Some(w) { (w.w.to_i64(), w.h.to_i64()) } else { (0i64, 0i64) }
                 if a.hear(Seen { w: size.0, h: size.1 }) { r.invalidate(WIN) }
-                r.set_idle_wait_ms(a.control.look_ms(a.now_ns))
             }
+            r.set_idle_wait_ms(if a.asking { ASKING_MS } else if a.control.on { a.control.look_ms(a.now_ns) } else { ui.app.DEFAULT_IDLE_WAIT_MS })
             if std.mem.replace(mut a.quit, false) {
                 closed = true
                 r.request_quit()

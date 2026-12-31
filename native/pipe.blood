@@ -1,4 +1,5 @@
-/// A pipe through which other programs on this computer can talk to the window, and pictures of the window.
+/// A pipe through which other programs on this computer can talk to the window, and pictures of the window. On Linux it's a socket
+/// in the user's runtime folder.
 namespace native
 
 pub extern service Pipe {

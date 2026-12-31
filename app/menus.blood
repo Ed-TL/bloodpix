@@ -149,7 +149,7 @@ fn english_groups(a: App) -> Vec<Vec<MenuItem>> {
             ],
             // Each language has its own name, so that it's found by those who don't know the other one.
             [
-                MenuItem { label: "Language of Windows", ticked: a.language == .System, msg: .SetLanguage { language: .System } },
+                MenuItem { label: "Language of the system", ticked: a.language == .System, msg: .SetLanguage { language: .System } },
                 MenuItem { label: "English", ticked: a.language == .English, msg: .SetLanguage { language: .English } },
                 MenuItem { label: "Suomi", ticked: a.language == .Finnish, msg: .SetLanguage { language: .Finnish } },
             ],
@@ -263,6 +263,7 @@ fn dialog_layer(mut v: ui.View<Msg>, a: App) {
         }
         .Tiles => tiles_card(mut v, a)
         .Unsaved { next } => unsaved_dialog(mut v, a, next)
+        .Overwrite { path, .. } => overwrite_dialog(mut v, a, path)
         .Rescue { found } => rescue_dialog(mut v, a, found)
     }
 }
@@ -405,6 +406,16 @@ fn field_style(mut v: ui.View<Msg>, key: str, pt: f32, good: bool) -> ui.StyleId
         pad: ui.Insets.xy(8.0, 4.0)
         focus_for: v.scope_id().child(key)
     })
+}
+
+/// Enter doesn't answer this one, as the file would be gone.
+fn overwrite_dialog(mut v: ui.View<Msg>, a: App, path: str) {
+    let t = ink()
+    dialog_card(mut v, a.tr("Replace this file?")) { mut v =>
+        v.text("why", a.tr("What's in it now would be lost."), text_style(mut v, 13.0, ui.FACE_REGULAR, t.muted))
+        v.text("name", pix.base_name(path), text_style(mut v, 13.0, ui.FACE_REGULAR, t.text))
+        dialog_end(mut v, a, "replace", a.tr("Replace"), true, Msg.Overwrite)
+    }
 }
 
 fn unsaved_dialog(mut v: ui.View<Msg>, a: App, next: Next) {

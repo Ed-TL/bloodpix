@@ -59,7 +59,7 @@ Tile grid | Ruutuverkko
 Tile grid size… | Ruutuverkon koko…
 Tile horizontally | Toista vaakasuunnassa
 Tile vertically | Toista pystysuunnassa
-Language of Windows | Windowsin kieli
+Language of the system | Järjestelmän kieli
 
 # Tools and their options
 Pencil | Kynä
@@ -302,6 +302,8 @@ The copied image is damaged. | Kopioitu kuva on vioittunut.
 The file dialog didn't open. | Tiedostoikkuna ei auennut.
 The copy can't be deleted now. | Kopiota ei voi poistaa nyt.
 The canvas has the size of the copied image. | Piirtoalue on kopioidun kuvan kokoinen.
+What's in it now would be lost. | Sen nykyinen sisältö menetettäisiin.
+Choose the file in the other window. Esc cancels. | Valitse tiedosto toisessa ikkunassa. Esc peruu.
 The control pipe can't be started. Another window may have one with this name. | Ohjausputkea ei voi käynnistää. Toisella ikkunalla voi olla samanniminen.
 The settings can't be saved. | Asetuksia ei voi tallentaa.
 A document can have {} layers. | Kuvassa voi olla {} tasoa.

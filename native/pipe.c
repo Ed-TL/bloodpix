@@ -141,7 +141,7 @@ int64_t native_window_picture(uint8_t *out, size_t out_len) {
     if (dc) DeleteDC(dc);
     return done ? size : 0;
 }
-#else
+#elif !defined(__linux__)
 int32_t native_pipe_open(const uint16_t *name) {
     (void)name;
     return 0;

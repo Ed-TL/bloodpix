@@ -211,7 +211,7 @@ test "the settings file tells the language" {
 }
 
 test "a new choice keeps everything else in the settings" {
-    assert with_language("", .Finnish) == "[view]\nlanguage = \"fi\"   # \"system\" (the language of Windows), \"en\" (English) or \"fi\" (Finnish)\n"
+    assert with_language("", .Finnish) == "[view]\nlanguage = \"fi\"   # \"system\" (the language of the system), \"en\" (English) or \"fi\" (Finnish)\n"
     for (was, now) in [
         ("# mine\n[view]\nlanguage = \"en\"   # note\nshow = true\n\n[a]\nlanguage = \"en\"\n", "# mine\n[view]\nlanguage = \"fi\"   # note\nshow = true\n\n[a]\nlanguage = \"en\"\n"),
         ("[view]\r\nlanguage = \"en\"\r\nshow = true\r\n", "[view]\r\nlanguage = \"fi\"\r\nshow = true\r\n"),

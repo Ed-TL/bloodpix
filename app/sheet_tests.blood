@@ -168,7 +168,10 @@ test "the sheet and its JSON file are written, and no other file is lost without
         // Without a JSON file there's nothing to lose. Windows asks about the image itself, however its name is written.
         send(mut a, .SetSheetJson { on: false })
         std.sys.Fs.write_atomic(png, std.bytes.of_str("old"))?
-        assert a.sheet_losses(png).is_empty() && a.sheet_losses(dir.join("CAT.PNG")?).is_empty()
+        // On Linux the editor asks itself, and names in other letters are other files.
+        if dialogs_ask() { assert a.sheet_losses(png).is_empty() && a.sheet_losses(dir.join("CAT.PNG")?).is_empty() } else {
+            assert a.sheet_losses(png) == [png.clone()] && a.sheet_losses(dir.join("CAT.PNG")?).is_empty()
+        }
         send(mut a, .SetSheetJson { on: true })
 
         a.dialog = .Replace { path: png.clone(), files: [json.clone()] }
@@ -177,7 +180,7 @@ test "the sheet and its JSON file are written, and no other file is lost without
         assert a.dialog is .Replace { .. } && read_text(json) == "mine"
         work(mut a, .CloseDialog)
         assert a.dialog is .Sheet && a.sheet.open && read_text(png) == "old"
-        a.dialog = .Replace { path: png.clone(), files: [json.clone()] }
+        a.dialog = .Replace { path: png.clone(), files: [png.clone(), json.clone()] }
         let want = a.sheet.made.sheets[0].to_json("cat.png")
         let picture = a.sheet.made.sheets[0].image.px.clone()
         work(mut a, .ExportSheet { replace: true })
@@ -375,4 +378,38 @@ test "the question about files answers to Escape, and Enter doesn't replace them
     click(mut scene, mut a, mut sh, dialog_part("buttons").child("replace"))
     assert a.job is .Some(.ExportSheet)
     scene.close()
+}
+
+test "a file is only replaced once the user has agreed" {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, native.Dialogs, FakeClipboard } {
+        let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
+        defer dir.close_quiet()
+        let (png, project) = (dir.join("cat.png")?, dir.join("cat.vkpx")?)
+        for file in [png.clone(), project.clone()] { std.sys.Fs.write_atomic(file, std.bytes.of_str("mine"))? }
+        let a = App.new(pix.Document.new(8, 8))
+        dab(mut a, 3, 100u64 * SEC)
+        // Cancel leaves the file alone, and what was to come after saving doesn't happen either.
+        a.dialog = .Overwrite { path: project.clone(), png: false }
+        a.after_save = .Some(.Quit)
+        work(mut a, .CloseDialog)
+        assert a.dialog is .Closed && a.after_save is .None && read_text(project) == "mine" && !a.quit
+        a.dialog = .Overwrite { path: project.clone(), png: false }
+        a.after_save = .Some(.Quit)
+        work(mut a, .Overwrite)
+        assert a.path == .Some(project.clone()) && !a.doc.dirty() && read_text(project) != "mine" && a.quit
+        a.dialog = .Overwrite { path: png.clone(), png: true }
+        work(mut a, .Overwrite)
+        assert a.export_path == .Some(png.clone()) && read_text(png) != "mine" && a.agreed is .None
+    }
+}
+
+test "the user can only give up a file dialog while it's open" {
+    let a = with_cells()
+    a.asking = true
+    a.job = .Some(.Open)
+    let steps = a.doc.history.undo.len()
+    for msg in [Msg.Undo, Msg.AddLayer, Msg.SetTool { tool: .Eraser }, Msg.Save] { send(mut a, msg.clone()) }
+    assert a.doc.history.undo.len() == steps && a.job == .Some(.Open) && !a.stop_asking && a.tools.tool != .Eraser
+    send(mut a, .Escape)
+    assert a.stop_asking
 }

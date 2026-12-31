@@ -1,0 +1,5 @@
+#!/bin/sh
+# Clang with wgpu-native. Blood only accepts headers from the folder next to the compiler's own, so build.sh copies this to
+# `bin` in the wgpu-native folder. `static` there has only the static library, so that one gets linked in.
+p=$(dirname "$(dirname "$(readlink -f "$0")")")
+exec clang -DUI_LINUX_HAS_WGPU=1 -DUI_LINUX_HAS_TEXT=1 -I"$p/include" -L"$p/static" "$@"

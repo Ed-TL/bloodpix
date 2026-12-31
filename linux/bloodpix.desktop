@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=bloodpix
+Comment=Pixel editor
+Comment[fi]=Pikselieditori
+Exec=bloodpix %f
+Icon=bloodpix
+Terminal=false
+Categories=Graphics;2DGraphics;RasterGraphics;
+MimeType=application/x-vkpx;image/png;image/jpeg;image/gif;image/bmp;image/webp;
+StartupWMClass=bloodpix

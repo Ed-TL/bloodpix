@@ -4,6 +4,14 @@ namespace bloodpix
 /// The picture of the canvas area in the window's memory.
 pub const CANVAS_SLOT: ui.ExternalSlot = ui.ExternalSlot { raw: 1u32 }
 
+/// Where the window has its pictures. They're in the slots, or if `ui` has none on this system, among its ordinary images.
+pub struct Pictures {
+    canvas: ui.ImageId = ui.ImageId.external(CANVAS_SLOT)
+    shades: ui.ImageId = ui.ImageId.external(SHADES_SLOT)
+    hues: ui.ImageId = ui.ImageId.external(HUES_SLOT)
+    alphas: ui.ImageId = ui.ImageId.external(ALPHAS_SLOT)
+}
+
 fn canvas_id() -> ui.Id { ui.key("window").child("frame").child("middle").child("canvas") }
 
 pub fn draw(_win: ui.app.Main, a: App, mut v: ui.View<Msg>) {
@@ -24,6 +32,7 @@ pub fn draw(_win: ui.app.Main, a: App, mut v: ui.View<Msg>) {
         notice_layer(mut v, a)
         menu_layer(mut v, a)
         dialog_layer(mut v, a)
+        if a.asking { asking_layer(mut v, a) }
         tip_layer(mut v, a)
     }
 }
@@ -39,7 +48,7 @@ fn canvas_area(mut v: ui.View<Msg>, a: App) {
         v.describe_label(a.tr("Canvas"))
         if a.canvas.w > 0 {
             let size = ui.Size { w: (a.canvas.w.to_f64() / a.scale).to_f32(), h: (a.canvas.h.to_f64() / a.scale).to_f32() }
-            v.image("picture", size, ui.ImageId.external(CANVAS_SLOT))
+            v.image("picture", size, a.pictures.canvas)
             v.decorative()
         }
     }
@@ -140,7 +149,7 @@ fn tool_key(mut v: ui.View<Msg>, low: u32, shift: bool, msg: Msg) {
     v.key(letter(low - 32u32), mods, msg.clone())
 }
 
-/// Zoom steps in a wheel event, above 0 away from the user. A notch is one step whatever Windows makes it scroll.
+/// Zoom steps in a wheel event, above 0 away from the user. A notch is one step whatever the system makes it scroll.
 fn wheel_steps(dy: f32, precise: bool) -> f32 {
     if precise { return -dy / WHEEL_STEP }
     if dy < 0.0 { 1.0 } else if dy > 0.0 { -1.0 } else { 0.0 }
@@ -216,6 +225,15 @@ fn notice_layer(mut v: ui.View<Msg>, a: App) {
             v.text("text", n.text, text_style(mut v, 12.5, ui.FACE_MEDIUM, t.text))
             v.describe_live_polite()
         }
+    }
+}
+
+/// Dims the window while a file dialog is open, as that may be somewhere else.
+fn asking_layer(mut v: ui.View<Msg>, a: App) {
+    let scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.5)), fade_enter: true, fade_exit: true })
+    v.col("asking", ui.Box { style: scrim, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.key(.Escape, ui.Mods {}, Msg.Escape)
+        v.text("text", a.tr("Choose the file in the other window. Esc cancels."), text_style(mut v, 13.0, ui.FACE_MEDIUM, ink().text))
     }
 }
 

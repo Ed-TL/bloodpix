@@ -81,7 +81,8 @@ Sprite sheet options (sheet command):
   --no-json                skip the metadata JSON
 
 Controlling an open window:
-  bloodpix.exe [file] --control-pipe [name] makes the pipe \\\\.\\pipe\\<name> (default bloodpix-control).
+  bloodpix [file] --control-pipe [name] makes the pipe \\\\.\\pipe\\<name> (default bloodpix-control).
+  On Linux it's the socket $$XDG_RUNTIME_DIR/<name>.sock.
   Each line sent there is a command, and gets one line of JSON back:
     state | screenshot <path.png> | open <path> | save [path.vkpx] | export <path.png> | quit | ping | help
   and the script commands layer, select, transform, resize, trim, crop, flip, fill, draw, palette, undo and redo,

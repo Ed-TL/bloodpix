@@ -2,7 +2,7 @@
 /// in a settings file like vkpix's.
 namespace bloodpix
 
-/// What the user has chosen. Without a choice it's Finnish if Windows is.
+/// What the user has chosen. Without a choice it's Finnish if the system is.
 @derive(Copy, Eq, Show)
 pub enum Language { System, English, Finnish }
 
@@ -158,7 +158,7 @@ fn with_language(settings: str, l: Language) -> str {
             while !out.is_empty() && out[out.len() - 1u64].trim() == "" { out.truncate(out.len() - 1u64) }
             if !out.is_empty() { out.push("") }
             out.push("[view]")
-            out.push("$own   # \"system\" (the language of Windows), \"en\" (English) or \"fi\" (Finnish)")
+            out.push("$own   # \"system\" (the language of the system), \"en\" (English) or \"fi\" (Finnish)")
             out.push("")
         }
     }

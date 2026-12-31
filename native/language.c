@@ -13,7 +13,7 @@ int32_t native_speaks_finnish(void) {
     if (!GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &count, names, &len) || count == 0) return 0;
     return (names[0] == L'f' || names[0] == L'F') && (names[1] == L'i' || names[1] == L'I') && (names[2] == 0 || names[2] == L'-');
 }
-#else
+#elif !defined(__linux__)
 int32_t native_speaks_finnish(void) {
     return 0;
 }
