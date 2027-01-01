@@ -269,7 +269,7 @@ fn App.obey(mut a: App, line: str, win: Seen) -> str needs { native.Windows, nat
 
 const HELP_JSON: str = "{\"ok\":true,\"commands\":[\"state\",\"screenshot <path.png>\",\"open <path>\",\"save [path.vkpx]\",\"export <path.png>\",\"quit\",\"ping\",\"help\"],\"edits\":[\"layer\",\"frame\",\"select\",\"transform\",\"resize\",\"trim\",\"crop\",\"flip\",\"fill\",\"draw\",\"palette\",\"undo\",\"redo\"],\"note\":\"The edits are the script commands that bloodpix_cli --help lists.\"}"
 
-/// The names of the tools are vkpix's.
+/// The name of the chosen tool, as the control pipe tells it.
 fn App.tool_text(a: App) -> str {
     match a.tools.tool {
         .Pencil => "Pencil"

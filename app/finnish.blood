@@ -1,6 +1,6 @@
 /// The Finnish texts of the interface. Each line has the English text as the code has it, and the Finnish one after the bar.
 /// `{}` stands for a number or a name, and there must be as many of them, in the same order. A test tells if one is missing.
-/// The terms are vkpix's. The names of layers belong to the document, so they stay as they are.
+/// The names of layers belong to the document, so they stay as they are.
 namespace bloodpix
 
 const FINNISH: str = """

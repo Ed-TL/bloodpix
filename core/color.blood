@@ -19,7 +19,7 @@ pub fn Color.rgba(r: u8, g: u8, b: u8, a: u8 ) -> Color {
 @inline pub fn Color.b(c: Color) -> u8 { ((c.bits >> 16u32) & 255u32).to_u8() }
 @inline pub fn Color.a(c: Color) -> u8 { (c.bits >> 24u32).to_u8() }
 
-/// Puts `src`, faded by a layer `opacity` of 0 to 255, over `dst`. Integer steps match vkpix, so both editors show the same pixels.
+/// Puts `src`, faded by a layer `opacity` of 0 to 255, over `dst`. It goes in whole numbers, so the pixels are the same everywhere.
 @inline
 pub fn blend_over(dst: u32, src: u32, opacity: u32) -> u32 {
     let sa = (src >> 24u32) * opacity / 255u32

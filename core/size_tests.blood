@@ -46,7 +46,7 @@ test "a larger or smaller canvas keeps the pixels at the chosen side" {
             let was = sized(d)
             let old = d.clone()
             assert d.resize_canvas(w, h, at) && d.w == w && d.h == h
-            // As vkpix has it: the middle is rounded towards the old corner.
+            // The middle is rounded towards the old corner.
             let x = [0i64, (w - 5) / 2, w - 5][at.x.to_u64()]
             let y = [0i64, (h - 4) / 2, h - 4][at.y.to_u64()]
             for l in 0u64..2u64 {

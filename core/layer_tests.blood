@@ -148,7 +148,7 @@ test "turning a layer over" {
 }
 
 test "turning over what's selected takes its shape along and leaves the rest" {
-    // As in vkpix: every pixel but the third.
+    // Every pixel but the third.
     let d = Document.new(4, 1)
     for (x, c) in [(0i64, RED), (1i64, BLUE), (2i64, INK), (3i64, WHITE)] { dot(mut d, x, 0, c) }
     d.mark_saved()

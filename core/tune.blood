@@ -1,4 +1,4 @@
-/// Adjusting colours: brightness and contrast, or hue and saturation, where the results are the same as in vkpix, pixel by pixel.
+/// Adjusting colours: brightness and contrast, or hue and saturation.
 /// Or one colour in place of another, or an outline, which are tried out in the same way.
 namespace pix
 
@@ -154,8 +154,8 @@ fn lit(p: simd<u32, 8>, factor: f32, offset: f32) -> simd<u32, 8> {
     joined(p, (channel(p, 0u32) - mid) * f + mid + o, (channel(p, 8u32) - mid) * f + mid + o, (channel(p, 16u32) - mid) * f + mid + o)
 }
 
-/// Turns the hue of the colours by `hue` degrees and multiplies their saturation, keeping their lightness (HSL). The steps
-/// and their order are those of vkpix, so that every rounding is too.
+/// Turns the hue of the colours by `hue` degrees and multiplies their saturation, keeping their lightness (HSL). The order
+/// of the steps matters for the rounding, and the tests have sums of the results.
 @inline
 fn tinted(p: simd<u32, 8>, hue: f32, factor: f32) -> simd<u32, 8> {
     let (none, one, two, full, round) = (all(0.0), all(1.0), all(2.0), all(255.0), all(360.0))

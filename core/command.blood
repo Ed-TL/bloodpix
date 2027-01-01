@@ -1,5 +1,5 @@
-/// The commands of scripts and of the control pipe, one on a line, such as `draw line 0 0 7 7 #ff0000`. They are vkpix's, so a
-/// script works in both. The ones here edit a document and tell about it. Whoever runs them does the ones with files.
+/// The commands of scripts and of the control pipe, one on a line, such as `draw line 0 0 7 7 #ff0000`. The
+/// ones here edit a document and tell about it. Whoever runs them does the ones with files.
 namespace pix
 
 /// Why a command wasn't done, in words for the user.

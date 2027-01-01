@@ -1,5 +1,5 @@
 /// The language of the interface. The code has the texts in English, and the Finnish ones are found by those. The choice is kept
-/// in a settings file like vkpix's, together with the onion skin and the form of the sprite sheets' JSON.
+/// in a settings file, together with the onion skin and the form of the sprite sheets' JSON.
 namespace bloodpix
 
 /// What the user has chosen. Without a choice it's Finnish if the system is.

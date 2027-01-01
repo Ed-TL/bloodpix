@@ -1,4 +1,4 @@
-/// Generating palettes: the same results as vkpix, on the right pixels, as one undo step.
+/// Generating palettes: the right colours, on the right pixels, as one undo step.
 namespace pix
 
 /// The colours of `many_colors` as a picture. Every 11th pixel is clear, but still has a colour in it.
@@ -19,8 +19,8 @@ fn sum_of_colors(palette: Vec<Color>) -> u32 {
 
 fn palette_of(m: Image, n: i64) -> Vec<Color> { if Splits.of(m) is .Some(s) { s.palette(n) } else { [] } }
 
-// The sums are of what vkpix's own `medianCutPalette` and `quantizeImage` make of the same picture, built with a stable sort.
-test "palettes are those of vkpix" {
+// The sums are of what another program with the same steps makes of the same picture, so they don't come from this code.
+test "palettes have the known colours" {
     let m = mixed()
     assert sum_of(m) == 0x27052f5au32
     let .Some(s) = Splits.of(m) else { assert false; return }
@@ -33,7 +33,7 @@ test "palettes are those of vkpix" {
     }
 }
 
-test "pixels get the colours that vkpix gives them, with every way of mixing" {
+test "pixels get the known colours, with every way of mixing" {
     let m = mixed()
     for (n, sums) in [
         (2i64, [0x951f6f32u32, 0x9064fb36u32, 0xf4bfe95cu32, 0xb00f07c2u32, 0x02704aaeu32, 0xf51d3eb3u32])

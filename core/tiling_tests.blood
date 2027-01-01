@@ -57,7 +57,7 @@ test "strokes and shapes go on over the edges, as one undo step" {
     } } }
 }
 
-test "a stroke from a copy goes where vkpix has it" {
+test "a stroke from a copy goes to the right place" {
     let d = Document.new(4, 4)
     let t = Tools { tiling: Tiling { across: true } }
     draw(mut t, mut d, pt(-1, 1), pt(1, 1), false)

@@ -1,6 +1,6 @@
 /// Sprite sheets: the frames of a document packed into one image, or into one for each layer, and where each of them went.
-/// The JSON is the same as vkpix's, and so are the layouts, apart from packed ones, which vkpix often makes into long strips.
-/// Animations, which vkpix doesn't have, add their times and tags to it. It can also be like Aseprite's, see `Sheet.to_text`.
+/// The JSON tells about the frames, and animations add their times and tags to it. It can also be like Aseprite's, see
+/// `Sheet.to_text`.
 namespace pix
 
 /// What a frame is: a whole layer or a cell of a grid over the image, both as they are in the shown frame, or a frame of the
@@ -156,7 +156,7 @@ pub fn Document.sheets(d: Document, asked: Sheeting, chosen: [u64]) -> Sheets fa
         for l in d.layers { shown.push(l.image.filled()) }
         for n in 0u64..(if how.separate { layers.len() } else { 1u64 }) {
             let from = if how.separate { layers[n..n + 1u64] } else { layers[0u64..layers.len()] }
-            // vkpix counts them from the bottom, and says 0 when there are many.
+            // Counted from the bottom, and none when there are many.
             let layer: Option<u64> = if from.len == 1u64 { .Some(from[0]) } else { .None }
             let frames: Vec<SheetFrame> = []
             let flats: Vec<Flat> = []

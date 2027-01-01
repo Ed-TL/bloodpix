@@ -115,7 +115,7 @@ pub fn Piece.turned(p: Piece, degrees: f64, cx: f64, cy: f64, w: i64, h: i64) ->
     let (tx, ty) = landing(a, sin, cos, cx, cy, w, h)
     let r = turned_box(a, sin, cos, (cx, cy), (tx, ty)).clip(w, h)
     if r.is_empty() { return Piece.nothing() }
-    // The middle of each pixel turned back, from the corner of the piece. The bit more decides ties, as vkpix does.
+    // The middle of each pixel turned back, from the corner of the piece. The bit more decides ties.
     let ox = cx - a.x0.to_f64() + 0.0000001
     let oy = cy - a.y0.to_f64() + 0.0000001
     let (pw, ph) = (p.image.w.to_f64(), p.image.h.to_f64())

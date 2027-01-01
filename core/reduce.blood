@@ -1,5 +1,4 @@
-/// Generating a palette: finding the colours that stand best for a layer, and giving its pixels only those. The steps are
-/// vkpix's, so that both editors make the same of a picture.
+/// Generating a palette: finding the colours that stand best for a layer, and giving its pixels only those.
 namespace pix
 
 /// How pixels between two colours of the palette are mixed from both.
@@ -99,8 +98,7 @@ fn Splits.of(m: Image) -> Option<Splits> {
         for i in 1u64..groups.len() { if groups[i].span > groups[at].span { at = i } }
         let g = groups[at]
         if g.span == 0u32 { break }
-        // Colours that are alike in this channel keep their order. vkpix leaves that to its sort, so with many colours a few
-        // of them can end up in the other half there.
+        // Colours that are alike in this channel keep their order, so the same picture always gets the same palette.
         std.sort.sort_by_key(mut all.slice_mut(g.from, g.to)) { t => (t.rgb >> g.shift) & 255u32 }
         let cut = half_of(all, g.from, g.to)
         let _ = groups.try_remove(at)
@@ -200,7 +198,7 @@ fn Nearest.search(n: Nearest, c: Color) -> u64 {
     spots[first].to_u64()
 }
 
-/// The noise of `Dither.Noise`. It's the Mersenne Twister of vkpix with the same seed, so the same each time.
+/// The noise of `Dither.Noise`. It's a Mersenne Twister that always has the same seed, so the same each time.
 struct Noise { words: Vec<u32>, at: u64 }
 
 const NOISE_WORDS: u64 = 624u64

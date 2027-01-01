@@ -1,4 +1,4 @@
-/// `.vkpx` projects and PNG images, as bytes. vkpix's projects, which are versions 1 to 3, still open.
+/// `.vkpx` projects and PNG images, as bytes. Older projects, from version 1 on, still open.
 namespace pix
 
 /// Why a file can't be used, in words for the user.
@@ -226,7 +226,7 @@ fn image_from_bytes(w: i64, h: i64, bytes: [u8]) -> Image requires size_ok(w, h)
 
 priv const SHORT: str = "The project file is incomplete."
 
-/// Reads a project. Versions 1 to 3 are vkpix's, which have one frame.
+/// Reads a project. Versions 1 to 3 have one frame.
 pub fn Project.from_bytes(bytes: [u8]) -> Project fails { BadFile } {
     let r = std.bytes.Reader.new(bytes)
     if r.u32_le() != .Some(MAGIC) { fail BadFile { why: "This file is not a bloodpix project." } }
@@ -412,7 +412,7 @@ pub fn Image.from_file_bytes(bytes: [u8]) -> Image fails { BadFile } {
 
 // ---- Palettes and selections as images
 
-/// A palette as a PNG file with one row, which has a pixel for each colour. vkpix's palettes are the same.
+/// A palette as a PNG file with one row, which has a pixel for each colour.
 pub fn palette_png(palette: [Color]) -> Vec<u8> fails { BadFile } {
     if palette.len == 0u64 || palette.len > MAX_PALETTE { fail BadFile { why: "A palette must have from 1 to $MAX_PALETTE colors." } }
     let m = Image.new(palette.len.to_i64(), 1)

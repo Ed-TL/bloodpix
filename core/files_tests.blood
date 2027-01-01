@@ -17,7 +17,7 @@ fn refuses(bytes: [u8]) -> str {
     } catch { BadFile { why } => why }
 }
 
-/// The project as vkpix writes it: version 3, or an older one without the time that follows the palette.
+/// The project in an older form: version 3, or one before it without the time that follows the palette.
 fn old_bytes(p: Project, version: u16) -> Vec<u8> {
     let d = p.doc
     let b = std.bytes.Bytes.new()
@@ -53,7 +53,7 @@ test "a project comes back as it was saved" {
     assert q.to_bytes()? == bytes
 }
 
-test "projects of vkpix open, and get one frame" {
+test "older projects open, and get one frame" {
     let p = sample()
     for version in [2u16, 3u16] {
         let old = old_bytes(p, version)

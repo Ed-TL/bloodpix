@@ -1,4 +1,4 @@
-/// Adjusting colours: the same results as vkpix, on the right pixels, as one undo step.
+/// Adjusting colours: the right results, on the right pixels, as one undo step.
 namespace pix
 
 /// Pure green.
@@ -35,8 +35,8 @@ fn sum_after(colors: Vec<u32>, t: Tune) -> u32 {
     std.hash.crc32(bytes_of(m))
 }
 
-// The sums are of what vkpix's own `adjustColor` makes of the same colours.
-test "brightness and contrast give what vkpix gives" {
+// The sums are of what another program with the same steps makes of the same colours, so they don't come from this code.
+test "brightness and contrast give the known results" {
     let colors = many_colors()
     for (b, c, want) in [
         (1i64, 0i64, 0xf1b5f986u32), (-1i64, 0i64, 0xf895948eu32), (37i64, 0i64, 0x07bfe511u32), (-63i64, 0i64, 0x15cc9b03u32)
@@ -48,7 +48,7 @@ test "brightness and contrast give what vkpix gives" {
     }
 }
 
-test "hue and saturation give what vkpix gives" {
+test "hue and saturation give the known results" {
     let colors = many_colors()
     for (h, s, want) in [
         (1i64, 0i64, 0x7a9d79a0u32), (-1i64, 0i64, 0xc14be603u32), (60i64, 0i64, 0xcadad3b7u32), (-60i64, 0i64, 0xf2e8c731u32)

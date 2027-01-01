@@ -1,7 +1,7 @@
 /// The starting palette, and the edits the palette panel makes.
 namespace pix
 
-/// vkpix's 24 colours, in its order.
+/// The 24 colours that a new image starts with.
 pub fn default_palette() -> Vec<Color> {
     let rgb: [u32; 24] = [
         0x111216u32, 0x2d3038u32, 0x525660u32, 0x80848eu32, 0xb4b8c0u32, 0xf5f5f7u32,
