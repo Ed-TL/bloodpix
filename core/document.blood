@@ -225,14 +225,29 @@ pub fn Document.paint(mut d: Document, run: Run, color: Color) {
 /// Takes back what the stroke has painted and lets it go on. Lines and shapes redraw themselves this way.
 pub fn Document.restart_stroke(mut d: Document) {
     if !d.drawing || d.is_trying() { return }
+    d.take_back(Mark {})
+}
+
+/// How far a stroke had come at some point: how many pixels it had changed, and if it had met any that showed or were clear.
+@derive(Copy, Eq, Show)
+struct Mark { count: u64 = 0u64, met: bool = false, missed: bool = false }
+
+/// How far the stroke is now, for `take_back`.
+fn Document.mark(d: Document) -> Mark { Mark { count: d.changes.len(), met: d.met, missed: d.missed } }
+
+/// Takes back what the stroke has painted since `to`. In a stroke of one colour no pixel changes twice, so the ones from before
+/// keep it. Does nothing if that stroke was ended or given up.
+fn Document.take_back(mut d: Document, to: Mark) {
+    let from = to.count
+    if !d.drawing || from > d.changes.len() { return }
     let layer = d.layers[d.stroke_layer].id
     let changes = std.mem.take(mut d.changes)
-    for c in changes { d.touched[c.index.to_u64()] = 0u8 }
-    d.put_pixels(layer, changes.view_of(), true)
-    changes.clear()
+    for i in from..changes.len() { d.touched[changes[i].index.to_u64()] = 0u8 }
+    d.put_pixels(layer, changes[from..changes.len()], true)
+    changes.truncate(from)
     d.changes = move changes
-    d.met = false
-    d.missed = false
+    d.met = to.met
+    d.missed = to.missed
 }
 
 fn Document.finish_stroke(mut d: Document) {

@@ -95,6 +95,7 @@ Size | Koko
 Brush size | Siveltimen koko
 Round brush | Pyöreä sivellin
 Square brush | Neliösivellin
+Pixel-perfect: leaves out corner pixels | Pikselintarkka: jättää kulmapikselit pois
 Left edge | Vasen reuna
 Top edge | Yläreuna
 Width | Leveys

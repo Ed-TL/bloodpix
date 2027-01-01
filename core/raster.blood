@@ -38,40 +38,60 @@ fn add_pressed(mut out: Vec<Run>, y: i64, x0: i64, x1: i64, brush: Brush) {
     }
 }
 
+/// The straight way from one point to another, a pixel at a time: sideways, up or down, or slantwise. `p` is where it is now.
+struct Walk { p: Point, to: Point, dx: i64, dy: i64, sx: i64, sy: i64, error: i64 }
+
+fn Walk.new(a: Point, b: Point) -> Walk {
+    let dx = (b.x - a.x).abs()
+    let dy = -(b.y - a.y).abs()
+    Walk { p: a, to: b, dx, dy, sx: if a.x < b.x { 1 } else { -1 }, sy: if a.y < b.y { 1 } else { -1 }, error: dx + dy }
+}
+
+/// How many steps are left. All of them go the longer way, and some the shorter way too.
+fn Walk.left(w: Walk) -> i64 { std.num.max((w.to.x - w.p.x).abs(), (w.to.y - w.p.y).abs()) }
+
+/// Takes the next step.
+@inline
+fn Walk.step(mut w: Walk) {
+    let twice = 2 * w.error
+    if twice >= w.dy {
+        w.error += w.dy
+        w.p.x += w.sx
+    }
+    if twice <= w.dx {
+        w.error += w.dx
+        w.p.y += w.sy
+    }
+}
+
 /// Adds a line from `a` to `b`, both ends included: the brush pressed at every step.
 pub fn add_line(mut out: Vec<Run>, a: Point, b: Point, brush: Brush) {
+    let walk = Walk.new(a, b)
+    add_steps(mut out, mut walk, walk.left(), brush)
+}
+
+/// Takes `n` steps and adds them, with the brush pressed where the walk was and at every step.
+fn add_steps(mut out: Vec<Run>, mut walk: Walk, n: i64, brush: Brush) {
+    let ahead = walk.clone()
+    for _ in 0i64..n { ahead.step() }
     let low = brush.low()
-    let top = std.num.min(a.y, b.y) + low
+    let top = std.num.min(walk.p.y, ahead.p.y) + low
     let first = out.len()
-    for i in 0i64..(b.y - a.y).abs() + brush.size {
+    for i in 0i64..(ahead.p.y - walk.p.y).abs() + brush.size {
         out.push(Run { y: top + i, x0: std.i64.MAX, x1: std.i64.MIN })
     }
     let insets: Vec<i64> = []
     for r in 0i64..brush.size { insets.push(brush.inset(r)) }
 
     // Neighbouring steps overlap or touch in every row, so the row's two ends are all there is to keep.
-    let dx = (b.x - a.x).abs()
-    let dy = -(b.y - a.y).abs()
-    let sx: i64 = if a.x < b.x { 1 } else { -1 }
-    let sy: i64 = if a.y < b.y { 1 } else { -1 }
-    let error = dx + dy
-    let p = a
-    loop {
+    for i in 0i64..n + 1 {
+        if i > 0 { walk.step() }
+        let p = walk.p
         for r in 0i64..brush.size {
             let at = first + (p.y + low + r - top).to_u64()
             let inset = insets[r.to_u64()]
             out[at].x0 = std.num.min(out[at].x0, p.x + low + inset)
             out[at].x1 = std.num.max(out[at].x1, p.x + low + brush.size - inset)
-        }
-        if p == b { break }
-        let twice = 2 * error
-        if twice >= dy {
-            error += dy
-            p.x += sx
-        }
-        if twice <= dx {
-            error += dx
-            p.y += sy
         }
     }
 }

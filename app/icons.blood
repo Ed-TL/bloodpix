@@ -14,7 +14,7 @@ pub enum Icon {
     Flip { across: bool }
     Mirror { across: bool }
     Merge
-    Round, Square
+    Round, Square, Slant
     Undo, Redo, Swap
     Plus, Minus, Trash, Copy, Reset, Spark, Folder, Disk
     Eye { open: bool }
@@ -160,6 +160,14 @@ fn draw_icon(mut v: ui.View<Msg>, icon: Icon, ink: ui.Color) {
                 disc.circle(mut c, 10.0, 10.0, 2.5)
             }
             .Square => solid.path(mut c, [(5.5, 10.0), (14.5, 10.0)], false)
+            .Slant => {
+                // Three pixels that touch only at their corners.
+                let pixel = Pen { st: ui.canvas.StrokeStyle { width: 4.0, ink } }
+                for k in 0u64..3u64 {
+                    let (x, y) = (4.0 + k.to_f32() * 4.0, 14.0 - k.to_f32() * 4.0)
+                    pixel.path(mut c, [(x, y), (x + 4.0, y)], false)
+                }
+            }
             .Undo => {
                 p.path(mut c, [(7.0, 4.5), (3.8, 7.7), (7.0, 10.9)], false)
                 p.path(mut c, [(4.0, 7.7), (12.2, 7.7)], false)

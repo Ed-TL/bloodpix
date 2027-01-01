@@ -218,6 +218,7 @@ pub enum Msg {
     SetBrush { size: i64 }
     StepBrush { by: i64 }
     SetRound { round: bool }
+    SetPerfect { on: bool }
     SelectWith { shape: pix.ShapeKind }
     SetTolerance { value: i64 }
     SetWandAll { all: bool }
@@ -747,6 +748,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.tools.set_brush_size(size)
         }
         .SetRound { round } => a.tools.brush.round = round
+        .SetPerfect { on } => a.tools.perfect = on
         .SelectWith { shape } => { if !a.tools.active() { a.tools.select_with(shape) } }
         .SetTolerance { value } => a.tools.set_tolerance(value)
         .SetWandAll { all } => a.tools.wand_all = all

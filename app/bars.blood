@@ -116,7 +116,13 @@ fn top_bar(mut v: ui.View<Msg>, a: App) {
 fn tool_options(mut v: ui.View<Msg>, a: App) {
     let t = ink()
     match a.tool_now() {
-        .Pencil | .Eraser | .Line => brush_options(mut v, a, true)
+        .Pencil | .Eraser => {
+            brush_options(mut v, a, true)
+            let on = a.tools.perfect
+            icon_button(mut v, a, "perfect", 28.0, .Slant, on, true, Hint { text: a.tr("Pixel-perfect: leaves out corner pixels") }, Msg.SetPerfect { on: !on })
+        }
+        // A straight line has no corners.
+        .Line => brush_options(mut v, a, true)
         .Shape => {
             ui.kit.segments(mut v, "shape", [a.tr("Rectangle"), a.tr("Ellipse")], if a.tools.shape == .Rectangle { 0u64 } else { 1u64 }, a.shapes_width(), DARK) { i =>
                 Msg.SetShape { kind: if i == 0u64 { .Rectangle } else { .Ellipse } }

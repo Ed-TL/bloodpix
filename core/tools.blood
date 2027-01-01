@@ -35,11 +35,18 @@ pub enum Press {
 /// something has changed.
 struct Pull { grip: Grip, x: f64, y: f64, area: Rect, boxed: bool, box: Rect, degrees: f64, source: Option<Piece> = .None }
 
+/// What a stroke without corners has to know: its last two steps, and how far it was before the last one.
+@derive(Copy, Eq, Show)
+struct Trail { before: Option<Point> = .None, last: Option<Point> = .None, mark: Mark = Mark {} }
+
 pub struct Tools {
     tool: Tool = .Pencil
     fg: Color = Color { bits: 0xff161211u32 }
     bg: Color = WHITE
     brush: Brush = Brush {}
+    /// Strokes of the pencil and the eraser leave out the pixels where they turn a corner, so that a thin line stays thin. Counts
+    /// from the next stroke on.
+    perfect: bool = false
     shape: ShapeKind = .Rectangle
     filled: bool = false
     /// Fill every pixel of the colour, not just the connected ones.
@@ -82,6 +89,7 @@ pub struct Tools {
     priv offset: Point = Point {}
     /// Where the last stroke ended, for joining the next one to it with Shift.
     priv stroke_end: Option<Point> = .None
+    priv trail: Option<Trail> = .None
     priv runs: Vec<Run> = []
 }
 
@@ -203,7 +211,8 @@ fn Tools.start_at(mut t: Tools, mut d: Document, p: Point, second: bool, shift: 
         .Pencil | .Eraser => {
             d.begin_stroke(if t.tool == .Eraser { "Eraser" } else { "Pencil" }, t.lock_alpha)
             let from = if shift { t.stroke_end ?? p } else { p }
-            t.paint_line(mut d, from, p)
+            t.trail = if t.perfect { .Some(Trail {}) } else { .None }
+            t.paint_stroke(mut d, from, p)
         }
         .Line => {
             d.begin_stroke("Line", t.lock_alpha)
@@ -258,7 +267,7 @@ fn Tools.drag_to(mut t: Tools, mut d: Document, p: Point, shift: bool, exact: Op
     if first { t.left = true }
     match tool {
         .Picker => { let _ = t.pick(d, p, t.second) }
-        .Pencil | .Eraser => t.paint_line(mut d, from, p)
+        .Pencil | .Eraser => t.paint_stroke(mut d, from, p)
         .Line | .Shape => t.paint_shape(mut d, tool, p, shift)
         .Fill => ()
         .Select | .Lasso | .Wand | .Transform => {
@@ -373,11 +382,40 @@ fn Tools.put(t: Tools, mut d: Document, r: Run) {
     }
 }
 
-fn Tools.paint_line(mut t: Tools, mut d: Document, a: Point, b: Point) {
+/// Takes `n` steps of a walk and paints them, and the place it starts from.
+fn Tools.paint_steps(mut t: Tools, mut d: Document, mut walk: Walk, n: i64) {
     t.runs.clear()
-    add_line(mut t.runs, a, b, t.brush)
+    add_steps(mut t.runs, mut walk, n, t.brush)
     for r in t.runs { t.put(mut d, r) }
 }
+
+/// Takes a stroke on from `a` to `b`. Without corners the last step is painted by itself: only the next one tells if it was a
+/// corner, and then it's taken back. A straight way has none before its end.
+fn Tools.paint_stroke(mut t: Tools, mut d: Document, a: Point, b: Point) {
+    let walk = Walk.new(a, b)
+    let .Some(k) = t.trail else { return t.paint_steps(mut d, mut walk, walk.left()) }
+    // Each part starts where the one before it ended.
+    if k.last != .Some(a) {
+        k = Trail { last: .Some(a), mark: d.mark() }
+        t.paint_steps(mut d, mut walk, 0)
+    }
+    let left = walk.left()
+    if left > 0 {
+        walk.step()
+        if k.before is .Some(x) && is_corner(x, a, walk.p) { d.take_back(k.mark) } else { k.before = .Some(a) }
+        if left > 1 {
+            t.paint_steps(mut d, mut walk, left - 2)
+            k.before = .Some(walk.p)
+            walk.step()
+        }
+        k.last = .Some(walk.p)
+        k.mark = d.mark()
+        t.paint_steps(mut d, mut walk, 0)
+    }
+    t.trail = .Some(k)
+}
+/// Whether three steps turn at `b`, so that `a` and `c` touch each other slantwise without it.
+fn is_corner(a: Point, b: Point, c: Point) -> bool { (a.x == b.x && b.y == c.y) || (a.y == b.y && b.x == c.x) }
 
 /// Paints the line or shape from the start to `p`, in place of the one before.
 fn Tools.paint_shape(mut t: Tools, mut d: Document, tool: Tool, p: Point, shift: bool) {

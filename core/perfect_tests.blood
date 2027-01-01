@@ -1,0 +1,218 @@
+/// Strokes that leave out the pixels where they turn a corner.
+namespace pix
+
+/// A stroke through these points, with nothing else on the image.
+fn stroked(w: i64, h: i64, perfect: bool, way: [(i64, i64)]) -> str {
+    let d = Document.new(w, h)
+    let t = Tools { fg: RED, perfect }
+    assert t.press(mut d, pt(way[0].0, way[0].1), false, false) == .Started
+    for (x, y) in way { t.drag(mut d, pt(x, y), false) }
+    t.release(mut d, pt(way[way.len - 1u64].0, way[way.len - 1u64].1), false)
+    rows_of(d, 0u64)
+}
+
+test "some strokes without corners that can be told by eye" {
+    let stairs = [(0i64, 0i64), (1, 0), (1, 1), (2, 1), (2, 2), (3, 2), (3, 3)]
+    assert stroked(4, 4, false, stairs) == "##../.##./..##/...#"
+    assert stroked(4, 4, true, stairs) == "#.../.#../..#./...#"
+    // Two steps the same way have no corner between them, and neither has a slanted one.
+    assert stroked(5, 3, true, [(0i64, 0i64), (1, 0), (2, 0), (2, 1), (3, 1), (4, 1), (4, 2)]) == "##.../..##./....#"
+    assert stroked(4, 3, true, [(0i64, 0i64), (1, 1), (2, 1), (3, 2)]) == "#.../.##./...#"
+    // The last corner stays, as nothing tells yet where the line goes from there.
+    assert stroked(3, 2, true, [(0i64, 0i64), (1, 0), (1, 1)]) == "#../.#." && stroked(3, 2, true, [(0i64, 0i64), (1, 0)]) == "##./..."
+    // Also when the pointer is so fast that it skips pixels, and only where the parts meet.
+    assert stroked(4, 4, true, [(0i64, 0i64), (3, 0), (3, 3)]) == "###./...#/...#/...#"
+    // Back the same way there's no corner, and what the line has painted on another turn stays.
+    assert stroked(4, 2, true, [(0i64, 0i64), (3, 0), (1, 0)]) == "####/...."
+    assert stroked(4, 3, true, [(0i64, 1i64), (3, 1), (2, 1), (2, 0), (1, 0), (1, 1), (1, 2)]) == "..#./####/.#.."
+}
+
+test "a corner is only there until the next step" {
+    let d = Document.new(4, 4)
+    dot(mut d, 1, 0, BLUE)
+    let n = steps(d)
+    let t = Tools { fg: RED, perfect: true }
+    assert t.press(mut d, pt(0, 0), false, false) == .Started
+    t.drag(mut d, pt(1, 0), false)
+    assert d.pixel(1, 0) == RED
+    let _ = d.take_damage()
+    t.drag(mut d, pt(1, 1), false)
+    // What was there before the stroke comes back, and it's among what has to be drawn again.
+    assert d.pixel(1, 0) == BLUE && d.pixel(1, 1) == RED && d.take_damage() == .Region { rect: Rect { x0: 1, y0: 0, x1: 2, y1: 2 } }
+    // Another setting counts from the next stroke on.
+    t.perfect = false
+    t.drag(mut d, pt(2, 1), false)
+    t.drag(mut d, pt(2, 2), false)
+    t.release(mut d, pt(2, 2), false)
+    assert d.pixel(2, 1) == CLEAR && d.pixel(2, 2) == RED && steps(d) == n + 1u64
+    assert t.press(mut d, pt(0, 2), false, false) == .Started
+    t.perfect = true
+    t.drag(mut d, pt(0, 3), false)
+    t.release(mut d, pt(1, 3), false)
+    assert d.pixel(0, 3) == RED && steps(d) == n + 2u64
+    // A stroke that's given up leaves nothing.
+    let was = all_of(d)
+    assert t.press(mut d, pt(3, 0), false, false) == .Started
+    for (x, y) in [(3i64, 1i64), (2, 1), (2, 0), (1, 0)] { t.drag(mut d, pt(x, y), false) }
+    t.cancel(mut d)
+    assert all_of(d) == was && steps(d) == n + 2u64
+}
+
+test "a stroke that goes on from the last one with Shift has no corners either, and lines and shapes keep theirs" {
+    let d = Document.new(6, 6)
+    let t = Tools { fg: RED, perfect: true }
+    draw(mut t, mut d, pt(0, 0), pt(1, 0), false)
+    assert t.press(mut d, pt(4, 0), false, true) == .Started
+    t.drag(mut d, pt(4, 1), false)
+    t.release(mut d, pt(4, 3), false)
+    assert rows_of(d, 0u64) == "####../....#./....#./....#./....../......"
+    for (tool, want) in [(Tool.Shape, "###.../#.#.../###.../....../....../......"), (Tool.Line, "#...../.#..../..#.../....../....../......")] {
+        let d = Document.new(6, 6)
+        t.tool = tool
+        draw(mut t, mut d, pt(0, 0), pt(2, 2), false)
+        assert rows_of(d, 0u64) == want
+    }
+}
+
+test "a corner that's taken back doesn't count when transparency is locked" {
+    let d = Document.new(4, 4)
+    dot(mut d, 1, 0, BLUE)
+    let n = steps(d)
+    // All that's left of the stroke came to clear pixels, though the corner didn't.
+    for perfect in [true, false] {
+        let t = Tools { fg: RED, perfect, lock_alpha: true }
+        assert t.press(mut d, pt(0, 0), false, false) == .Started
+        t.drag(mut d, pt(1, 0), false)
+        t.release(mut d, pt(1, 1), false)
+        assert d.take_barred() == perfect && d.pixel(1, 0) == (if perfect { BLUE } else { RED })
+    }
+    assert steps(d) == n + 1u64
+    // And here only the corner is in the selection.
+    select_box(mut d, pt(2, 2), pt(2, 2))
+    for perfect in [true, false] {
+        let t = Tools { fg: RED, perfect, lock_alpha: true }
+        assert t.press(mut d, pt(1, 2), false, false) == .Started
+        t.drag(mut d, pt(2, 2), false)
+        t.release(mut d, pt(2, 3), false)
+        assert d.take_barred() == !perfect && d.pixel(2, 2) == CLEAR
+    }
+}
+
+test "a stroke that was undone in the middle goes on without harm" {
+    let d = Document.new(4, 4)
+    let t = Tools { fg: RED, perfect: true }
+    assert t.press(mut d, pt(0, 0), false, false) == .Started
+    t.drag(mut d, pt(1, 0), false)
+    let _ = d.undo()
+    t.drag(mut d, pt(1, 1), false)
+    t.release(mut d, pt(2, 1), false)
+    assert painted(d) == 0u64 && !d.is_drawing() && steps(d) == 0u64
+    draw(mut t, mut d, pt(0, 0), pt(1, 0), false)
+    assert painted(d) == 2u64 && steps(d) == 1u64
+    // Also when another stroke has begun since, with less on it than the corner remembers.
+    assert t.press(mut d, pt(0, 3), false, false) == .Started
+    t.drag(mut d, pt(1, 3), false)
+    let _ = d.undo()
+    d.begin_stroke("Edit")
+    t.drag(mut d, pt(1, 2), false)
+    d.cancel_stroke()
+    assert painted(d) == 2u64 && !d.is_drawing()
+}
+
+/// One step of a stroke, and which part of it that is.
+@derive(Copy)
+struct Pace { p: Point, part: u64 }
+
+/// The way of a stroke, step by step, and the places where the pointer is seen on it: one where it starts and one for each part.
+fn Dice.way(mut k: Dice, w: i64, h: i64) -> (Vec<Pace>, Vec<Point>) {
+    let p = pt(k.within(0, w), k.within(0, h))
+    let (all, seen): (Vec<Pace>, Vec<Point>) = ([Pace { p, part: 0u64 }], [p])
+    for _ in 0i64..k.within(2, 30) {
+        let (dx, dy) = (k.within(-1, 2), k.within(-1, 2))
+        // Sideways and up or down more often than slantwise, for more corners.
+        if dx != 0 && dy != 0 && k.roll(3u64) != 0u64 { dx = 0 }
+        // Some are long, and some go any way at all.
+        let long = if k.roll(5u64) == 0u64 { k.within(2, 9) } else { 1i64 }
+        let to = if k.roll(6u64) == 0u64 { pt(k.within(-w, w * 2), k.within(-h, h * 2)) } else { pt(p.x + dx * long, p.y + dy * long) }
+        let walk = Walk.new(p, to)
+        while walk.p != to {
+            walk.step()
+            all.push(Pace { p: walk.p, part: seen.len() })
+        }
+        p = to
+        seen.push(p)
+    }
+    (move all, move seen)
+}
+
+fn is_level(by: Point) -> bool { by.y == 0 && by.x != 0 }
+fn is_upright(by: Point) -> bool { by.x == 0 && by.y != 0 }
+
+test "a stroke without corners is the same as its other steps one by one" {
+    let k = Dice { n: 77u64 }
+    let (left_out, turns, barred): (u64, u64, u64) = (0u64, 0u64, 0u64)
+    for tiling in TILINGS { for i in 0u64..150u64 {
+        let (w, h) = (k.within(1, 16), k.within(1, 14))
+        let d = k.patchy(w, h)
+        if i % 4u64 == 3u64 { d.select(k.selection(w, h, 2u64)) }
+        let fg = if i % 3u64 == 0u64 { Color { bits: 0x80ff40a0u32 } } else { INK }
+        let t = Tools { tool: if i % 5u64 == 4u64 { .Eraser } else { .Pencil }, fg, tiling, symmetry: k.symmetry(w, h), lock_alpha: i % 5u64 < 2u64, perfect: true }
+        t.brush.round = i % 7u64 < 4u64
+        let one = Tools { perfect: false, ..t.clone() }
+        let plain = Document.from_image(d.layers[0].image.clone())
+        plain.select(d.selection.clone())
+        let whole = Document.from_image(d.layers[0].image.clone())
+        whole.select(d.selection.clone())
+        let before = d.layers[0].image.clone()
+
+        let (all, seen) = k.way(w, h)
+        // The brush can change on the way, and then it counts from the next step on.
+        let sizes: Vec<i64> = []
+        for j in 0u64..seen.len() { sizes.push(if i % 2u64 == 0u64 { 1 } else if j > 0u64 && k.roll(4u64) != 0u64 { sizes[j - 1u64] } else if k.roll(9u64) == 0u64 { MAX_BRUSH } else { k.within(1, 6) }) }
+        t.set_brush_size(sizes[0])
+        assert t.press(mut d, seen[0], false, false) == .Started
+        for j in 0u64..seen.len() {
+            t.set_brush_size(sizes[j])
+            t.drag(mut d, seen[j], false)
+        }
+        t.release(mut d, seen[seen.len() - 1u64], false)
+
+        let each = one.clone()
+        one.set_brush_size(sizes[0])
+        each.set_brush_size(sizes[0])
+        assert one.press(mut plain, seen[0], false, false) == .Started && each.press(mut whole, seen[0], false, false) == .Started
+        let n: u64 = 0
+        while n < all.len() {
+            if n > 0u64 && n + 1u64 < all.len() {
+                let (a, b, c) = (all[n - 1u64].p, all[n].p, all[n + 1u64].p)
+                let (one_way, other_way) = (pt(b.x - a.x, b.y - a.y), pt(c.x - b.x, c.y - b.y))
+                if (is_level(one_way) && is_upright(other_way)) || (is_upright(one_way) && is_level(other_way)) {
+                    // After a corner the next step is always there.
+                    n += 1u64
+                    turns += 1u64
+                }
+            }
+            one.set_brush_size(sizes[all[n].part])
+            one.paint_stroke(mut plain, all[n].p, all[n].p)
+            n += 1u64
+        }
+        plain.end_stroke()
+        for s in all {
+            each.set_brush_size(sizes[s.part])
+            each.paint_stroke(mut whole, s.p, s.p)
+        }
+        whole.end_stroke()
+        assert d.layers[0].image.px == plain.layers[0].image.px
+        let told = d.take_barred()
+        assert told == plain.take_barred()
+        if told { barred += 1u64 }
+        // And without leaving any out there are often more pixels.
+        if whole.layers[0].image.px != d.layers[0].image.px { left_out += 1u64 }
+
+        let same = d.layers[0].image.px == before.px
+        assert steps(d) == (if same { 0u64 } else { 1u64 })
+        let _ = d.undo()
+        assert d.layers[0].image.px == before.px
+    } }
+    assert turns > 1000u64 && left_out > 60u64 && barred > 0u64
+}

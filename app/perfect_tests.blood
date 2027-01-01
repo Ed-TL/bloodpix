@@ -1,0 +1,62 @@
+/// Strokes without corner pixels in the window: the button, and drawing with the mouse.
+namespace bloodpix
+
+fn options_id() -> ui.Id { ui.key("window").child("frame").child("top").child("options") }
+
+test "the button beside the brushes leaves out corner pixels, for the pencil and the eraser" {
+    let a = editor(1.0)
+    let scene = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    wait(mut scene, mut a, mut sh, 1u64)
+    let button = options_id().child("perfect").child("hit")
+    a.doc.begin_stroke("Edit")
+    for y in 0i64..30 { a.doc.paint(pix.Run { y, x0: 0, x1: 40 }, pix.WHITE) }
+    a.doc.end_stroke()
+    for (tool, on) in [(pix.Tool.Pencil, false), (pix.Tool.Pencil, true), (pix.Tool.Eraser, true), (pix.Tool.Eraser, false), (pix.Tool.Pencil, true)] {
+        ui.dispatch_with(mut scene, mut a, .SetTool { tool }, paint, act)
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+        if a.tools.perfect != on { click(mut scene, mut a, mut sh, button) }
+        assert a.tools.perfect == on
+        // Three steps around a corner, with the pointer over the image.
+        let was = a.doc.history.undo.len()
+        for (k, px, py) in [(0u64, 3i64, 4i64), (1, 4, 4), (2, 4, 5)] {
+            let (x, y) = middle_of(a, px, py)
+            scene.input_with(mut a, .Move { x: TOOLS_W + x, y: TOP_H + y }, paint, act)
+            if k == 0u64 { scene.input_with(mut a, .Down { x: TOOLS_W + x, y: TOP_H + y }, paint, act) }
+            if k == 2u64 { scene.input_with(mut a, .Up { x: TOOLS_W + x, y: TOP_H + y }, paint, act) }
+        }
+        let ink = if tool == .Eraser { pix.CLEAR } else { a.tools.fg }
+        assert a.doc.pixel(3, 4) == ink && a.doc.pixel(4, 5) == ink && a.doc.pixel(4, 4) == (if on { pix.WHITE } else { ink })
+        assert a.doc.history.undo.len() == was + 1u64
+        send(mut a, .Undo)
+    }
+    // The same setting for both, and none where there are no corners to leave out.
+    assert a.tools.perfect
+    for (tool, there) in [(pix.Tool.Eraser, true), (pix.Tool.Line, false), (pix.Tool.Shape, false), (pix.Tool.Fill, false), (pix.Tool.Pencil, true)] {
+        ui.dispatch_with(mut scene, mut a, .SetTool { tool }, paint, act)
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+        assert (scene.rect_of(button) is .Some(_)) == there && a.tools.perfect
+    }
+    // Another image keeps it, like the brush.
+    a.show(pix.Document.new(8, 8), .None)
+    assert a.tools.perfect
+    scene.close()
+}
+
+test "the button fits beside the other options in the smallest window, in both languages" {
+    for finnish in [false, true] {
+        let a = editor(1.0)
+        if finnish { a = in_finnish(move a) }
+        a.tools.set_brush_size(pix.MAX_BRUSH)
+        let scene = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+        let tips = scene.rect_of(options_id().child("tips")) ?? ui.Rect.zero()
+        let button = scene.rect_of(options_id().child("perfect")) ?? ui.Rect.zero()
+        let history = scene.rect_of(ui.key("window").child("frame").child("top").child("history")) ?? ui.Rect.zero()
+        assert tips.w > 0.0 && button.w == 28.0 && history.w > 0.0
+        assert button.x >= tips.x + tips.w && button.x + button.w <= history.x && history.x + history.w <= 900.0
+        scene.close()
+    }
+}
