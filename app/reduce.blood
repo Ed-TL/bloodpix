@@ -8,7 +8,7 @@ const NEW_COLUMNS: u64 = 16u64
 fn reduce_card(mut v: ui.View<Msg>, a: App, how: pix.Reduce) {
     try_card(mut v, "reduce", a.tr("Generate palette"), false, Msg.ApplyReduce, { mut v =>
         let s = Scale { value: how.colors, low: 1, high: pix.MAX_PALETTE.to_i64(), doubles: true }
-        number_row(mut v, "first", a.tr("Colours"), s, a.numbers.first, .First, { value, done => Msg.SetColors { value, done } }, { by => Msg.StepColors { by } })
+        number_row(mut v, "first", a.tr("Colours"), s, a.numbers.first, .First, true, { value, done => Msg.SetColors { value, done } }, { by => Msg.StepColors { by } })
         dither_picker(mut v, a, how.dither)
         new_swatches(mut v, a.doc.tried_palette())
         card_note(mut v, a.reduce_note())

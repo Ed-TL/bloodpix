@@ -1,24 +1,35 @@
-/// Adjusting colours: brightness and contrast, or hue and saturation. The results are the same as in vkpix, pixel by pixel.
+/// Adjusting colours: brightness and contrast, or hue and saturation, where the results are the same as in vkpix, pixel by pixel.
+/// Or one colour in place of another.
 namespace pix
 
-/// What to do to colours. Their alpha stays, and nothing changes when both numbers are 0.
+/// What to do to colours. Clear pixels always stay as they are.
 @derive(Copy, Eq, Show)
 pub enum Tune {
-    /// Both from -100 to 100. Contrast moves each channel away from the middle, or closer to it.
+    /// Both from -100 to 100. Contrast moves each channel away from the middle, or closer to it. Alpha stays.
     Light { brightness: i64, contrast: i64 }
-    /// Degrees around the colour wheel from -180 to 180, and from -100, which is grey, to 100.
+    /// Degrees around the colour wheel from -180 to 180, and from -100, which is grey, to 100. Alpha stays.
     Tint { hue: i64, saturation: i64 }
+    /// Puts `to` in place of `from`, and of each colour where no channel differs from it by more than `tolerance`, which is from
+    /// 0 to 255. Alpha is one of the channels.
+    Recolor { from: Color, to: Color, tolerance: i64 }
 }
 
 pub fn Tune.numbers(t: Tune) -> (i64, i64) {
     match t {
         .Light { brightness, contrast } => (brightness, contrast)
         .Tint { hue, saturation } => (hue, saturation)
+        .Recolor { tolerance, .. } => (tolerance, 0i64)
     }
 }
 
-/// How far from 0 each of its numbers can be.
-pub fn Tune.limits(t: Tune) -> (i64, i64) { if t is .Tint { .. } { (180i64, 100i64) } else { (100i64, 100i64) } }
+/// How far from 0 each of its numbers can be. A tolerance can't be below 0.
+pub fn Tune.limits(t: Tune) -> (i64, i64) {
+    match t {
+        .Light { .. } => (100i64, 100i64)
+        .Tint { .. } => (180i64, 100i64)
+        .Recolor { .. } => (255i64, 0i64)
+    }
+}
 
 /// The same with other numbers, or the nearest ones that are allowed.
 pub fn Tune.with(t: Tune, one: i64, two: i64) -> Tune {
@@ -28,12 +39,28 @@ pub fn Tune.with(t: Tune, one: i64, two: i64) -> Tune {
     match t {
         .Light { .. } => .Light { brightness: a, contrast: b }
         .Tint { .. } => .Tint { hue: a, saturation: b }
+        .Recolor { from, to, .. } => .Recolor { from, to, tolerance: std.num.max(a, 0i64) }
     }
 }
 
-pub fn Tune.is_idle(t: Tune) -> bool { t.numbers() == (0i64, 0i64) }
+/// One of the same kind that changes nothing.
+pub fn Tune.idle(t: Tune) -> Tune {
+    match t {
+        .Light { .. } => .Light { brightness: 0, contrast: 0 }
+        .Tint { .. } => .Tint { hue: 0, saturation: 0 }
+        .Recolor { from, .. } => .Recolor { from, to: from, tolerance: 0 }
+    }
+}
 
-pub fn Tune.label(t: Tune) -> str { if t is .Tint { .. } { "Hue and saturation" } else { "Brightness and contrast" } }
+pub fn Tune.is_idle(t: Tune) -> bool { t == t.idle() }
+
+pub fn Tune.label(t: Tune) -> str {
+    match t {
+        .Light { .. } => "Brightness and contrast"
+        .Tint { .. } => "Hue and saturation"
+        .Recolor { .. } => "Replace colour"
+    }
+}
 
 /// The pixels that a layer had in `area`, which is the box around those that can change.
 struct Before { area: Rect, image: Image }
@@ -85,7 +112,20 @@ fn tuned_pixels(t: Tune, p: simd<u32, 8>) -> simd<u32, 8> {
     match t {
         .Light { brightness, contrast } => lit(p, (100 + contrast).to_f32() / 100.0f32, brightness.to_f32() * 255.0f32 / 100.0f32)
         .Tint { hue, saturation } => tinted(p, hue.to_f32(), (100 + saturation).to_f32() / 100.0f32)
+        .Recolor { from, to, tolerance } => recolored(p, from.bits, if to.a() == 0u8 { 0u32 } else { to.bits }, tolerance.to_u8())
     }
+}
+
+/// Puts `to` where every channel is as near to that of `from` as `similar` wants it, but not where it's clear.
+@inline
+fn recolored(p: simd<u32, 8>, from: u32, to: u32, tolerance: u8) -> simd<u32, 8> {
+    let a = std.simd.u32x8.to_u8_bits(p)
+    let b = std.simd.u32x8.to_u8_bits(bits(from))
+    // One of the two is 0, and the other one is how far apart they are.
+    let apart = std.simd.u8x32.sat_sub(a, b) | std.simd.u8x32.sat_sub(b, a)
+    let past = std.simd.u32x8.from_u8_bits(std.simd.u8x32.sat_sub(apart, std.simd.u8x32.splat(tolerance)))
+    let next = std.simd.u32x8.select(past == bits(0u32), bits(to), p)
+    std.simd.u32x8.select((p & bits(0xff000000u32)) == bits(0u32), p, next)
 }
 
 @inline
@@ -174,13 +214,29 @@ pub fn Document.begin_tune(mut d: Document, ids: [u64], t: Tune) -> bool {
     d.end_edit()
     d.drawing = true
     let area = if d.selection.is_empty() { Rect { x0: 0, y0: 0, x1: d.w, y1: d.h } } else { d.selection.area.clip(d.w, d.h) }
-    let idle = t.with(0, 0)
+    let idle = t.idle()
     d.tuning = .Some(Tuning { places: move places, area, before: [], shown: idle, wanted: idle })
     d.tune(t)
     true
 }
 
 pub fn Document.is_tuning(d: Document) -> bool { d.tuning is .Some(_) }
+
+/// The colour that a pixel had before the adjustment, on the topmost of its layers that isn't clear there. None if they all are.
+pub fn Document.untuned(d: Document, x: i64, y: i64) -> Option<Color> {
+    let .Some(k) = d.tuning else { return .None }
+    for i in 0u64..k.places.len() {
+        let n = k.places.len() - 1u64 - i
+        let c = d.layers[k.places[n]].image.at(x, y)
+        // What has changed is inside the box that was set aside.
+        if n < k.before.len() {
+            let a = k.before[n].area
+            if x >= a.x0 && y >= a.y0 && x < a.x1 && y < a.y1 { c = k.before[n].image.at(x - a.x0, y - a.y0) }
+        }
+        if c.a() != 0u8 { return .Some(c) }
+    }
+    .None
+}
 
 /// Adjusts the colours by `t` from what they were at the start, in place of what was wanted before. The pixels change when
 /// the picture is drawn, however many times this is called until then. Numbers past the limits count as the limits.

@@ -1,0 +1,362 @@
+/// The card for replacing a colour, by the messages the window sends and with the mouse and the keyboard.
+namespace bloodpix
+
+const ROSE: pix.Color = pix.Color { bits: 0xff4060e0u32 }
+const MOSS: pix.Color = pix.Color { bits: 0xff308050u32 }
+const SKY: pix.Color = pix.Color { bits: 0xffe0a040u32 }
+
+fn recolor() -> Msg { .OpenTune { tune: .Recolor { from: pix.BLACK, to: pix.BLACK, tolerance: 0 } } }
+
+/// What the card does, and which colour it edits.
+fn recoloring_now(a: App) -> str {
+    let .Tune { tune: .Recolor { from, to, tolerance }, one, .. } = a.dialog else { return "" }
+    "${from.to_hex()} ${to.to_hex()} $one = $tolerance ${if a.recolor_new { "new" } else { "old" }}"
+}
+
+/// An editor with a pink pixel at 3, 4 and a green one at 9, 4, which paints black and has nothing to undo.
+fn with_two() -> App {
+    let a = editor(1.0)
+    for (x, c) in [(3i64, ROSE), (9i64, MOSS)] {
+        a.tools.fg = c
+        drag(mut a, .Left, (x, 4), (x, 4), NONE)
+    }
+    a.tools.fg = pix.BLACK
+    a.doc.history = pix.History {}
+    a.doc.mark_saved()
+    a
+}
+
+fn pixel_now(mut a: App, x: i64) -> pix.Color {
+    let _ = a.doc.take_damage()
+    a.doc.pixel(x, 4)
+}
+
+/// A click on a pixel of the image, as the card passes it on.
+fn tap(mut a: App, x: i64, y: i64) { drag(mut a, .Middle, (x, y), (x, y), NONE) }
+
+test "a click on the image tells the old colour, and the next one the new" {
+    let a = with_two()
+    send(mut a, .OpenMenu { menu: .Image })
+    send(mut a, .Pick { group: 2u64, item: 2u64 })
+    // Nothing changes before a colour is chosen.
+    assert recoloring_now(a) == "000000 000000 0 = 0 old" && a.is_trying() && pixel_now(mut a, 3) == ROSE && pixel_now(mut a, 9) == MOSS
+    tap(mut a, 3, 4)
+    assert recoloring_now(a) == "e06040 000000 0 = 0 new" && pixel_now(mut a, 3) == pix.BLACK && pixel_now(mut a, 9) == MOSS && !a.doc.dirty()
+    tap(mut a, 9, 4)
+    assert recoloring_now(a) == "e06040 508030 0 = 0 new" && pixel_now(mut a, 3) == MOSS
+    // The old colour again, from where another one shows now.
+    send(mut a, .EditSecond { second: false })
+    send(mut a, .SetHex { text: "ffffff" })
+    assert pixel_now(mut a, 3) == ROSE
+    send(mut a, .HexDone { leave: false })
+    send(mut a, .EditSecond { second: true })
+    send(mut a, .EditSecond { second: false })
+    tap(mut a, 9, 4)
+    assert recoloring_now(a) == "508030 508030 0 = 0 new"
+    tap(mut a, 3, 4)
+    assert recoloring_now(a) == "508030 e06040 0 = 0 new" && pixel_now(mut a, 9) == ROSE
+    send(mut a, .EditSecond { second: false })
+    tap(mut a, 9, 4)
+    assert recoloring_now(a) == "508030 e06040 0 = 0 new"
+    // Where nothing is, there's nothing to replace, but clear is as good a new colour as any.
+    tap(mut a, 20, 20)
+    assert recoloring_now(a) == "508030 00000000 0 = 0 new" && pixel_now(mut a, 9) == pix.CLEAR
+    send(mut a, .EditSecond { second: false })
+    tap(mut a, 20, 20)
+    assert recoloring_now(a) == "508030 00000000 0 = 0 old" && a.notice is .Some(n) && !n.bad && n.text == "There's no colour there to replace."
+    tap(mut a, -3, 4)
+    assert recoloring_now(a) == "508030 00000000 0 = 0 old"
+    send(mut a, .ApplyTune)
+    assert a.dialog is .Closed && a.doc.pixel(9, 4) == pix.CLEAR && a.doc.pixel(3, 4) == ROSE && a.doc.history.undo.len() == 1u64 && a.doc.history.undo_label() == .Some("Replace colour")
+    send(mut a, .Undo)
+    assert a.doc.pixel(9, 4) == MOSS && !a.doc.dirty()
+}
+
+test "the colour controls edit the card's colours and leave the tools' alone" {
+    let a = with_two()
+    a.second = true
+    send(mut a, recolor())
+    send(mut a, .SetHex { text: "e06040" })
+    assert a.color() == ROSE && recoloring_now(a) == "e06040 000000 0 = 0 old"
+    send(mut a, .HexDone { leave: false })
+    a.doc.palette[2] = SKY
+    send(mut a, .TakeSwatch { index: 2u64, second: false })
+    assert recoloring_now(a) == "40a0e0 000000 0 = 0 new"
+    send(mut a, .EditSecond { second: false })
+    send(mut a, .SetHex { text: "e06040" })
+    send(mut a, .EditSecond { second: true })
+    send(mut a, .SetHex { text: "ff0000" })
+    send(mut a, .SetHue { h: 1.0f32 / 3.0f32 })
+    send(mut a, .SetAlpha { a: 0.0 })
+    send(mut a, .SetAlpha { a: 1.0 })
+    assert recoloring_now(a) == "e06040 00ff00 0 = 0 new" && pixel_now(mut a, 3) == pix.Color.rgba(0u8, 255u8, 0u8, 255u8)
+    send(mut a, .SetSv { s: 0.0, v: 1.0 })
+    assert a.color() == pix.WHITE && a.hsv.h > 0.3 && a.hsv.h < 0.4
+    // A tolerance takes in the other pixel too.
+    send(mut a, .SlideTune { part: .First, value: 200, done: true })
+    assert recoloring_now(a) == "e06040 ffffff 200 = 200 new" && pixel_now(mut a, 9) == pix.WHITE && pixel_now(mut a, 10) == pix.CLEAR
+    send(mut a, .StepTune { part: .First, by: -1000 })
+    assert recoloring_now(a) == "e06040 ffffff 0 = 0 new" && pixel_now(mut a, 9) == MOSS
+    for (text, want) in [("30", "30 = 30"), ("", " = 0"), ("256", "255 = 255"), ("007", "007 = 7")] {
+        a.type_tune(.First, text.clone())
+        assert recoloring_now(a) == "e06040 ffffff $want new"
+    }
+    send(mut a, .CloseDialog)
+    assert pixel_now(mut a, 3) == ROSE && !a.doc.dirty() && a.hex is .None
+    assert a.second && a.tools.fg == pix.BLACK && a.tools.bg == pix.WHITE && a.color() == pix.WHITE && a.hsv.to_color(255u8) == pix.WHITE
+    // The next time it starts with the old colour again.
+    send(mut a, recolor())
+    assert recoloring_now(a) == "000000 000000 0 = 0 old"
+}
+
+test "the panel gets its hue back, also for a colour that has none" {
+    for leave in [Msg.CloseDialog, Msg.ApplyTune, Msg.Undo, Msg.Ask { next: .Quit }] {
+        let a = with_two()
+        send(mut a, .SetHue { h: 0.25 })
+        send(mut a, .SetSv { s: 0.5, v: 0.0 })
+        let was = a.hsv
+        assert a.tools.fg == pix.BLACK && was.h == 0.25
+        send(mut a, recolor())
+        send(mut a, .SetHue { h: 0.75 })
+        send(mut a, .SetSv { s: 1.0, v: 1.0 })
+        assert a.hsv.h == 0.75
+        send(mut a, .SetHex { text: "12" })
+        send(mut a, leave.clone())
+        assert !a.is_recoloring() && a.hsv == was && a.tools.fg == pix.BLACK && a.hex is .None
+    }
+}
+
+test "a drag over the card's image moves the view and takes no colour" {
+    let a = with_two()
+    a.fitted = true
+    a.fit_view()
+    send(mut a, recolor())
+    let was = a.view
+    drag(mut a, .Middle, (3, 4), (9, 4), NONE)
+    assert recoloring_now(a) == "000000 000000 0 = 0 old" && a.view != was && !a.fitted
+    send(mut a, .Fit)
+    a.view.settle()
+    let (x, y) = middle_of(a, 3, 4)
+    send(mut a, .Move { x, y, mods: NONE })
+    // The pixel that a click would take is marked.
+    assert a.look().cursor is .Some(c) && c.at == (pix.Point { x: 3, y: 4 }) && c.brush.size == 1 && !a.grabs() && a.grip() is .None
+    send(mut a, .Down { button: .Middle, x, y, mods: NONE })
+    assert a.grabs() && a.look().cursor is .None
+    // A hand that shakes a little still clicks, and the view stays.
+    send(mut a, .Move { x: x + 2.0, y, mods: NONE })
+    send(mut a, .Up { button: .Middle, x: x + 2.0, y, mods: NONE })
+    assert recoloring_now(a) == "e06040 000000 0 = 0 new" && a.view == was && a.fitted
+    // A press that's given up is no click, and nor is a drag that comes back. The green pixel would be the new colour.
+    let (gx, gy) = middle_of(a, 9, 4)
+    send(mut a, .Down { button: .Middle, x: gx, y: gy, mods: NONE })
+    send(mut a, .Stop)
+    send(mut a, .Up { button: .Middle, x: gx, y: gy, mods: NONE })
+    assert recoloring_now(a) == "e06040 000000 0 = 0 new"
+    send(mut a, .Down { button: .Middle, x: gx, y: gy, mods: NONE })
+    for by in [100.0f32, 0.0f32] { send(mut a, .Move { x: gx + by, y: gy, mods: NONE }) }
+    send(mut a, .Up { button: .Middle, x: gx, y: gy, mods: NONE })
+    assert recoloring_now(a) == "e06040 000000 0 = 0 new" && a.view == was
+    tap(mut a, 9, 4)
+    assert recoloring_now(a) == "e06040 508030 0 = 0 new"
+}
+
+test "numbers past the limits open as the limits" {
+    let a = with_two()
+    for (tune, want) in [(pix.Tune.Recolor { from: ROSE, to: SKY, tolerance: 900 }, "255"), (pix.Tune.Recolor { from: ROSE, to: SKY, tolerance: -5 }, "0"), (pix.Tune.Tint { hue: -900, saturation: 0 }, "-180")] {
+        send(mut a, .OpenTune { tune })
+        assert a.dialog is .Tune { tune: now, one, .. } && one == want && "${now.numbers().0}" == want
+        send(mut a, .CloseDialog)
+    }
+}
+
+test "a click on a copy takes the colour from the image" {
+    let a = with_two()
+    a.tools.tiling = pix.Tiling { across: true, down: true }
+    send(mut a, recolor())
+    tap(mut a, 3 - 40, 4)
+    assert recoloring_now(a) == "e06040 000000 0 = 0 new"
+    tap(mut a, 9, 4 + 30)
+    assert recoloring_now(a) == "e06040 508030 0 = 0 new"
+}
+
+test "the old colour is that of the layers which change, and the new one what's seen" {
+    let a = with_two()
+    send(mut a, .AddLayer)
+    a.tools.fg = SKY
+    drag(mut a, .Left, (3, 4), (3, 4), NONE)
+    send(mut a, .SelectLayer { index: 0u64 })
+    send(mut a, recolor())
+    tap(mut a, 3, 4)
+    assert recoloring_now(a) == "e06040 000000 0 = 0 new" && a.doc.color_at(3, 4) == SKY
+    tap(mut a, 3, 4)
+    assert recoloring_now(a) == "e06040 40a0e0 0 = 0 new" && pixel_now(mut a, 3) == SKY
+    send(mut a, .CloseDialog)
+    send(mut a, .LockLayer { id: a.doc.layers[0].id, locked: true })
+    send(mut a, recolor())
+    assert a.dialog is .Closed && a.notice is .Some(n) && n.bad && n.text == "Layer 1 is locked, so it can't be changed."
+}
+
+fn recolor_part(row: str, name: str) -> ui.Id { card_id("recolor").child(row).child(name) }
+
+/// The button that shows the old or the new colour.
+fn well_id(name: str) -> ui.Id { recolor_part("pair", name).child("well").child("hit") }
+
+/// Presses at a place of a control, from 0 to 1 across and down, drags to another one and lets go.
+fn drag_on(mut scene: ui.Scene<Msg>, mut a: App, mut sh: ui.FakeShell, id: ui.Id, from: (f32, f32), to: (f32, f32)) {
+    let r = scene.rect_of(id) ?? ui.Rect.zero()
+    assert r.w > 0.0
+    let (x, y) = (r.x + r.w * from.0, r.y + r.h * from.1)
+    let (x2, y2) = (r.x + r.w * to.0, r.y + r.h * to.1)
+    scene.input_with(mut a, .Move { x, y }, paint, act)
+    scene.input_with(mut a, .Down { x, y }, paint, act)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    scene.input_with(mut a, .Move { x: (x + x2) * 0.5, y: (y + y2) * 0.5 }, paint, act)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    scene.input_with(mut a, .Move { x: x2, y: y2 }, paint, act)
+    scene.input_with(mut a, .Up { x: x2, y: y2 }, paint, act)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+}
+
+test "a colour is replaced with the mouse and the keyboard" {
+    let a = with_two()
+    let scene = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
+    let sh = ui.FakeShell {}
+    let field = card_field_id("recolor", .First)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    wait(mut scene, mut a, mut sh, 1u64)
+    click(mut scene, mut a, mut sh, ui.key("window").child("frame").child("top").child("menus").child("Image"))
+    click(mut scene, mut a, mut sh, ui.key("window").child("menu").child("frame").child("list").child("item").index(34u64).child("hit"))
+    assert recoloring_now(a) == "000000 000000 0 = 0 old"
+    wait(mut scene, mut a, mut sh, 2u64)
+    assert scene.focused() == field
+
+    // The image tells the old colour. The view has the size that the editor was made with.
+    let (px, py) = middle_of(a, 3, 4)
+    let (x, y) = (TOOLS_W + px, TOP_H + py)
+    scene.input_with(mut a, .Move { x, y }, paint, act)
+    scene.input_with(mut a, .Down { x, y }, paint, act)
+    scene.input_with(mut a, .Up { x, y }, paint, act)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    assert recoloring_now(a) == "e06040 000000 0 = 0 new" && scene.focused() == field
+
+    // The new one comes from the palette, and then from the shades and the strips. The number has the keyboard after each.
+    let r = scene.rect_of(card_id("recolor").child("colours")) ?? ui.Rect.zero()
+    assert r.w == CARD_ROOM && r.h == 3.0 * SMALL_STEP
+    for i in [0u64, 9u64, 13u64, 23u64] {
+        let (x, y) = (r.x + ((i % SMALL_COLUMNS).to_f32() + 0.5) * SMALL_STEP, r.y + ((i / SMALL_COLUMNS).to_f32() + 0.5) * SMALL_STEP)
+        scene.input_with(mut a, .Move { x, y }, paint, act)
+        scene.input_with(mut a, .Down { x, y }, paint, act)
+        scene.input_with(mut a, .Up { x, y }, paint, act)
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+        assert a.color() == a.doc.palette[i] && a.recolor_new && scene.focused() == field
+    }
+    // Past the last one there's nothing to take.
+    scene.input_with(mut a, .Move { x: r.x + r.w - 5.0, y: r.y + r.h - 5.0 }, paint, act)
+    scene.input_with(mut a, .Down { x: r.x + r.w - 5.0, y: r.y + r.h - 5.0 }, paint, act)
+    scene.input_with(mut a, .Up { x: r.x + r.w - 5.0, y: r.y + r.h - 5.0 }, paint, act)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    assert a.color() == a.doc.palette[23] && scene.focused() == field
+    drag_on(mut scene, mut a, mut sh, recolor_part("picker", "hues"), (0.2, 0.5), (0.5, 0.5))
+    drag_on(mut scene, mut a, mut sh, recolor_part("picker", "shades"), (0.3, 0.3), (1.2, -0.2))
+    assert recoloring_now(a) == "e06040 00ffff 0 = 0 new" && scene.focused() == field
+    drag_on(mut scene, mut a, mut sh, recolor_part("picker", "alphas"), (0.9, 0.5), (-0.1, 0.5))
+    assert a.color().a() == 0u8 && scene.focused() == field
+    drag_on(mut scene, mut a, mut sh, recolor_part("picker", "alphas"), (0.1, 0.5), (1.1, 0.5))
+    assert recoloring_now(a) == "e06040 00ffff 0 = 0 new" && a.tools.fg == pix.BLACK
+    type_in(mut scene, mut a, mut sh, "12")
+    assert recoloring_now(a) == "e06040 00ffff 12 = 12 new"
+    drag_on(mut scene, mut a, mut sh, recolor_part("first", "slider").child("hit"), (0.1, 0.5), (1.2, 0.5))
+    assert recoloring_now(a) == "e06040 00ffff 255 = 255 new" && scene.focused() == field
+    type_in(mut scene, mut a, mut sh, "-")
+    type_in(mut scene, mut a, mut sh, "3")
+    assert recoloring_now(a) == "e06040 00ffff 3 = 3 new"
+
+    // Each button says which colour is being edited, and gives the keyboard back.
+    click(mut scene, mut a, mut sh, well_id("old"))
+    assert !a.recolor_new && scene.focused() == field
+    click(mut scene, mut a, mut sh, well_id("new"))
+    assert a.recolor_new && scene.focused() == field
+
+    // Tab goes through everything and around.
+    let hex = recolor_part("pair", "value").child("hex")
+    let (shades, hues, alphas) = (recolor_part("picker", "shades"), recolor_part("picker", "hues"), recolor_part("picker", "alphas"))
+    let swatches = card_id("recolor").child("colours").child("all").child("hit")
+    for want in [recolor_part("first", "slider").child("hit"), recolor_part("buttons", "cancel"), recolor_part("buttons", "apply"), well_id("old"), well_id("new"), hex, shades, hues, alphas, swatches, field] {
+        tab(mut scene, mut a, mut sh)
+        assert scene.focused() == want
+    }
+    for want in [swatches, alphas, hues, shades, hex, well_id("new"), well_id("old"), recolor_part("buttons", "apply")] {
+        scene.input_with(mut a, .Key { key: .Tab, mods: ui.Mods { shift: true } }, paint, act)
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+        assert scene.focused() == want
+    }
+
+    // Enter applies straight from the hex value.
+    click(mut scene, mut a, mut sh, hex)
+    assert scene.focused() == hex
+    for _ in 0i64..9 { scene.input_with(mut a, .Key { key: .Backspace }, paint, act) }
+    for _ in 0i64..9 { scene.input_with(mut a, .Key { key: .Delete }, paint, act) }
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    type_in(mut scene, mut a, mut sh, "40a0e0")
+    assert recoloring_now(a) == "e06040 40a0e0 3 = 3 new" && scene.focused() == hex
+    scene.input_with(mut a, .Key { key: .Enter }, paint, act)
+    assert a.dialog is .Closed && a.doc.pixel(3, 4) == SKY && a.doc.pixel(9, 4) == MOSS && a.doc.history.undo.len() == 1u64
+    wait(mut scene, mut a, mut sh, 3u64)
+    assert scene.focused() == canvas_id() && !a.is_typing() && a.hex is .None && a.color() == pix.BLACK
+
+    // And Escape gives it up from there.
+    ui.dispatch_with(mut scene, mut a, recolor(), paint, act)
+    wait(mut scene, mut a, mut sh, 4u64)
+    click(mut scene, mut a, mut sh, hex)
+    type_in(mut scene, mut a, mut sh, "1")
+    scene.input_with(mut a, .Key { key: .Escape }, paint, act)
+    assert a.dialog is .Closed && !a.doc.is_drawing() && a.doc.history.undo.len() == 1u64
+    wait(mut scene, mut a, mut sh, 5u64)
+    assert scene.focused() == canvas_id() && !a.is_typing()
+    scene.close()
+}
+
+test "the card fits in the smallest window with the largest palette, in both languages" {
+    for finnish in [false, true] {
+        let a = layered(3u64, 1u64)
+        if finnish { a = in_finnish(move a) }
+        a.doc.palette.clear()
+        for i in 0u32..256u32 { a.doc.palette.push(pix.Color { bits: 0xff000000u32 | (i * 0x10203u32) }) }
+        a.doc.select(pix.Selection.whole(40, 30))
+        // The longest note there is.
+        for index in [0u64, 2u64] { send(mut a, .ToggleLayer { index }) }
+        send(mut a, .LockLayer { id: a.doc.layers[0].id, locked: true })
+        send(mut a, .LockLayer { id: a.doc.layers[2].id, locked: true })
+        let scene = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
+        let sh = ui.FakeShell {}
+        wait(mut scene, mut a, mut sh, 1u64)
+        ui.dispatch_with(mut scene, mut a, recolor(), paint, act)
+        ui.dispatch_with(mut scene, mut a, .EditSecond { second: true }, paint, act)
+        wait(mut scene, mut a, mut sh, 2u64)
+        let card = scene.rect_of(card_id("recolor")) ?? ui.Rect.zero()
+        let last = scene.rect_of(recolor_part("buttons", "apply")) ?? ui.Rect.zero()
+        assert card.w == CARD_W && card.h > 300.0 && card.y + card.h <= 640.0 && last.h > 0.0 && last.y + last.h <= card.y + card.h
+        // The parts are all there, one under the other.
+        let below = card.y + CARD_PAD
+        for part in ["head", "pair", "picker", "colours", "first", "note", "buttons"] {
+            let r = scene.rect_of(card_id("recolor").child(part)) ?? ui.Rect.zero()
+            assert r.h > 0.0 && r.y >= below && r.x >= card.x + CARD_PAD && r.x + r.w <= card.x + CARD_W - CARD_PAD + 0.01
+            below = r.y + r.h
+        }
+        let hex = scene.rect_of(recolor_part("pair", "value").child("hex")) ?? ui.Rect.zero()
+        assert hex.w > 0.0 && hex.x + hex.w <= card.x + CARD_W - CARD_PAD + 0.01
+        // The last colour of all, once it's scrolled to.
+        let area = scene.rect_of(card_id("recolor").child("colours")) ?? ui.Rect.zero()
+        assert area.h == SMALL_ROWS.to_f32() * SMALL_STEP
+        for _ in 0u64..30u64 {
+            scene.input_with(mut a, .Wheel { x: area.x + 20.0, y: area.y + 20.0, dy: 60.0 }, paint, act)
+            let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+        }
+        let (x, y) = (area.x + 5.5 * SMALL_STEP, area.y + area.h - 0.5 * SMALL_STEP)
+        scene.input_with(mut a, .Move { x, y }, paint, act)
+        scene.input_with(mut a, .Down { x, y }, paint, act)
+        scene.input_with(mut a, .Up { x, y }, paint, act)
+        assert a.color() == a.doc.palette[255]
+        scene.close()
+    }
+}

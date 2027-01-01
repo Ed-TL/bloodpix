@@ -21,6 +21,7 @@ fn card_field_id(key: str, part: NumberPart) -> ui.Id { card_id(key).child(if pa
 fn App.card_key(a: App) -> str {
     match a.dialog {
         .Reduce { .. } => "reduce"
+        .Tune { tune: .Recolor { .. }, .. } => "recolor"
         .Sheet | .Replace { .. } => "sheet"
         .Tiles => "tiles"
         _ => "tune"
@@ -152,15 +153,15 @@ fn Scale.at(s: Scale, place: f32) -> i64 {
 fn Scale.start(s: Scale) -> f32 { if s.low < 0 { s.place(0) } else { 0.0f32 } }
 
 /// A number: its name, a field for typing it, and a slider. `slide` gets where the slider is dragged, and whether it was let
-/// go. `step` gets how far an arrow key takes it.
-fn number_row(mut v: ui.View<Msg>, key: str, label: str, s: Scale, f: ui.TextField, part: NumberPart, slide: |i64, bool| -> Msg, step: |i64| -> Msg) {
+/// go. `step` gets how far an arrow key takes it. `leads` if it's the first control of its card.
+fn number_row(mut v: ui.View<Msg>, key: str, label: str, s: Scale, f: ui.TextField, part: NumberPart, leads: bool, slide: |i64, bool| -> Msg, step: |i64| -> Msg) {
     let t = ink()
     v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
         v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
             v.text_box("label", label, .Fill, .Hug, text_style(mut v, 12.5, ui.FACE_REGULAR, t.text))
             v.text_field("value", label, f, ui.FieldSpec { w: .Fixed { pt: 52.0 }, h: .Fixed { pt: 26.0 }, style: field_style(mut v, "value", 12.5, true) }) { move change => Msg.EditNumber { part, change } }
             step_keys(mut v, .Up, .Down, step)
-            if part == .First { v.on_key(.Tab, ui.Mods { shift: true }, Msg.GoRound { back: true }) }
+            if leads { v.on_key(.Tab, ui.Mods { shift: true }, Msg.GoRound { back: true }) }
             v.on_input_masked(ui.InputMask.of(.Focus)) { move _e => .Send(Msg.AtNumber { part }) }
         }
         number_slider(mut v, label, s, slide, step)

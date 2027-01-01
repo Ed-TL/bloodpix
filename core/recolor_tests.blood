@@ -1,0 +1,96 @@
+/// Putting one colour in place of another: the right pixels, as one undo step.
+namespace pix
+
+fn swapped(from: Color, to: Color, tolerance: i64) -> Tune { .Recolor { from, to, tolerance } }
+
+test "the colours that change are those the wand would take, and clear pixels stay" {
+    let colors = many_colors()
+    for c in [0u32, 0x00ff0000u32, 0x00ffffffu32, 0x01000000u32, 0x010000ffu32] { colors.push(c) }
+    let hits: u64 = 0
+    for from in [RED, WHITE, BLACK, GREY, CLEAR, Color.rgba(120u8, 90u8, 30u8, 241u8), Color { bits: colors[777] }] {
+        for tolerance in [0i64, 1, 15, 16, 100, 254, 255] {
+            let t = swapped(from, Color.rgba(1u8, 2u8, 3u8, 200u8), tolerance)
+            // Also the last few that don't fill a group of eight.
+            for n in [colors.len(), colors.len() - 5u64] {
+                let out = Vec.filled<u32>(n, 0u32)
+                tune_row(t, colors[0u64..n], mut out)
+                for i in 0u64..n {
+                    let hit = colors[i] >> 24u32 != 0u32 && similar(colors[i], from.bits, tolerance)
+                    assert out[i] == if hit { 0xc8030201u32 } else { colors[i] }
+                    if hit { hits += 1u64 }
+                }
+            }
+        }
+    }
+    assert hits > 1000u64
+}
+
+test "a clear colour takes the old one away, whatever is in it" {
+    for to in [CLEAR, Color { bits: 0x00123456u32 }] { assert tuned(RED, swapped(RED, to, 0)) == CLEAR && tuned(BLUE, swapped(RED, to, 0)) == BLUE }
+}
+
+test "a tolerance stays from 0 to 255, and the same colour twice changes nothing" {
+    let t = swapped(RED, BLUE, 7)
+    assert t.numbers() == (7i64, 0i64) && t.with(900, 5) == swapped(RED, BLUE, 255) && t.with(-3, 0) == swapped(RED, BLUE, 0)
+    assert t.idle() == swapped(RED, RED, 0) && t.idle().is_idle() && !swapped(RED, BLUE, 0).is_idle()
+    // With a tolerance it brings colours that are nearly the same together.
+    assert !swapped(RED, RED, 1).is_idle() && tuned(Color.rgba(254u8, 1u8, 0u8, 255u8), swapped(RED, RED, 1)) == RED
+}
+
+test "a colour is replaced on the selected pixels of the chosen layers, as one step" {
+    let d = Document.new(20, 16)
+    for (x, y, c) in [(2i64, 2i64, RED), (3, 2, BLUE), (12, 9, RED)] { dot(mut d, x, y, c) }
+    let _ = d.add_layer()
+    for (x, y, c) in [(3i64, 2i64, RED), (5, 5, Color.rgba(250u8, 4u8, 0u8, 255u8))] { dot(mut d, x, y, c) }
+    let _ = d.add_layer()
+    dot(mut d, 2, 2, RED)
+    d.select(boxed(20, 16, pt(0, 0), pt(9, 15)))
+    d.history = History {}
+    d.mark_saved()
+    let was = all_of(d)
+    let ids = ids_of(d, [0u64, 1u64])
+    assert d.begin_tune(ids, swapped(RED, RED, 0))
+    // What's tried on the way leaves nothing behind.
+    for t in [swapped(BLUE, LEAF, 0), swapped(RED, CLEAR, 255), swapped(RED, LEAF, 5)] {
+        d.tune(t)
+        let _ = d.take_damage()
+    }
+    d.end_stroke()
+    for (l, x, y, want) in [(0u64, 2i64, 2i64, LEAF), (0u64, 3, 2, BLUE), (0u64, 12, 9, RED), (1u64, 3, 2, LEAF), (1u64, 5, 5, LEAF), (1u64, 6, 5, CLEAR), (2u64, 2, 2, RED)] {
+        assert d.layers[l].image.at(x, y) == want
+    }
+    assert d.history.undo.len() == 1u64 && d.history.undo_label() == .Some("Replace colour") && d.dirty()
+    assert_steps(mut d, was)
+}
+
+test "a colour that isn't there leaves no step" {
+    let d = painting()
+    let (was, n) = (all_of(d), d.history.undo.len())
+    let id = top_id(d)
+    assert d.begin_tune([id], swapped(Color.rgba(1u8, 77u8, 3u8, 9u8), WHITE, 0))
+    d.end_stroke()
+    assert all_of(d) == was && d.history.undo.len() == n && !d.is_drawing()
+}
+
+test "the colours from before are still known while others show" {
+    let d = Document.new(20, 16)
+    for (x, y, c) in [(2i64, 2i64, RED), (3, 2, BLUE)] { dot(mut d, x, y, c) }
+    let _ = d.add_layer()
+    dot(mut d, 3, 2, RED)
+    let _ = d.add_layer()
+    dot(mut d, 2, 2, WHITE)
+    assert d.untuned(2, 2) is .None
+    let ids = ids_of(d, [0u64, 1u64])
+    assert d.begin_tune(ids, swapped(RED, RED, 0))
+    for t in [swapped(RED, RED, 0), swapped(RED, LEAF, 0), swapped(RED, CLEAR, 0), swapped(BLUE, LEAF, 0)] {
+        d.tune(t)
+        for _ in 0i64..2 {
+            // The layer above isn't one of those that change.
+            assert d.untuned(2, 2) == .Some(RED) && d.untuned(3, 2) == .Some(RED)
+            for (x, y) in [(0i64, 0i64), (4, 2), (19, 15), (-1, 2), (20, 2), (2, 16)] { assert d.untuned(x, y) is .None }
+            let _ = d.take_damage()
+        }
+    }
+    d.cancel_stroke()
+    assert d.untuned(2, 2) is .None
+}

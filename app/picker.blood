@@ -11,11 +11,12 @@ struct Picture { w: u64 = 0u64, h: u64 = 0u64, scale: f64 = 0.0, tint: u32 = 0u3
 
 /// Sizes the picture for `w` by `h` points. False if it's drawn for this already.
 fn Picture.start(mut p: Picture, w: f32, h: f32, scale: f64, tint: u32) -> bool {
-    if p.scale == scale && p.tint == tint { return false }
+    let (wide, high) = ((w.to_f64() * scale).round().to_u64(), (h.to_f64() * scale).round().to_u64())
+    if p.scale == scale && p.tint == tint && p.w == wide && p.h == high { return false }
     p.scale = scale
     p.tint = tint
-    p.w = (w.to_f64() * scale).round().to_u64()
-    p.h = (h.to_f64() * scale).round().to_u64()
+    p.w = wide
+    p.h = high
     p.bytes = Vec.filled<u8>(p.w * p.h * 4u64, 255u8)
     true
 }
@@ -57,10 +58,10 @@ pub struct Picker { shades: Picture = Picture {}, hues: Picture = Picture {}, al
 
 pub fn Picker.new() -> Picker { Picker {} }
 
-/// Saturation across and brightness up, for one hue.
-fn Picker.draw_shades(mut k: Picker, hue: f32, scale: f64) -> bool {
+/// Saturation across and brightness up, for one hue. The sizes of these three are in points.
+fn Picker.draw_shades(mut k: Picker, hue: f32, scale: f64, wide: f32 = CONTENT_W, high: f32 = FIELD_H) -> bool {
     let full = pix.Hsv { h: hue, s: 1.0, v: 1.0 }.to_color(255u8)
-    if !k.shades.start(CONTENT_W, FIELD_H, scale, full.bits) { return false }
+    if !k.shades.start(wide, high, scale, full.bits) { return false }
     let (w, h) = (k.shades.w, k.shades.h)
     for y in 0u64..h {
         let v = 1.0 - along(y, h, 0.0)
@@ -73,8 +74,8 @@ fn Picker.draw_shades(mut k: Picker, hue: f32, scale: f64) -> bool {
     true
 }
 
-fn Picker.draw_hues(mut k: Picker, scale: f64) -> bool {
-    if !k.hues.start(CONTENT_W, STRIP_H, scale, 0u32) { return false }
+fn Picker.draw_hues(mut k: Picker, scale: f64, wide: f32 = CONTENT_W) -> bool {
+    if !k.hues.start(wide, STRIP_H, scale, 0u32) { return false }
     let pad = STRIP_H.to_f64() * 0.5 * scale
     let (w, h) = (k.hues.w, k.hues.h)
     for x in 0u64..w {
@@ -86,8 +87,8 @@ fn Picker.draw_hues(mut k: Picker, scale: f64) -> bool {
 }
 
 /// From nothing to the whole of `c`, over a checkerboard.
-fn Picker.draw_alphas(mut k: Picker, c: pix.Color, scale: f64) -> bool {
-    if !k.alphas.start(CONTENT_W, STRIP_H, scale, c.bits | 0xff000000u32) { return false }
+fn Picker.draw_alphas(mut k: Picker, c: pix.Color, scale: f64, wide: f32 = CONTENT_W) -> bool {
+    if !k.alphas.start(wide, STRIP_H, scale, c.bits | 0xff000000u32) { return false }
     let pad = STRIP_H.to_f64() * 0.5 * scale
     let (w, h) = (k.alphas.w, k.alphas.h)
     let side = std.num.max(pad.round().to_u64(), 1u64)

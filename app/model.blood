@@ -107,6 +107,10 @@ pub struct App {
     /// The button that runs the gesture on the canvas.
     held: Option<ui.Button> = .None
     panning: bool = false
+    /// Where the pointer went down while a card was open, for as long as it can still become a click, and whether the whole
+    /// image was in view then.
+    pressed: Option<(f64, f64)> = .None
+    pressed_fitted: bool = false
     /// The axis of symmetry that is being dragged.
     axis: Option<AxisDrag> = .None
     /// Alt takes colours with any tool.
@@ -132,6 +136,10 @@ pub struct App {
     keep_sides: bool = true
     /// How the last palette was generated, which is where the next one starts from.
     reduce: pix.Reduce = pix.Reduce {}
+    /// The card for replacing a colour edits the new one, not the old one.
+    recolor_new: bool = false
+    /// What the picker had before that card used it.
+    panel_hsv: pix.Hsv = pix.Hsv { h: 0.0, s: 0.0, v: 0.0 }
     /// The number fields of the open dialog: what's selected in them, and their own undo. The dialog has the text.
     numbers: NumberFields = NumberFields {}
     /// The one that gets the keyboard, and whether it has got it. After a press on one of the dialog's buttons it gets it
@@ -231,6 +239,8 @@ pub enum Msg {
     BoxDrop
 
     SwapColors
+    /// Edits the background colour, or the foreground colour if not `second`. While a colour is being replaced, that's the new or
+    /// the old one.
     EditSecond { second: bool }
     SetSv { s: f32, v: f32 }
     SetHue { h: f32 }
@@ -312,7 +322,7 @@ pub enum Msg {
     Resize
     Preset { side: i64 }
     Create
-    /// Opens the card for adjusting the colours, with `tune` still at 0.
+    /// Opens the card for adjusting the colours, or for replacing one, with a `tune` that changes nothing yet.
     OpenTune { tune: pix.Tune }
     /// One of its sliders is dragged there, or let go once `done`.
     SlideTune { part: NumberPart, value: i64, done: bool }
@@ -375,6 +385,8 @@ pub const TIP_DELAY_NS: u64 = 450_000_000u64
 /// this long after each change.
 pub const SIZE_CHECK_NS: u64 = 30_000_000u64
 priv const NOTICE_NS: u64 = 3_500_000_000u64
+/// How far the pointer can move between press and release for a click, in points.
+priv const CLICK_PT: f64 = 4.0
 /// The outline's dashes move one dash length on in 16 steps of this long.
 pub const MARCH_NS: u64 = 50_000_000u64
 /// The editing time runs on this long after the last input.
@@ -442,8 +454,8 @@ pub fn App.has_outline(a: App) -> bool { !a.doc.selection.is_empty() || a.tools.
 pub fn App.grabs(a: App) -> bool {
     if a.panning || a.space || a.tools.is_moving() { return true }
     let .Some((x, y)) = a.pointer else { return false }
-    // The pointer only moves the view then.
-    if a.has_card() { return true }
+    // The pointer only moves the view then, unless a click takes a colour.
+    if a.has_card() { return !a.is_recoloring() }
     if a.tools.active() || a.grip() is .Some(_) { return false }
     let p = a.pixel(x, y)
     let s = a.doc.selection.area
@@ -494,7 +506,7 @@ pub fn App.look(a: App) -> pix.Look {
     if a.pointer is .Some((x, y)) && !a.grabs() && a.hot_axis() is .None {
         let at = a.point(x, y)
         let one = pix.Brush { size: 1 }
-        cursor = match a.tool_now() {
+        cursor = match if a.is_recoloring() { pix.Tool.Picker } else { a.tool_now() } {
             .Pencil | .Line => .Some(pix.Cursor { at, brush: a.tools.brush, tint: .Some(a.tools.fg), mirrored: true })
             .Shape => .Some(pix.Cursor { at, brush: if a.tools.filled { one } else { a.tools.brush }, tint: .Some(a.tools.fg), mirrored: true })
             .Eraser => .Some(pix.Cursor { at, brush: a.tools.brush, tint: .None, mirrored: true })
@@ -512,11 +524,21 @@ pub fn App.look(a: App) -> pix.Look {
     pix.Look { pose: a.view.at, scale: a.scale, grid: a.grid, tiles: if a.show_tiles { .Some(a.tiles) } else { .None }, cursor, march: a.march, frame, axes, tiling: a.tools.tiling, home: a.tools.home }
 }
 
-/// The colour that the colour panel edits.
-pub fn App.color(a: App) -> pix.Color { if a.second { a.tools.bg } else { a.tools.fg } }
+/// The colour that the colour panel edits, or its controls on the card for replacing a colour.
+pub fn App.color(a: App) -> pix.Color {
+    if a.dialog is .Tune { tune: .Recolor { from, to, .. }, .. } { return if a.recolor_new { to } else { from } }
+    if a.second { a.tools.bg } else { a.tools.fg }
+}
 
 fn App.set_color(mut a: App, c: pix.Color) {
+    if a.recolor_to(c) is .Some(next) { return a.set_tune(next) }
     if a.second { a.tools.bg = c } else { a.tools.fg = c }
+}
+
+/// Takes a colour from the field of shades or from a strip. On the card, these give the keyboard back to the number.
+fn App.mix_color(mut a: App, c: pix.Color) {
+    a.set_color(c)
+    if a.is_recoloring() { a.numbers_ready = false }
 }
 
 /// Follows a colour that changed somewhere else, and keeps the hue where the colour has none.
@@ -561,6 +583,7 @@ fn App.stop_gesture(mut a: App) {
     a.held = .None
     a.panning = false
     a.picking = false
+    a.pressed = .None
 }
 
 /// Gives the canvas area its size in screen pixels.
@@ -663,13 +686,12 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         return
     }
     let had_card = a.has_card()
+    let recolored = a.is_recoloring()
     let wakes = !(msg is .TipDue | .NoticeOver | .Sized | .March | .CopyDue)
     if wakes { a.input_ns = a.now_ns }
     match move msg {
         .Down { button, x, y, mods } => {
             a.press(button, x.to_f64() * a.scale, y.to_f64() * a.scale, mods)
-            a.sheet.pressed = a.pointer
-            a.sheet.pressed_fitted = a.fitted
         }
         .Move { x, y, mods } => {
             a.follow(x.to_f64() * a.scale, y.to_f64() * a.scale, mods)
@@ -679,7 +701,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Up { button, x, y, mods } => {
             a.release(button, x.to_f64() * a.scale, y.to_f64() * a.scale, mods)
             if a.is_trying() { a.numbers_ready = false }
-            if a.sheet.open { a.pick_frame() }
+            if a.take_click() is .Some(p) { if a.sheet.open { a.pick_frame(p) } else if a.is_recoloring() { a.pick_recolor(p) } }
         }
         .Stop => a.stop_gesture()
         .Leave => {
@@ -752,19 +774,26 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
 
         .SwapColors => a.tools.swap_colors()
-        .EditSecond { second } => a.second = second
+        .EditSecond { second } => {
+            if a.is_recoloring() {
+                a.recolor_new = second
+                a.numbers_ready = false
+            } else {
+                a.second = second
+            }
+        }
         .SetSv { s, v } => {
             a.hsv.s = s
             a.hsv.v = v
-            a.set_color(a.hsv.to_color(a.color().a()))
+            a.mix_color(a.hsv.to_color(a.color().a()))
         }
         .SetHue { h } => {
             a.hsv.h = h
-            a.set_color(a.hsv.to_color(a.color().a()))
+            a.mix_color(a.hsv.to_color(a.color().a()))
         }
         .SetAlpha { a: alpha } => {
             let level = (std.num.clamp(alpha, 0.0f32, 1.0f32) * 255.0).round().to_u8()
-            a.set_color(a.hsv.to_color(level))
+            a.mix_color(a.hsv.to_color(level))
         }
         .SetHex { text } => {
             if pix.Color.from_hex(text) is .Some(c) { a.set_color(c) }
@@ -778,8 +807,12 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .TakeSwatch { index, second } => {
             if index < a.doc.palette.len() {
                 let c = a.doc.palette[index]
-                if second { a.tools.bg = c } else { a.tools.fg = c }
-                a.second = second
+                if a.is_recoloring() {
+                    a.take_recolor(c)
+                } else {
+                    if second { a.tools.bg = c } else { a.tools.fg = c }
+                    a.second = second
+                }
             }
         }
         .AddSwatch => a.add_swatch()
@@ -946,7 +979,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .AtNumber { part } => a.numbers_at = part
         .BackToNumber => a.numbers_ready = false
         .GoRound { back } => {
-            if back { cmds.focus(a.card_end_id()) } else if a.dialog is .Sheet { cmds.focus(sheet_start_id()) } else if a.dialog is .Tiles { cmds.focus(tiles_start_id()) } else {
+            if back { cmds.focus(a.card_end_id()) } else if a.dialog is .Sheet { cmds.focus(sheet_start_id()) } else if a.dialog is .Tiles { cmds.focus(tiles_start_id()) } else if a.is_recoloring() { cmds.focus(recolor_start_id()) } else {
                 a.numbers_at = .First
                 a.numbers_ready = false
             }
@@ -1088,14 +1121,21 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         a.doc.cancel_stroke()
         a.stop_gesture()
     }
-    if a.sheet.open && !(a.dialog is .Sheet | .Replace { .. }) { a.leave_sheet() }
-    // The button that dragged the view can still be down.
-    if had_card && !a.has_card() { a.stop_gesture() }
     // And if that was taken back by something else, the card goes with it.
     if a.is_trying() && !a.doc.is_trying() {
         a.dialog = .Closed
         cmds.focus(canvas_id())
     }
+    if a.sheet.open && !(a.dialog is .Sheet | .Replace { .. }) { a.leave_sheet() }
+    // The button that dragged the view can still be down.
+    if had_card && !a.has_card() {
+        a.stop_gesture()
+        // And one of its fields can still have been in use.
+        a.hex = .None
+        a.in_field = false
+    }
+    // The picker goes back to the panel with the hue that it had there.
+    if recolored && !a.is_recoloring() { a.hsv = a.panel_hsv }
     a.fill_numbers()
     if a.dialog.has_numbers() && !a.numbers_ready {
         match a.numbers_at {
@@ -1150,14 +1190,14 @@ fn fill_field(mut f: ui.TextField, text: str) {
 }
 
 fn App.edit_number(mut a: App, part: NumberPart, change: ui.FieldChange) {
-    let kind: NumberKind = match a.dialog { .Tune { .. } => .Signed, .Reduce { .. } => .Count, _ => .Any }
+    let kind: NumberKind = match a.dialog { .Tune { tune: .Recolor { .. }, .. } | .Reduce { .. } => .Count, .Tune { .. } => .Signed, _ => .Any }
     let text = match part {
         .First => edited(mut a.numbers.first, change, kind)
         .Second => edited(mut a.numbers.second, change, kind)
         .Third => edited(mut a.numbers.third, change, kind)
     }
     let .Some(now) = text else { return }
-    if kind == .Signed { a.type_tune(part, move now) } else if kind == .Count { a.type_colors(move now) } else {
+    if a.is_tuning() { a.type_tune(part, move now) } else if kind == .Count { a.type_colors(move now) } else {
         match part {
             .First => a.type_side(move now, true)
             .Second => a.type_side(move now, false)
@@ -1439,6 +1479,10 @@ fn App.press(mut a: App, button: ui.Button, x: f64, y: f64, mods: ui.Mods) {
     a.hex = .None
     a.pointer = .Some((x, y))
     if a.held is .Some(_) { return }
+    if a.has_card() {
+        a.pressed = a.pointer
+        a.pressed_fitted = a.fitted
+    }
     let axis = if button == .Left { a.hot_axis() } else { Option<bool>.None }
     a.held = .Some(button)
     if a.space || button == .Middle {
@@ -1474,6 +1518,8 @@ fn App.follow(mut a: App, x: f64, y: f64, mods: ui.Mods) {
     let was = a.pointer
     a.pointer = .Some((x, y))
     a.alt = mods.opt
+    // Once it has gone this far it's a drag, also if it comes back.
+    if a.pressed is .Some((px, py)) && (x - px).abs() + (y - py).abs() > CLICK_PT * a.scale { a.pressed = .None }
     if a.panning {
         if was is .Some((wx, wy)) && (x != wx || y != wy) {
             a.fitted = false
@@ -1506,6 +1552,19 @@ fn App.release(mut a: App, button: ui.Button, x: f64, y: f64, mods: ui.Mods) {
     a.held = .None
     a.panning = false
     a.picking = false
+}
+
+/// Where the click was that just ended, if it was one and not a drag of the view: the pixel of what the canvas shows.
+fn App.take_click(mut a: App) -> Option<pix.Point> {
+    if a.held is .Some(_) || std.mem.take(mut a.pressed) is .None { return .None }
+    let .Some((x, y)) = a.pointer else { return .None }
+    let p = a.pixel(x, y)
+    // The hand can have shaken a little.
+    if a.pressed_fitted {
+        a.fitted = true
+        a.fit_view()
+    }
+    .Some(p)
 }
 
 /// `steps` counts notches away from the user. Smooth scrolling adds up to whole steps.

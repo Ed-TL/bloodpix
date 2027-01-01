@@ -19,7 +19,7 @@ fn tune_card(mut v: ui.View<Msg>, a: App, tune: pix.Tune) {
 
 /// One of the numbers, with 0 in the middle of its slider.
 fn tune_number_row(mut v: ui.View<Msg>, key: str, label: str, value: i64, most: i64, f: ui.TextField, part: NumberPart) {
-    number_row(mut v, key, label, Scale { value, low: -most, high: most }, f, part, { value, done => Msg.SlideTune { part, value, done } }, { by => Msg.StepTune { part, by } })
+    number_row(mut v, key, label, Scale { value, low: -most, high: most }, f, part, part == .First, { value, done => Msg.SlideTune { part, value, done } }, { by => Msg.StepTune { part, by } })
 }
 /// Which pixels it changes.
 fn App.tune_note(a: App) -> str {
@@ -37,7 +37,6 @@ fn App.tune_note(a: App) -> str {
 
 pub fn App.is_tuning(a: App) -> bool { a.dialog is .Tune { .. } }
 
-
 fn App.open_tune(mut a: App, tune: pix.Tune) {
     if a.tools.active() || a.is_typing() { return }
     let ids = a.chosen_layers()
@@ -45,10 +44,15 @@ fn App.open_tune(mut a: App, tune: pix.Tune) {
         if ids.len() == 1u64 { return a.refuse("changed") }
         return a.say(a.tr("Those layers are all hidden or locked, so they can't be changed."), true)
     }
+    a.recolor_new = false
+    a.panel_hsv = a.hsv
     a.set_tune(tune)
 }
 
-fn App.set_tune(mut a: App, tune: pix.Tune) {
+/// Tries this adjustment, with the nearest numbers that are allowed.
+fn App.set_tune(mut a: App, asked: pix.Tune) {
+    let (x, y) = asked.numbers()
+    let tune = asked.with(x, y)
     let (one, two) = tune.numbers()
     a.dialog = .Tune { tune, one: "$one", two: "$two" }
     a.doc.tune(tune)
@@ -77,7 +81,7 @@ fn App.step_tune(mut a: App, part: NumberPart, by: i64) {
 
 fn App.reset_tune(mut a: App) {
     let .Tune { tune, .. } = a.dialog else { return }
-    a.set_tune(tune.with(0, 0))
+    a.set_tune(tune.idle())
     a.numbers_at = .First
     a.numbers_ready = false
 }

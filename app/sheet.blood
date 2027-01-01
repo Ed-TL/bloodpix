@@ -17,16 +17,11 @@ pub struct SheetWork {
     shown: u64 = 0u64
     /// The frame that was clicked.
     picked: Option<u64> = .None
-    /// Where the pointer went down last.
-    pressed: Option<(f64, f64)> = .None
-    pressed_fitted: bool = false
     /// The view of the image, for when the card closes.
     was: pix.View = pix.View {}
     was_fitted: bool = false
 }
 
-/// How far the pointer can move between press and release for a click, in points.
-const CLICK_PT: f64 = 4.0
 /// How high the faded lower edge of the options is.
 const FADE_PT: f32 = 24.0
 
@@ -368,17 +363,9 @@ fn App.turn_sheet(mut a: App, by: i64) {
     a.show_sheet()
 }
 
-/// The button was let go. If that was a click, the frame there is picked, or none if there's no frame.
-fn App.pick_frame(mut a: App) {
-    let .Some((x0, y0)) = std.mem.take(mut a.sheet.pressed) else { return }
-    let .Some((x, y)) = a.pointer else { return }
-    if a.sheet.docs.is_empty() || (x - x0).abs() + (y - y0).abs() > CLICK_PT * a.scale { return }
-    let p = a.point(x, y)
-    // The hand can have shaken a little.
-    if a.sheet.pressed_fitted {
-        a.fitted = true
-        a.fit_view()
-    }
+/// Picks the frame that was clicked, or none if there's no frame at `p`.
+fn App.pick_frame(mut a: App, p: pix.Point) {
+    if a.sheet.docs.is_empty() { return }
     a.sheet.picked = .None
     let frames = a.sheet.made.sheets[a.sheet.shown].frames.view_of()
     for i in 0u64..frames.len {

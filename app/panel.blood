@@ -27,9 +27,9 @@ fn part_box(mut v: ui.View<Msg>, h: ui.Sizing, gap: f32) -> ui.Box {
 
 fn color_part(mut v: ui.View<Msg>, a: App) {
     v.col("color", part_box(mut v, .Hug, 10.0)) { mut v =>
-        shade_field(mut v, a)
-        hue_strip(mut v, a)
-        alpha_strip(mut v, a)
+        shade_field(mut v, a, CONTENT_W, FIELD_H)
+        hue_strip(mut v, a, CONTENT_W)
+        alpha_strip(mut v, a, CONTENT_W)
         color_row(mut v, a)
     }
 }
@@ -45,9 +45,9 @@ fn ring(mut v: ui.View<Msg>, x: f32, y: f32, r: f32, fill: ui.Color) {
 }
 
 /// A picture of the colour panel to drag on, with a ring at the chosen place.
-fn pick_area(mut v: ui.View<Msg>, key: str, label: str, h: f32, picture: ui.ImageId, x: f32, y: f32, r: f32, fill: ui.Color, send: |f32, f32| -> Msg) {
-    v.stack(key, ui.Box { w: .Fixed { pt: CONTENT_W }, h: .Fixed { pt: h } }) { mut v =>
-        v.image("picture", ui.Size { w: CONTENT_W, h }, picture)
+fn pick_area(mut v: ui.View<Msg>, key: str, label: str, w: f32, h: f32, picture: ui.ImageId, x: f32, y: f32, r: f32, fill: ui.Color, send: |f32, f32| -> Msg) {
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        v.image("picture", ui.Size { w, h }, picture)
         v.decorative()
         ring(mut v, x, y, r, fill)
     }
@@ -58,24 +58,25 @@ fn pick_area(mut v: ui.View<Msg>, key: str, label: str, h: f32, picture: ui.Imag
 fn part(at: f32, size: f32) -> f32 { std.num.clamp(at / size, 0.0f32, 1.0f32) }
 
 /// Saturation across, brightness up.
-fn shade_field(mut v: ui.View<Msg>, a: App) {
+fn shade_field(mut v: ui.View<Msg>, a: App, w: f32, h: f32) {
     let c = shown(pix.Color { bits: a.color().bits | 0xff000000u32 })
-    pick_area(mut v, "shades", a.tr("Saturation and brightness"), FIELD_H, a.pictures.shades, a.hsv.s * CONTENT_W, (1.0 - a.hsv.v) * FIELD_H, 7.0, c) { x, y =>
-        Msg.SetSv { s: part(x, CONTENT_W), v: 1.0 - part(y, FIELD_H) }
+    pick_area(mut v, "shades", a.tr("Saturation and brightness"), w, h, a.pictures.shades, a.hsv.s * w, (1.0 - a.hsv.v) * h, 7.0, c) { x, y =>
+        Msg.SetSv { s: part(x, w), v: 1.0 - part(y, h) }
     }
 }
 
-fn hue_strip(mut v: ui.View<Msg>, a: App) {
+fn hue_strip(mut v: ui.View<Msg>, a: App, w: f32) {
     let r = STRIP_H * 0.5
     let c = shown(pix.Hsv { h: a.hsv.h, s: 1.0, v: 1.0 }.to_color(255u8))
-    pick_area(mut v, "hues", a.tr("Hue"), STRIP_H, a.pictures.hues, r + a.hsv.h * (CONTENT_W - STRIP_H), r, r, c) { x, _y => Msg.SetHue { h: part(x - r, CONTENT_W - STRIP_H) } }
+    pick_area(mut v, "hues", a.tr("Hue"), w, STRIP_H, a.pictures.hues, r + a.hsv.h * (w - STRIP_H), r, r, c) { x, _y => Msg.SetHue { h: part(x - r, w - STRIP_H) } }
 }
 
-fn alpha_strip(mut v: ui.View<Msg>, a: App) {
+fn alpha_strip(mut v: ui.View<Msg>, a: App, w: f32) {
     let r = STRIP_H * 0.5
     let level = a.color().a().to_f32() / 255.0
-    pick_area(mut v, "alphas", a.tr("Opacity of the colour"), STRIP_H, a.pictures.alphas, r + level * (CONTENT_W - STRIP_H), r, r, ui.Color.clear()) { x, _y => Msg.SetAlpha { a: part(x - r, CONTENT_W - STRIP_H) } }
+    pick_area(mut v, "alphas", a.tr("Opacity of the colour"), w, STRIP_H, a.pictures.alphas, r + level * (w - STRIP_H), r, r, ui.Color.clear()) { x, _y => Msg.SetAlpha { a: part(x - r, w - STRIP_H) } }
 }
+
 /// The light squares of a small checkerboard.
 fn checks(mut v: ui.View<Msg>, w: f32, h: f32, side: f32) {
     v.canvas_static("checks", ui.Size { w, h }) { mut c =>
@@ -97,28 +98,37 @@ fn checks(mut v: ui.View<Msg>, w: f32, h: f32, side: f32) {
 /// The two colours, the swap between them, and the hex value of the one being edited.
 fn color_row(mut v: ui.View<Msg>, a: App) {
     v.row("pair", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
-        color_well(mut v, a, "fg", a.tr("Foreground colour"), a.tools.fg, !a.second, Msg.EditSecond { second: false })
-        color_well(mut v, a, "bg", a.tr("Background colour"), a.tools.bg, a.second, Msg.EditSecond { second: true })
+        color_well(mut v, "fg", a.tr("Foreground colour"), a.tools.fg, 32.0, !a.second, false, Msg.EditSecond { second: false })
+        hint(mut v, a, Hint { text: a.tr("Foreground colour") })
+        color_well(mut v, "bg", a.tr("Background colour"), a.tools.bg, 32.0, a.second, false, Msg.EditSecond { second: true })
+        hint(mut v, a, Hint { text: a.tr("Background colour") })
         icon_button(mut v, a, "swap", 28.0, .Swap, false, true, Hint { text: a.tr("Swap colours"), keys: "X" }, Msg.SwapColors)
         v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
-        let text = a.hex ?? a.color().to_hex()
-        let good = pix.Color.from_hex(text) is .Some(_)
-        v.field("hex", a.tr("Hex value"), text, ui.FieldSpec { w: .Fixed { pt: 100.0 }, h: .Fixed { pt: 28.0 }, style: field_style(mut v, "hex", 12.0, good) }) { move text => Msg.SetHex { text } }
-        field_use(mut v, Msg.HexDone { leave: false })
+        hex_field(mut v, a)
         v.on_key(.Enter, ui.Mods {}, Msg.HexDone { leave: true })
         v.on_key(.Escape, ui.Mods {}, Msg.HexDone { leave: true })
     }
 }
 
-fn color_well(mut v: ui.View<Msg>, a: App, key: str, label: str, c: pix.Color, on: bool, move msg: Msg) {
+/// The hex value of the colour that's being edited.
+fn hex_field(mut v: ui.View<Msg>, a: App) {
+    let text = a.hex ?? a.color().to_hex()
+    let good = pix.Color.from_hex(text) is .Some(_)
+    v.field("hex", a.tr("Hex value"), text, ui.FieldSpec { w: .Fixed { pt: 100.0 }, h: .Fixed { pt: 28.0 }, style: field_style(mut v, "hex", 12.0, good) }) { move text => Msg.SetHex { text } }
+    field_use(mut v, Msg.HexDone { leave: false })
+}
+
+/// A button that shows a colour, `w` points wide. `on` marks the one that's being edited, and `leads` the first
+/// control of a card.
+fn color_well(mut v: ui.View<Msg>, key: str, label: str, c: pix.Color, w: f32, on: bool, leads: bool, move msg: Msg) {
     let edge = if on { ink().text } else { ui.Color.from_rgb(0x3f3f46u32, 1.0) }
     let frame = v.style(ui.Style { radius: 7.0, border_w: if on { 1.5 } else { 1.0 }, border: .Some(edge), pad: ui.Insets.all(3.0) })
-    v.stack(key, ui.Box { style: frame, w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 28.0 } }) { mut v =>
-        color_chip(mut v, c, 26.0, 22.0, 4.0)
+    v.stack(key, ui.Box { style: frame, w: .Fixed { pt: w }, h: .Fixed { pt: 28.0 } }) { mut v =>
+        color_chip(mut v, c, w - 6.0, 22.0, 4.0)
         v.button_box("hit", "", .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: 4.0, focus_for: v.scope_id().child("hit") }), move msg)
         v.describe_label(label)
+        if leads { v.on_key(.Tab, ui.Mods { shift: true }, Msg.GoRound { back: true }) }
     }
-    hint(mut v, a, Hint { text: label.clone() })
 }
 
 /// A colour, over a checkerboard if it lets some through.

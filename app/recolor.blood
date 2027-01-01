@@ -1,0 +1,104 @@
+/// Putting one colour in place of another: what its card shows, and what the controls do. It's an adjustment of the colours, so
+/// the document and the dialog treat it as one of those. The card has the colour panel's controls, which edit its old or its new
+/// colour for as long as it's open.
+namespace bloodpix
+
+/// The shades are lower here than in the panel, so that the card fits in the smallest window.
+const CARD_FIELD_H: f32 = 116.0
+/// The palette's colours are squares on a grid of this many points, so many in a row, and so many rows before it scrolls.
+const SMALL_STEP: f32 = 20.0
+const SMALL_SWATCH: f32 = 18.0
+const SMALL_COLUMNS: u64 = 10u64
+const SMALL_ROWS: u64 = 4u64
+
+/// The first control of the card, for giving it the keyboard.
+fn recolor_start_id() -> ui.Id { card_id("recolor").child("pair").child("old").child("well").child("hit") }
+
+fn recolor_card(mut v: ui.View<Msg>, a: App, from: pix.Color, to: pix.Color, tolerance: i64) {
+    try_card(mut v, "recolor", a.tr("Replace colour"), false, Msg.ApplyTune, { mut v =>
+        v.row("pair", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            under_label(mut v, "old", a.tr("Old")) { mut v => color_well(mut v, "well", a.tr("Old"), from, 44.0, !a.recolor_new, true, Msg.EditSecond { second: false }) }
+            under_label(mut v, "new", a.tr("New")) { mut v => color_well(mut v, "well", a.tr("New"), to, 44.0, a.recolor_new, false, Msg.EditSecond { second: true }) }
+            under_label(mut v, "value", a.tr("Hex value")) { mut v => hex_field(mut v, a) }
+        }
+        v.col("picker", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            shade_field(mut v, a, CARD_ROOM, CARD_FIELD_H)
+            hue_strip(mut v, a, CARD_ROOM)
+            alpha_strip(mut v, a, CARD_ROOM)
+        }
+        small_palette(mut v, a)
+        let s = Scale { value: tolerance, low: 0, high: 255 }
+        number_row(mut v, "first", a.tr("Tolerance"), s, a.numbers.first, .First, false, { value, done => Msg.SlideTune { part: .First, value, done } }, { by => Msg.StepTune { part: .First, by } })
+        card_note(mut v, if a.recolor_new { a.tune_note() } else { a.tr("Click the colour to replace in the image.") })
+    }) { mut v =>
+        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+        dialog_button(mut v, "cancel", a.tr("Cancel"), .Secondary, false, Msg.CloseDialog)
+        dialog_button(mut v, "apply", a.tr("Apply"), .Primary, false, Msg.ApplyTune)
+    }
+}
+
+/// A control with its name above.
+fn under_label(mut v: ui.View<Msg>, key: str, label: str, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v =>
+        v.text("label", label, text_style(mut v, 12.0, ui.FACE_REGULAR, ink().muted))
+        body(mut v)
+    }
+}
+
+/// The palette to take a colour from with a click. Drawn as one picture, as the window has room for only so many controls.
+fn small_palette(mut v: ui.View<Msg>, a: App) {
+    let n = a.doc.palette.len()
+    let rows = (n + SMALL_COLUMNS - 1u64) / SMALL_COLUMNS
+    let (w, h) = (SMALL_COLUMNS.to_f32() * SMALL_STEP, rows.to_f32() * SMALL_STEP)
+    let now = a.color()
+    v.scroll("colours", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: std.num.min(rows, SMALL_ROWS).to_f32() * SMALL_STEP } }) { mut v =>
+        v.stack("all", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+            v.canvas_static("drawn", ui.Size { w, h }) { mut c =>
+                for i in 0u64..n {
+                    let x = (i % SMALL_COLUMNS).to_f32() * SMALL_STEP
+                    let y = ((i / SMALL_COLUMNS).to_f32() + 0.5) * SMALL_STEP
+                    let on = a.doc.palette[i] == now
+                    if on { c.line(at(x, y), at(x + SMALL_STEP, y), ui.canvas.StrokeStyle { width: SMALL_STEP, ink: ink().text }) }
+                    let side = if on { SMALL_SWATCH - 2.0 } else { SMALL_SWATCH }
+                    let edge = (SMALL_STEP - side) * 0.5
+                    c.line(at(x + edge, y), at(x + edge + side, y), ui.canvas.StrokeStyle { width: side, ink: shown(a.doc.palette[i]) })
+                }
+            }
+            v.decorative()
+            v.rect("hit", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
+            v.decorative()
+            v.on_input_masked(ui.InputMask.of(.Down)) { move e =>
+                let column = std.num.min((std.num.max(e.x, 0.0f32) / SMALL_STEP).to_u64(), SMALL_COLUMNS - 1u64)
+                let index = (std.num.max(e.y, 0.0f32) / SMALL_STEP).to_u64() * SMALL_COLUMNS + column
+                .Send(if index < n { Msg.TakeSwatch { index, second: false } } else { Msg.BackToNumber })
+            }
+        }
+    }
+}
+
+// ---- What it does
+
+/// Whether the card for replacing a colour is open.
+pub fn App.is_recoloring(a: App) -> bool { a.dialog is .Tune { tune: .Recolor { .. }, .. } }
+
+/// The adjustment with another colour in place of the one that's being edited.
+fn App.recolor_to(a: App, c: pix.Color) -> Option<pix.Tune> {
+    let .Tune { tune: .Recolor { from, to, tolerance }, .. } = a.dialog else { return .None }
+    .Some(if a.recolor_new { .Recolor { from, to: c, tolerance } } else { .Recolor { from: c, to, tolerance } })
+}
+
+/// Takes a colour that was pointed at. After the old one it's the new one's turn.
+fn App.take_recolor(mut a: App, c: pix.Color) {
+    a.set_color(c)
+    a.recolor_new = true
+    a.numbers_ready = false
+}
+
+/// The image was clicked at `p`. The old colour is taken from the layers that change, as they were before, and the new one is
+/// the colour that shows there.
+fn App.pick_recolor(mut a: App, p: pix.Point) {
+    if p.x < 0 || p.y < 0 || p.x >= a.doc.w || p.y >= a.doc.h { return }
+    if a.recolor_new { return a.take_recolor(a.doc.color_at(p.x, p.y)) }
+    let .Some(c) = a.doc.untuned(p.x, p.y) else { return a.say(a.tr("There's no colour there to replace."), false) }
+    a.take_recolor(c)
+}

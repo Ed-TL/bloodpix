@@ -39,6 +39,7 @@ Trim | Rajaa reunat
 Crop to selection | Rajaa valintaan
 Brightness and contrast… | Kirkkaus ja kontrasti…
 Hue and saturation… | Sävy ja kylläisyys…
+Replace colour… | Korvaa väri…
 Generate palette… | Luo paletti…
 Open palette… | Avaa paletti…
 Save palette… | Tallenna paletti…
@@ -212,6 +213,11 @@ Changes the selected pixels of one layer. | Muuttaa yhden tason valittuja piksel
 Changes the selected pixels of {} layers. | Muuttaa {} tason valittuja pikseleitä.
 One more is hidden or locked, so it's left out. | Lisäksi yksi on piilotettu tai lukittu, joten se jää pois.
 {} more are hidden or locked, so they're left out. | Lisäksi {} on piilotettu tai lukittu, joten ne jäävät pois.
+Replace colour | Korvaa väri
+Old | Vanha
+New | Uusi
+Click the colour to replace in the image. | Napsauta kuvasta väriä, joka korvataan.
+There's no colour there to replace. | Siinä ei ole korvattavaa väriä.
 Generate palette | Luo paletti
 Colours | Värejä
 Dithering | Rasterointi

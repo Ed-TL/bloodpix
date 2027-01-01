@@ -66,6 +66,12 @@ test "a click picks a frame, and a drag moves the view" {
     assert a.sheet_note() == "Frame 2: column 2, row 0. It's at 20, 0 and 10 × 10."
     drag(mut a, .Middle, (25, 6), (31, 6), NONE)
     assert a.sheet.picked == .Some(2u64) && a.view != was && !a.fitted
+    // One that comes back to where it began is still a drag.
+    let (x, y) = middle_of(a, 3, 4)
+    send(mut a, .Down { button: .Middle, x, y, mods: NONE })
+    for by in [90.0f32, 0.0f32] { send(mut a, .Move { x: x + by, y, mods: NONE }) }
+    send(mut a, .Up { button: .Middle, x, y, mods: NONE })
+    assert a.sheet.picked == .Some(2u64)
     // Beside the sheet, and after a change of it, there's none.
     drag(mut a, .Middle, (-4, -4), (-4, -4), NONE)
     assert a.sheet.picked is .None

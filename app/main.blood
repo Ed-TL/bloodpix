@@ -74,9 +74,10 @@ fn App.draw_scene(mut a: App, w: i64, h: i64) -> bool {
 /// Draws the colour panel's pictures again when their colours change.
 fn show_picker(mut a: App, mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost } {
     let (hue, scale, c) = (a.hsv.h, a.scale, a.color())
-    if a.picker.draw_shades(hue, scale) { a.pictures.shades = send_picture(mut r, SHADES_SLOT, a.pictures.shades, a.picker.shades) }
-    if a.picker.draw_hues(scale) { a.pictures.hues = send_picture(mut r, HUES_SLOT, a.pictures.hues, a.picker.hues) }
-    if a.picker.draw_alphas(c, scale) { a.pictures.alphas = send_picture(mut r, ALPHAS_SLOT, a.pictures.alphas, a.picker.alphas) }
+    let (wide, high) = if a.is_recoloring() { (CARD_ROOM, CARD_FIELD_H) } else { (CONTENT_W, FIELD_H) }
+    if a.picker.draw_shades(hue, scale, wide, high) { a.pictures.shades = send_picture(mut r, SHADES_SLOT, a.pictures.shades, a.picker.shades) }
+    if a.picker.draw_hues(scale, wide) { a.pictures.hues = send_picture(mut r, HUES_SLOT, a.pictures.hues, a.picker.hues) }
+    if a.picker.draw_alphas(c, scale, wide) { a.pictures.alphas = send_picture(mut r, ALPHAS_SLOT, a.pictures.alphas, a.picker.alphas) }
 }
 
 fn send_picture(mut r: ui.app.Runner<ui.app.Main, Msg>, slot: ui.ExternalSlot, was: ui.ImageId, p: Picture) -> ui.ImageId needs { ui.WindowHost } {
