@@ -1,7 +1,7 @@
 /// Colours: packed RGBA pixels, layer blending, and the HSV and hex forms the colour picker edits.
 namespace pix
 
-/// One pixel with straight alpha. Its little-endian bytes are R, G, B, A, as PNG, `.vkpx` and the GPU want them.
+/// One pixel with straight alpha. Its little-endian bytes are R, G, B, A, as PNG, projects and the GPU want them.
 @derive(Copy, Eq, Show)
 pub struct Color { bits: u32 }
 

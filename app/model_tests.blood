@@ -495,7 +495,7 @@ test "projects and images open, and a file that can't leaves everything as it wa
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, native.Dialogs, FakeClipboard } {
         let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
         defer dir.close_quiet()
-        let (project, png, broken) = (dir.join("cat.vkpx")?, dir.join("Dog.PNG")?, dir.join("broken.vkpx")?)
+        let (project, png, broken) = (dir.join("cat.bpix")?, dir.join("Dog.PNG")?, dir.join("broken.bpix")?)
         let a = editor(1.0)
         drag(mut a, .Left, (3, 4), (3, 4), NONE)
         a.path = .Some(project.clone())
@@ -513,11 +513,11 @@ test "projects and images open, and a file that can't leaves everything as it wa
         assert b.path is .None && b.file_name() == "Dog" && !b.doc.dirty()
         b.open(broken)
         assert b.notice is .Some(n) && n.bad
-        b.open(dir.join("missing.vkpx")?)
-        assert b.notice is .Some(n) && n.text == "missing.vkpx can't be read."
+        b.open(dir.join("missing.bpix")?)
+        assert b.notice is .Some(n) && n.text == "missing.bpix can't be read."
         assert b.doc.w == 40 && b.file_name() == "Dog"
         b.open(project)
-        assert b.path == .Some(project) && b.file_name() == "cat.vkpx"
+        assert b.path == .Some(project) && b.file_name() == "cat.bpix"
         assert b.doc.pixel(3, 4) == a.tools.fg
     }
 }
@@ -617,7 +617,7 @@ test "an image is exported without asking when it's clear where to" {
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, native.Dialogs, FakeClipboard } {
         let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
         defer dir.close_quiet()
-        let (project, png, photo) = (dir.join("cat.vkpx")?, dir.join("cat.png")?, dir.join("photo.jpg")?)
+        let (project, png, photo) = (dir.join("cat.bpix")?, dir.join("cat.png")?, dir.join("photo.jpg")?)
         // Without a file there's nowhere to put it.
         let a = editor(1.0)
         assert a.png_path() is .None && a.png_target() is .None
@@ -683,14 +683,17 @@ test "each spot of the colour field has the colour a press there gives" {
 }
 
 test "file names are taken apart and put together" {
-    assert pix.base_name("C:\\art\\cat.vkpx") == "cat.vkpx"
+    assert pix.base_name("C:\\art\\cat.bpix") == "cat.bpix"
     assert pix.base_name("cat.png") == "cat.png"
-    assert pix.folder("C:\\art\\cat.vkpx") == "C:\\art\\"
+    assert pix.folder("C:\\art\\cat.bpix") == "C:\\art\\"
     assert pix.folder("cat.png") == ""
     assert pix.stem("cat.big.png") == "cat.big"
     assert pix.stem("cat") == "cat"
     assert pix.stem(".hidden") == ".hidden"
     assert pix.with_ext("a", "png") == "a.png"
     assert pix.with_ext("a.PNG", "png") == "a.PNG"
-    assert pix.with_ext("a.vkpx", "png") == "a.vkpx.png"
+    assert pix.with_ext("a.bpix", "png") == "a.bpix.png"
+    for name in ["a.bpix", "C:\\art\\B.BPIX"] { assert pix.is_project(name) && pix.project_path(name) == name }
+    for name in ["a.png", "bpix", "a.bpix.png", ""] { assert !pix.is_project(name) }
+    assert pix.project_path("C:\\art\\cat.png") == "C:\\art\\cat.bpix" && pix.project_path("cat") == "cat.bpix"
 }

@@ -14,7 +14,7 @@ fn refusal(mut d: Document, line: str) -> str { try { let _ = script(mut d, line
 
 test "a line is split into words, with quotes around spaces" {
     assert split_words("  draw\tline 0 0 \r")? == ["draw", "line", "0", "0"]
-    assert split_words("save \"my cat.vkpx\" a\"b c\"d \"\"")? == ["save", "my cat.vkpx", "ab cd", ""]
+    assert split_words("save \"my cat.bpix\" a\"b c\"d \"\"")? == ["save", "my cat.bpix", "ab cd", ""]
     assert split_words("# fill red")?.is_empty() && split_words(" ")?.is_empty()
     // Only a whole line is a comment, as colours start the same way.
     assert split_words("fill #fff")? == ["fill", "#fff"]
@@ -89,6 +89,14 @@ test "locked and hidden layers refuse every edit of their pixels" {
 }
 
 test "sheet options give a sheet order" {
+    let d = Document.new(4, 4)
+    let _ = d.add_frame()
+    d.tags = [Tag { name: "Run", from: 0u64, to: 0u64 }, Tag { name: "My walk", from: 1u64, to: 1u64 }, Tag { name: "Run", from: 1u64, to: 1u64 }]
+    assert d.gif_asked(["gif", "a.gif"], 2u64)? == Giffing {} && d.gif_asked(split_words("--TAG \"My walk\" --scale 8 --once")?, 0u64)? == Giffing { tag: .Some(1u64), scale: 8, once: true }
+    assert d.gif_asked(["--tag", "Run"], 0u64)?.tag == .Some(0u64)
+    for (line, why) in [("--wat", "Unknown gif option --wat."), ("--scale", "Missing value for --scale."), ("--scale 33", "Invalid scale: 33"), ("--tag run", "There is no tag called run.")] {
+        assert (try { let _ = d.gif_asked(split_words(line)?, 0u64)?; "" } catch { e => e.why }) == why
+    }
     let o = sheet_order(split_words("sheet a.png --frame 8x4 --origin 1,2 --arrangement grid --grid 3x2 --packing best --layers all --mode separate --trim frame --padding 1 --margin 2 --inner 3 --extrude 4 --max 100x200 --pow2 --square --merge-duplicates --ignore-empty --json b.json")?, 2u64)?
     assert o.how == Sheeting { source: .Cells, frame_w: 8, frame_h: 4, origin_x: 1, origin_y: 2, arrangement: .Grid, best_fit: true, columns: 3, rows: 2, power_of_two: true, square: true, merge: true, skip_empty: true, layers: .All, separate: true, trim: .Each, padding: 1, margin: 2, inner: 3, extrusion: 4, max_w: 100, max_h: 200 }
     assert o.json == .Some("b.json") && o.writes_json
@@ -139,7 +147,7 @@ test "palettes and selections go through images and back" {
 test "info tells about the document in JSON that std can read" {
     let d = Document.new(5, 4)
     let _ = script(mut d, "layer rename 0 \"a \\\\ b\"\nselect rect 1 1 2 3")?
-    let text = d.info_json(Facts { project: .Some("C:\\art\\\"x\".vkpx"), time_ms: 12u64 })
+    let text = d.info_json(Facts { project: .Some("C:\\art\\\"x\".bpix"), time_ms: 12u64 })
     let c = std.json.Cursor.new(std.bytes.of_str(text))
     assert c.field("width")?.as_u64()? == 5u64 && c.field("totalTimeMs")?.as_u64()? == 12u64 && c.field("selection")?.field("count")?.as_u64()? == 6u64
     assert text.contains("\"selection\":{\"active\":true,\"count\":6,\"bounds\":{\"left\":1,\"top\":1,\"right\":2,\"bottom\":3,\"width\":2,\"height\":3}}")

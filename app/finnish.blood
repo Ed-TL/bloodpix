@@ -18,6 +18,7 @@ Save as… | Tallenna nimellä…
 Export PNG | Vie PNG
 Export PNG as… | Vie PNG nimellä…
 Export sprite sheet… | Vie spritearkki…
+Export GIF… | Vie GIF…
 Quit | Lopeta
 Clear recent files | Tyhjennä viimeisimmät
 Undo | Kumoa
@@ -283,6 +284,25 @@ The palette and the selected pixels get this one colour, taken from the whole la
 The palette and the selected pixels get these {} colours, taken from the whole layer. | Paletti ja valitut pikselit saavat nämä {} väriä, jotka on poimittu koko tasosta.
 The layer has no others. | Tasolla ei ole muita.
 
+# GIFs
+Export GIF | Vie GIF
+One tag | Yksi osa
+The tag before | Edellinen osa
+The next tag | Seuraava osa
+Enlarge | Suurenna
+Repeat | Toisto
+Forever | Jatkuva
+Once | Kerran
+A frame can have {} colours, and each pixel is either solid or clear. | Ruudussa voi olla {} väriä, ja jokainen pikseli on joko täysin peittävä tai läpinäkyvä.
+One frame had more colours than a GIF can have, so it got the nearest ones. | Yhdessä ruudussa oli enemmän värejä kuin GIFissä voi olla, joten se sai lähimmät.
+{} frames had more colours than a GIF can have, so they got the nearest ones. | {} ruudussa oli enemmän värejä kuin GIFissä voi olla, joten ne saivat lähimmät.
+Half-clear pixels are now solid or clear. | Puoliläpinäkyvät pikselit ovat siinä joko peittäviä tai läpinäkyviä.
+Frames shorter than {} ms got that time. | Alle {} ms:n ruudut saivat sen keston.
+The GIF would be {} × {}, and the most is {} × {}. | GIFistä tulisi {} × {}, ja enimmäiskoko on {} × {}.
+The GIF would be too large. | GIFistä tulisi liian suuri.
+The GIF would have too many frames for an image of this size. | GIFiin tulisi liikaa ruutuja tämän kokoiselle kuvalle.
+The GIF has too many frames to be enlarged this much. | GIFissä on liikaa ruutuja näin suureen suurennukseen.
+
 # Sprite sheets and the tile grid
 Export sprite sheet | Vie spritearkki
 Frames from | Ruutujen lähde
@@ -425,6 +445,7 @@ Open | Avaa
 Save the project | Tallenna projekti
 Export as PNG | Vie PNG-kuvana
 Export the sprite sheet | Vie spritearkki
+Export the GIF | Vie GIF
 Open a palette | Avaa paletti
 Save the palette | Tallenna paletti
 palette | paletti
@@ -432,12 +453,14 @@ Projects and images | Projektit ja kuvat
 All files | Kaikki tiedostot
 Project | Projekti
 PNG image | PNG-kuva
+GIF image | GIF-kuva
 {} can't be read. | Tiedostoa {} ei voi lukea.
 {} can't be written. | Tiedostoon {} ei voi kirjoittaa.
 {} didn't open. | {} ei auennut.
 The project wasn't saved. | Projektia ei tallennettu.
 The image wasn't exported. | Kuvaa ei viety.
 The sprite sheet wasn't exported. | Spritearkkia ei viety.
+The GIF wasn't exported. | GIFiä ei viety.
 The palette wasn't saved. | Palettia ei tallennettu.
 Loaded the palette {} | Avattiin paletti {}
 Saved the palette {} | Tallennettiin paletti {}

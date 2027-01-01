@@ -144,7 +144,7 @@ test "a file gets nothing that's only tried out" {
         for card in cards() { for exports in [false, true] {
             let a = with_shades()
             let was = a.doc.layers[0].image.px.clone()
-            let (project, png) = (dir.join("cat.vkpx")?, dir.join("cat.png")?)
+            let (project, png) = (dir.join("cat.bpix")?, dir.join("cat.png")?)
             a.path = .Some(project.clone())
             a.export_path = .Some(png.clone())
             send(mut a, card.clone())

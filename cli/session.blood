@@ -45,7 +45,7 @@ fn Session.begin(mut s: Session, move doc: pix.Document, move facts: pix.Facts) 
 fn Session.open(mut s: Session, path: str) needs { std.sys.Fs, std.sys.Stdio } fails { pix.Refused } {
     let bytes = read_file(path, "open")?
     let note = ""
-    if path.lower().ends_with(".vkpx") {
+    if pix.is_project(path) {
         let p = try { pix.Project.from_bytes(bytes)? } catch { e => fail pix.Refused { why: "Could not open $path: ${e.why}" } }
         let facts = pix.Facts { project: .Some(path.clone()), source: .Some(path.clone()), time_ms: p.time_ms, grid: p.grid, fg: p.fg, bg: p.bg }
         s.begin(move p.doc, move facts)
@@ -64,7 +64,7 @@ fn Session.open(mut s: Session, path: str) needs { std.sys.Fs, std.sys.Stdio } f
 /// Saves the project where it is, or at `to`, which gets the right extension.
 fn Session.save(mut s: Session, to: Option<str>) needs { std.sys.Fs, std.sys.Stdio } fails { pix.Refused } {
     let .Some(asked) = (if to is .Some(_) { to.clone() } else { s.facts.project.clone() }) else { fail pix.Refused { why: "No project path is set. Use 'save <path>'." } }
-    let path = if asked.lower().ends_with(".vkpx") { asked } else { "${pix.without_ext(asked)}.vkpx" }
+    let path = pix.project_path(asked)
     let f = s.facts
     let bytes = try { pix.project_bytes(s.doc, f.fg, f.bg, f.grid, f.time_ms)? } catch { e => fail pix.Refused { why: "Could not save $path: ${e.why}" } }
     write_file(path, bytes, "save")?
@@ -74,10 +74,26 @@ fn Session.save(mut s: Session, to: Option<str>) needs { std.sys.Fs, std.sys.Std
     s.tell("Saved $path")?
 }
 
+/// Refuses to export over a project, which would be lost.
+fn spare_project(path: str) needs { std.sys.Fs } fails { pix.Refused } {
+    if pix.is_project(place_of(path)) { fail pix.Refused { why: "Could not export $path: That's the name of a project." } }
+}
+
 fn Session.export(s: Session, path: str) needs { std.sys.Fs, std.sys.Stdio } fails { pix.Refused } {
+    spare_project(path)?
     let bytes = try { s.doc.to_png()? } catch { e => fail pix.Refused { why: "Could not export $path: ${e.why}" } }
     write_file(path, bytes, "export")?
     s.tell("Exported $path")?
+}
+
+/// Writes a GIF to `path`, with the options from word `from` on.
+fn Session.gif(s: Session, path: str, words: [str], from: u64) needs { std.sys.Fs, std.sys.Stdio } fails { pix.Refused } {
+    spare_project(path)?
+    let how = s.doc.gif_asked(words, from)?
+    let gif = try { s.doc.to_gif(how)? } catch { e => fail pix.Refused { why: "Could not export $path: ${e.why}" } }
+    for note in gif.notes { std.sys.Stdio.eprintln("warning: $note") }
+    write_file(path, gif.bytes, "export")?
+    s.tell("Exported $path (${gif.w}x${gif.h}, ${gif.frames} frames)")?
 }
 
 /// Writes the sheets to `path`, with the options from word `from` on. Separate ones get the names of their layers after that.
@@ -93,6 +109,7 @@ fn Session.sheet(s: Session, path: str, words: [str], from: u64) needs { std.sys
         let json = if !order.writes_json { "" } else if order.json is .Some(j) { if ends.len() > 1u64 { with_ending(j, end) } else { j.clone() } } else { "${pix.without_ext(image)}.json" }
         for file in [image.clone(), json.clone()] {
             if file == "" { continue }
+            spare_project(file)?
             let place = place_of(file)
             if places.contains(place) { fail pix.Refused { why: "Two files of the sheet would be $file." } }
             places.push(place)
@@ -152,22 +169,26 @@ fn Session.run(mut s: Session, words: [str]) needs { std.sys.Fs, std.sys.Stdio }
             return s.tell("Created a $w x $h document.")?
         }
         "open" => {
-            usage(n == 2u64, "open <file.vkpx|file.aseprite|file.png>")?
+            usage(n == 2u64, "open <file.bpix|file.aseprite|file.png>")?
             return s.open(words[1])?
         }
         _ => ()
     }
-    let known: Vec<str> = ["save", "export", "sheet", "info", "layer", "frame", "select", "transform", "resize", "trim", "crop", "flip", "fill", "draw", "palette", "undo", "redo"]
+    let known: Vec<str> = ["save", "export", "gif", "sheet", "info", "layer", "frame", "select", "transform", "resize", "trim", "crop", "flip", "fill", "draw", "palette", "undo", "redo"]
     if !known.contains(name) { fail pix.Refused { why: "Unknown command: ${words[0]}" } }
     s.must_be_loaded()?
     match name {
         "save" => {
-            usage(n <= 2u64, "save [file.vkpx]")?
+            usage(n <= 2u64, "save [file.bpix]")?
             s.save(if n == 2u64 { .Some(words[1].clone()) } else { .None })?
         }
         "export" => {
             usage(n == 2u64, "export <file.png>")?
             s.export(words[1])?
+        }
+        "gif" => {
+            usage(n >= 2u64, "gif <file.gif> [options]")?
+            s.gif(words[1], words, 2u64)?
         }
         "sheet" => {
             usage(n >= 2u64, "sheet <file.png> [options]")?

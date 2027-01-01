@@ -288,7 +288,7 @@ test "the dialog for a new image has its numbers also when it comes after a save
         defer dir.close_quiet()
         let a = editor(1.0)
         drag(mut a, .Left, (3, 4), (3, 4), NONE)
-        a.path = .Some(dir.join("cat.vkpx")?)
+        a.path = .Some(dir.join("cat.bpix")?)
         send(mut a, .Ask { next: .New })
         assert a.dialog is .Unsaved { .. } && !a.numbers_ready
         send(mut a, .SaveFirst)

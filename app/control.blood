@@ -243,7 +243,7 @@ fn App.obey(mut a: App, line: str, win: Seen) -> str needs { native.Windows, nat
             return done_at(path)
         }
         "save" => {
-            let to = if path != "" { if path.lower().ends_with(".$PROJECT_EXT") { path } else { "${pix.without_ext(path)}.$PROJECT_EXT" } } else if a.path is .Some(p) { p.clone() } else { fail pix.Refused { why: "No project path is set. Use: save <path.vkpx>" } }
+            let to = if path != "" { pix.project_path(path) } else if a.path is .Some(p) { p.clone() } else { fail pix.Refused { why: "No project path is set. Use: save <path.bpix>" } }
             try { a.save_to(to)? } catch { t => fail t.refusal() }
             return done_at(to)
         }
@@ -267,7 +267,7 @@ fn App.obey(mut a: App, line: str, win: Seen) -> str needs { native.Windows, nat
     if said == "" { "{\"ok\":true}" } else { "{\"ok\":true,\"text\":${pix.quoted(said)}}" }
 }
 
-const HELP_JSON: str = "{\"ok\":true,\"commands\":[\"state\",\"screenshot <path.png>\",\"open <path>\",\"save [path.vkpx]\",\"export <path.png>\",\"quit\",\"ping\",\"help\"],\"edits\":[\"layer\",\"frame\",\"select\",\"transform\",\"resize\",\"trim\",\"crop\",\"flip\",\"fill\",\"draw\",\"palette\",\"undo\",\"redo\"],\"note\":\"The edits are the script commands that bloodpix_cli --help lists.\"}"
+const HELP_JSON: str = "{\"ok\":true,\"commands\":[\"state\",\"screenshot <path.png>\",\"open <path>\",\"save [path.bpix]\",\"export <path.png>\",\"quit\",\"ping\",\"help\"],\"edits\":[\"layer\",\"frame\",\"select\",\"transform\",\"resize\",\"trim\",\"crop\",\"flip\",\"fill\",\"draw\",\"palette\",\"undo\",\"redo\"],\"note\":\"The edits are the script commands that bloodpix_cli --help lists.\"}"
 
 /// The name of the chosen tool, as the control pipe tells it.
 fn App.tool_text(a: App) -> str {

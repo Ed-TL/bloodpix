@@ -91,7 +91,7 @@ test "the file has the form and the names that were chosen" {
         put_names(mut a, "{title} {frame1}")
         send(mut a, .CloseDialog)
         // The project that was saved since then comes before the file it was made from.
-        a.path = .Some(dir.join("knight.vkpx")?)
+        a.path = .Some(dir.join("knight.bpix")?)
         send(mut a, .OpenSheet)
         assert a.sheet.first_name == "knight 1"
     }

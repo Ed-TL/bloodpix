@@ -1,0 +1,103 @@
+/// Exporting GIFs: the card that tells which frames go to one and how large it is, and writing the file.
+namespace bloodpix
+
+/// The card's first control, for giving it the keyboard.
+fn App.gif_start_id(a: App) -> ui.Id {
+    let card = card_id("gif")
+    if !a.doc.tags.is_empty() { return card.child("frames").child("choices").index(0u64).child("hit") }
+    if a.doc.most_gif_scale() > 1 { return card.child("scale").child("slider").child("hit") }
+    card.child("repeat").child("choices").index(0u64).child("hit")
+}
+
+fn gif_card(mut v: ui.View<Msg>, a: App) {
+    let how = a.giffing
+    let fault = a.doc.gif_fault(how)
+    try_card(mut v, a, "gif", a.tr("Export GIF"), false, Msg.ExportGif, { mut v =>
+        view_keys(mut v)
+        if !a.doc.tags.is_empty() {
+            choice_row(mut v, a, "frames", "Frames", [
+                Choice { label: "All", on: how.tag is .None, msg: .SetGif { how: pix.Giffing { tag: .None, ..how }, done: true } }
+                Choice { label: "One tag", on: how.tag is .Some(_), msg: .SetGif { how: pix.Giffing { tag: if how.tag is .Some(_) { how.tag } else { .Some(a.doc.tag_at(a.doc.frame) ?? 0u64) }, ..how }, done: true } }
+            ])
+            if how.tag is .Some(i) { gif_tag_row(mut v, a, i) }
+        }
+        let most = a.doc.most_gif_scale()
+        if most > 1 {
+            v.col("scale", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                    v.text_box("label", a.tr("Enlarge"), .Fill, .Hug, text_style(mut v, 12.0, ui.FACE_REGULAR, ink().muted))
+                    v.text("value", "${how.scale} ×", number_style(mut v, 12.0, ink().text, .Right))
+                }
+                number_slider(mut v, a.tr("Enlarge"), Scale { value: how.scale, low: 1, high: most }, { scale, done => Msg.SetGif { how: pix.Giffing { scale, ..how }, done } }, { by => Msg.SetGif { how: pix.Giffing { scale: how.scale + by, ..how }, done: false } })
+            }
+        }
+        choice_row(mut v, a, "repeat", "Repeat", [
+            Choice { label: "Forever", on: !how.once, msg: .SetGif { how: pix.Giffing { once: false, ..how }, done: true } }
+            Choice { label: "Once", on: how.once, msg: .SetGif { how: pix.Giffing { once: true, ..how }, done: true } }
+        ])
+        v.col("facts", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            v.text("size", a.gif_size_text(), text_style(mut v, 12.5, ui.FACE_REGULAR, ink().text))
+            size_note(mut v, if fault is .Some(f) { .Some(a.tr(f)) } else { .None }, a.tr("A frame can have ${pix.MAX_PALETTE} colours, and each pixel is either solid or clear."))
+        }
+    }) { mut v =>
+        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+        dialog_button(mut v, "cancel", a.tr("Cancel"), .Secondary, false, Msg.CloseDialog)
+        dialog_button(mut v, "apply", a.tr("Export…"), .Primary, fault is .Some(_), Msg.ExportGif)
+    }
+}
+
+/// The name of the tag, and the buttons for going to another.
+fn gif_tag_row(mut v: ui.View<Msg>, a: App, i: u64) {
+    let how = a.giffing
+    let n = a.doc.tags.len()
+    v.row("which", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 4.0 }) { mut v =>
+        v.text_box("name", a.doc.tags[i].name, .Fill, .Hug, text_style(mut v, 12.5, ui.FACE_REGULAR, ink().text))
+        icon_button(mut v, a, "back", 24.0, .Next { back: true }, false, i > 0u64, Hint { text: a.tr("The tag before") }, Msg.SetGif { how: pix.Giffing { tag: .Some(i.saturating_sub(1u64)), ..how }, done: false })
+        icon_button(mut v, a, "next", 24.0, .Next { back: false }, false, i + 1u64 < n, Hint { text: a.tr("The next tag") }, Msg.SetGif { how: pix.Giffing { tag: .Some(std.num.min(i + 1u64, n - 1u64)), ..how }, done: false })
+    }
+}
+
+/// The size of the GIF, how many frames it has and how long they take.
+fn App.gif_size_text(a: App) -> str {
+    let n = a.doc.gif_order(a.giffing).len()
+    let size = a.tr("${a.doc.w * a.giffing.scale} × ${a.doc.h * a.giffing.scale}, ${if n == 1u64 { "1 frame" } else { "$n frames" }}")
+    if n == 1u64 { return size }
+    let tenths = std.num.max((a.doc.gif_length(a.giffing) + 5u64) / 10u64, 1u64)
+    "$size, ${a.decimal("${tenths / 10u64}.${tenths % 10u64} s")}"
+}
+
+/// Takes another way to make it, or the nearest that this image can have.
+fn App.set_gif(mut a: App, how: pix.Giffing) {
+    let tag: Option<u64> = if how.tag is .Some(i) && i < a.doc.tags.len() { .Some(i) } else { .None }
+    a.giffing = pix.Giffing { tag, scale: std.num.clamp(how.scale, 1i64, a.doc.most_gif_scale()), once: how.once }
+}
+
+/// The folder and the name that the dialog starts with: where the same frames went last, or else next to the image.
+fn App.gif_place(a: App) -> (str, str) {
+    let near: Option<str> = if a.gif_path is .Some(p) { .Some(p.clone()) } else { a.png_path() }
+    let dir = if near is .Some(p) { pix.folder(p) } else { "" }
+    if a.gif_path is .Some(p) && a.gif_tag == a.giffing.tag { return (dir, pix.base_name(p)) }
+    let name = if a.png_path() is .Some(p) { pix.stem(pix.base_name(p)) } else { "animation" }
+    (dir, if a.giffing.tag is .Some(i) { "${name}_${pix.file_part(a.doc.tags[i].name)}.gif" } else { "$name.gif" })
+}
+
+fn App.export_gif(mut a: App) needs { native.Dialogs, std.sys.Fs } {
+    let (dir, name) = a.gif_place()
+    // The same frames may replace their last GIF without asking.
+    let own: Option<str> = if a.gif_tag == a.giffing.tag { a.gif_path.clone() } else { .None }
+    let .Some(path) = a.ask_new(a.tr("Export the GIF"), dir, name, "gif", own, .ExportGif) else { return }
+    try { a.export_gif_to(path)? } catch { t => a.say(a.words.trouble(t), true) }
+}
+
+/// Writes the GIF, tells what had to change in it, and closes the card. If it can't be written, the card stays.
+fn App.export_gif_to(mut a: App, path: str) needs { std.sys.Fs } fails { Trouble } {
+    let gif = try { a.doc.to_gif(a.giffing)? } catch { e => fail Trouble { what: "The GIF wasn't exported.", why: e.why } }
+    let _ = try { std.sys.Fs.write_atomic(path, gif.bytes)? } catch { _ => fail Trouble { what: "{} can't be written.", name: pix.base_name(path) } }
+    a.gif_path = .Some(path.clone())
+    a.gif_tag = a.giffing.tag
+    let text = a.fill("Exported {}", [pix.base_name(path)])
+    if !gif.notes.is_empty() { text = "$text." }
+    for n in gif.notes { text = "$text ${a.tr(n)}" }
+    a.say(text, false)
+    a.dialog = .Closed
+}

@@ -18,7 +18,7 @@ You need:
 
 ```sh
 linux/build.sh             # makes build/bloodpix and build/bloodpix_cli
-linux/build.sh --install   # also puts them into ~/.local, with a menu entry and the .vkpx file type
+linux/build.sh --install   # also puts them into ~/.local, with a menu entry and the .bpix file type
 BLOOD_CC=../tools/wgpu-native-29/bin/wgpu-clang blood test
 ```
 

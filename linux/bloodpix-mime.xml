@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
-  <mime-type type="application/x-vkpx">
+  <mime-type type="application/x-bpix">
     <comment>bloodpix project</comment>
     <comment xml:lang="fi">bloodpix-projekti</comment>
     <magic><match type="string" offset="0" value="VKPX"/></magic>
-    <glob pattern="*.vkpx"/>
+    <glob pattern="*.bpix"/>
   </mime-type>
 </mime-info>

@@ -32,8 +32,8 @@ test "files that were opened or saved come first in the File menu" {
         a.open("$pics/a.png")
         a.open("$pics/none.png")
         assert recent_names(mut a) == ["a.png in pics", "c.png in pics", "b.png in pics"]
-        a.save_to("$pics/cat.vkpx")?
-        assert recent_names(mut a)[0] == "cat.vkpx in pics"
+        a.save_to("$pics/cat.bpix")?
+        assert recent_names(mut a)[0] == "cat.bpix in pics"
 
         // Another window sees what this one did once its menu opens, and adds to that.
         let b = App.new(pix.Document.new(8, 8))
@@ -46,14 +46,14 @@ test "files that were opened or saved come first in the File menu" {
         assert !b.do_pending()
         a.open("$pics/b.png")
         b.open("$pics/c.png")
-        assert recent_names(mut b) == ["c.png in pics", "b.png in pics", "cat.vkpx in pics", "a.png in pics"]
+        assert recent_names(mut b) == ["c.png in pics", "b.png in pics", "cat.bpix in pics", "a.png in pics"]
 
         // Saving the same file over and over doesn't write the list each time, so the empty lines stay.
-        b.save_to("$pics/cat.vkpx")?
+        b.save_to("$pics/cat.bpix")?
         let spaced = "\n\n${read_text(list)}"
         std.sys.Fs.write_atomic(list, std.bytes.of_str(spaced))?
-        b.save_to("$pics/cat.vkpx")?
-        assert read_text(list) == spaced && b.recent[0] == "$pics/cat.vkpx"
+        b.save_to("$pics/cat.bpix")?
+        assert read_text(list) == spaced && b.recent[0] == "$pics/cat.bpix"
     }
 }
 
@@ -89,7 +89,7 @@ test "a recent file opens from the menu, after the question about unsaved change
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, native.Dialogs, FakeClipboard } {
         let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
         defer dir.close_quiet()
-        let (cat, dog) = (dir.join("cat.png")?, dir.join("dog.vkpx")?)
+        let (cat, dog) = (dir.join("cat.png")?, dir.join("dog.bpix")?)
         let a = editor(1.0)
         a.recent_path = dir.join("recent.txt")?
         a.export_to(cat)?
@@ -117,7 +117,7 @@ test "a recent file opens from the menu, after the question about unsaved change
         std.sys.Fs.remove(dog)?
         a.menu = .File
         work(mut a, .Pick { group: 1, item: 1 })
-        assert a.notice is .Some(n) && n.bad && n.text == "dog.vkpx can't be read."
+        assert a.notice is .Some(n) && n.bad && n.text == "dog.bpix can't be read."
         assert a.recent == [cat.clone()] && a.import_path == .Some(cat.clone()) && read_text(a.recent_path) == "$cat\n"
         // The item below the files clears the list.
         a.menu = .File

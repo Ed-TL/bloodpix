@@ -1,7 +1,7 @@
 # <img src="linux/bloodpix.png" width="32" alt=""> bloodpix
 
-A pixel editor for Windows and Linux, written in [Blood](https://github.com/anomalyco/blood). It has layers, animation and sprite
-sheets, and a command line for scripts.
+A pixel editor for Windows and Linux, written in [Blood](https://github.com/anomalyco/blood). It has layers, animation, GIFs and
+sprite sheets, and a command line for scripts.
 
 ![bloodpix with an image open, and its menus in Finnish](docs/screenshot.png)
 
@@ -12,6 +12,7 @@ sheets, and a command line for scripts.
 - **Animation:** a timeline with a time for each frame, tags, linked frames and an onion skin.
 - **Colours:** palettes of up to 256 colours, also generated from the image with dithering. There are adjustments for brightness,
   contrast, hue and saturation, and tools for replacing a colour and drawing outlines.
+- **GIFs:** of the whole animation or one tag, enlarged with sharp pixels if you like.
 - **Sprite sheets:** from the frames, the layers or a grid, with JSON in bloodpix's own form or Aseprite's.
 - **Unsaved work** is copied in the background, and offered back if the program ends unexpectedly.
 
@@ -21,9 +22,9 @@ The window speaks English and Finnish.
 
 | | |
 | --- | --- |
-| Projects | `.vkpx`, with the layers, frames, tags and palette |
+| Projects | `.bpix`, with the layers, frames, tags and palette |
 | Opens | Aseprite files, PNG, JPEG, GIF (the first frame), BMP and WebP |
-| Exports | PNG, and sprite sheets as PNG with JSON |
+| Exports | PNG, animated GIF, and sprite sheets as PNG with JSON |
 
 Aseprite files open with their layers, frames, tags and palette, and you're told if something can't come along, such as blend
 modes. They're never written over: saving makes a project beside them.
@@ -39,7 +40,7 @@ from Windows.
 
 ```sh
 linux/build.sh             # makes build/bloodpix and build/bloodpix_cli
-linux/build.sh --install   # also puts them into ~/.local, with a menu entry and the .vkpx file type
+linux/build.sh --install   # also puts them into ~/.local, with a menu entry and the .bpix file type
 ```
 
 **Windows:** Blood's own support for Windows is still experimental. See its
@@ -79,12 +80,13 @@ draw line 2 2 13 13 white
 frame duplicate
 flip horizontal
 frame time all 200
-save cross.vkpx
+save cross.bpix
 ```
 
 ```sh
 bloodpix_cli script cross.txt
-bloodpix_cli sheet cross.vkpx cross.png --source frames --format json-array
+bloodpix_cli gif cross.bpix cross.gif --scale 8
+bloodpix_cli sheet cross.bpix cross.png --source frames --format json-array
 ```
 
 Scripts write over files without asking. `bloodpix_cli --help` lists all commands and options.

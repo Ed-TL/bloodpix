@@ -1,4 +1,4 @@
-/// `.vkpx` projects and PNG images, as bytes. Older projects, from version 1 on, still open.
+/// Projects and PNG images, as bytes. Older projects, from version 1 on, still open.
 namespace pix
 
 /// Why a file can't be used, in words for the user.

@@ -1,8 +1,6 @@
 /// Opening, saving and exporting, with the file dialogs.
 namespace bloodpix
 
-const PROJECT_EXT: str = "vkpx"
-
 /// The project's file name, or the name of the image it started from.
 pub fn App.file_name(a: App) -> str { if a.path is .Some(p) { pix.base_name(p) } else if a.import_path is .Some(p) { pix.stem(pix.base_name(p)) } else { a.tr("Untitled") } }
 
@@ -81,6 +79,7 @@ fn App.run(mut a: App, job: Job) needs { native.Dialogs, native.Clipboard, std.s
                 a.offer_copy()
             }
         }
+        .ExportGif => a.export_gif()
         .ExportSheet => a.export_sheet()
         .Quit => a.quit = true
     }
@@ -92,7 +91,7 @@ pub fn App.open(mut a: App, path: str) needs { std.sys.Fs } { try { a.load(path)
 fn App.load(mut a: App, path: str) needs { std.sys.Fs } fails { Trouble } {
     let name = pix.base_name(path)
     let bytes = try { std.sys.Fs.read_regular_bounded(path, pix.MAX_FILE_BYTES)? } catch { _ => fail Trouble { what: "{} can't be read.", name } }
-    if path.lower().ends_with(".$PROJECT_EXT") {
+    if pix.is_project(path) {
         let p = try { pix.Project.from_bytes(bytes)? } catch { e => fail Trouble { what: "{} didn't open.", name, why: e.why } }
         a.show_project(move p, path)
     } else if pix.is_aseprite(bytes) {
@@ -114,7 +113,7 @@ fn App.load(mut a: App, path: str) needs { std.sys.Fs } fails { Trouble } {
 /// Saves the project, and asks where if it has no file yet or `ask`. False if it wasn't saved.
 fn App.save(mut a: App, ask: bool) -> bool needs { native.Dialogs, std.sys.Fs } {
     let path = if a.path is .Some(p) && !ask { p.clone() } else {
-        let .Some(picked) = a.ask_where(a.tr("Save the project"), PROJECT_EXT) else { return false }
+        let .Some(picked) = a.ask_where(a.tr("Save the project"), pix.PROJECT_EXT) else { return false }
         picked
     }
     try { a.save_to(path)?; true } catch { t => { a.say(a.words.trouble(t), true); false } }
@@ -171,7 +170,7 @@ fn App.save_near(a: App, project: bool) -> Option<str> { if !project { a.png_pat
 
 /// Asks for a file to write, starting from the names the document has already.
 fn App.ask_where(mut a: App, title: str, ext: str) -> Option<str> needs { native.Dialogs, std.sys.Fs } {
-    let project = ext == PROJECT_EXT
+    let project = ext == pix.PROJECT_EXT
     let near = a.save_near(project)
     let name = if !project && near is .Some(p) { pix.stem(pix.base_name(p)) } else if a.path is .Some(p) { pix.stem(pix.base_name(p)) } else { a.file_name() }
     // The document's own file may be replaced without asking.
@@ -183,7 +182,7 @@ fn App.ask_where(mut a: App, title: str, ext: str) -> Option<str> needs { native
 /// editor asks, and `job` comes back here once the user has agreed.
 fn App.ask_new(mut a: App, title: str, dir: str, name: str, ext: str, own: Option<str>, move job: Job) -> Option<str> needs { native.Dialogs, std.sys.Fs } {
     if std.mem.take(mut a.agreed) is .Some(path) { return .Some(path) }
-    let .Some(path) = a.ask_path(if ext == PROJECT_EXT { .SaveProject } else { .SavePng }, title, dir, name, ext) else { return .None }
+    let .Some(path) = a.ask_path(if ext == pix.PROJECT_EXT { .SaveProject } else if ext == "gif" { .SaveGif } else { .SavePng }, title, dir, name, ext) else { return .None }
     if dialogs_ask() || own == .Some(path.clone()) || !is_there(path) { return .Some(path) }
     a.dialog = .Overwrite { path, job: move job }
     .None
@@ -203,7 +202,7 @@ fn is_unasked(typed: str, path: str) -> bool needs { std.sys.Fs } { path != type
 /// with the whole name, so that it asks about replacing it.
 fn App.ask_path(mut a: App, what: native.Ask, title: str, near: str, name: str, ext: str) -> Option<str> needs { native.Dialogs, std.sys.Fs } {
     let (dir, start) = (near.clone(), name.clone())
-    let kind = a.tr(if what == .SaveProject { "Project" } else { "PNG image" })
+    let kind = a.tr(match what { .SaveProject => "Project", .SaveGif => "GIF image", _ => "PNG image" })
     while true {
         let .Some(typed) = a.ask(what, title, dir, start, [kind.clone()]) else { return .None }
         let path = pix.with_ext(typed, ext)

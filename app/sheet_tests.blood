@@ -166,7 +166,7 @@ test "the sheet and its JSON file are written, and no other file is lost without
         defer dir.close_quiet()
         let (png, json) = (dir.join("cat.png")?, dir.join("cat.json")?)
         let a = with_cells()
-        let project = dir.join("cat.vkpx")?
+        let project = dir.join("cat.bpix")?
         a.path = .Some(project.clone())
         send(mut a, .OpenSheet)
         std.sys.Fs.write_atomic(json, std.bytes.of_str("mine"))?
@@ -390,7 +390,7 @@ test "a file is only replaced once the user has agreed" {
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, native.Dialogs, FakeClipboard } {
         let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
         defer dir.close_quiet()
-        let (png, project) = (dir.join("cat.png")?, dir.join("cat.vkpx")?)
+        let (png, project) = (dir.join("cat.png")?, dir.join("cat.bpix")?)
         for file in [png.clone(), project.clone()] { std.sys.Fs.write_atomic(file, std.bytes.of_str("mine"))? }
         let a = App.new(pix.Document.new(8, 8))
         dab(mut a, 3, 100u64 * SEC)

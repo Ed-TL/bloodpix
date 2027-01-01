@@ -5,8 +5,9 @@ const HELP: str = """
 bloodpix_cli - edits bloodpix projects and images without a window
 
 Usage:
-  bloodpix_cli info <file.vkpx|file.aseprite|file.png> [--json]
+  bloodpix_cli info <file.bpix|file.aseprite|file.png> [--json]
   bloodpix_cli export <input> <output.png>
+  bloodpix_cli gif <input> <output.gif> [options]
   bloodpix_cli sheet <input> <output.png> [options]
   bloodpix_cli script <file|-> [--json]
   bloodpix_cli --help | --version
@@ -14,8 +15,9 @@ Usage:
 Script commands (one per line; use quotes around paths with spaces; # starts a comment):
   new <width> <height>
   open <file>
-  save [file.vkpx]
+  save [file.bpix]
   export <file.png>
+  gif <file.gif> [options]
   sheet <file.png> [options]
   info [--json]
   layer list [--json]
@@ -63,6 +65,12 @@ Dithering: none, floyd-steinberg, bayer2x2, bayer4x4, bayer8x8, noise.
 Pivots: top-left, top, top-right, left, center, right, bottom-left, bottom, bottom-right.
 Anchors use the same names.
 
+GIF options (gif command):
+  --tag <name>             only the frames of this tag, in its direction (default: all frames in order)
+  --scale <n>              each pixel becomes n by n pixels, up to 32 (default 1)
+  --once                   plays once (default: over and over)
+  A frame has at most 256 colors. If it has more, they're reduced with a warning. Half-clear pixels become solid or clear.
+
 Sprite sheet options (sheet command):
   --source <sprite|grid|frames>  sprite = one frame per layer (default), grid = canvas cells,
                            frames = frames of the animation, whose times and tags go to the JSON
@@ -91,7 +99,7 @@ Controlling an open window:
   bloodpix [file] --control-pipe [name] makes the pipe \\\\.\\pipe\\<name> (default bloodpix-control).
   On Linux it's the socket $$XDG_RUNTIME_DIR/<name>.sock.
   Each line sent there is a command, and gets one line of JSON back:
-    state | screenshot <path.png> | open <path> | save [path.vkpx] | export <path.png> | quit | ping | help
+    state | screenshot <path.png> | open <path> | save [path.bpix] | export <path.png> | quit | ping | help
   and the script commands layer, frame, select, transform, resize, trim, crop, flip, fill, draw, palette, undo and redo,
   apart from the ones with files. The edits show in the window, and the user can undo them.
 """
@@ -114,6 +122,12 @@ fn run(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { pix.Refused } {
             let s = Session.new(true, false)
             s.open(args[1])?
             s.export(args[2])?
+        }
+        "gif" => {
+            usage(n >= 3u64, "bloodpix_cli gif <input> <output.gif> [options]")?
+            let s = Session.new(true, false)
+            s.open(args[1])?
+            s.gif(args[2], args, 3u64)?
         }
         "sheet" => {
             usage(n >= 3u64, "bloodpix_cli sheet <input> <output.png> [options]")?

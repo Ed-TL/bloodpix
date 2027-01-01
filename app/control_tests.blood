@@ -10,9 +10,9 @@ test "the command line names a file, a pipe, or both" {
     let none: Vec<str> = []
     assert start_from(none) == Start {} && start_from(["a b.png"]) == Start { file: .Some("a b.png") }
     assert start_from(["--control-pipe"]).pipe == .Some(PIPE_NAME) && start_from(["--control-pipe="]).pipe == .Some(PIPE_NAME)
-    assert start_from(["--control-pipe", "mine", "cat.vkpx"]) == Start { file: .Some("cat.vkpx"), pipe: .Some("mine") }
+    assert start_from(["--control-pipe", "mine", "cat.bpix"]) == Start { file: .Some("cat.bpix"), pipe: .Some("mine") }
     // A file right after it isn't taken for the name.
-    assert start_from(["--control-pipe", "cat.vkpx"]) == Start { file: .Some("cat.vkpx"), pipe: .Some(PIPE_NAME) }
+    assert start_from(["--control-pipe", "cat.bpix"]) == Start { file: .Some("cat.bpix"), pipe: .Some(PIPE_NAME) }
     assert start_from(["C:\\a\\cat.png", "--control-pipe=x.y"]) == Start { file: .Some("C:\\a\\cat.png"), pipe: .Some("x.y") }
     assert start_from(["--control-pipe", "\\\\.\\pipe\\p"]).pipe == .Some("\\\\.\\pipe\\p")
 }
@@ -97,8 +97,8 @@ test "pipe commands open, save and export files, and never lose changes" {
         let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
         defer dir.close_quiet()
         let a = App.new(pix.Document.new(4, 4))
-        let (png, project) = (dir.join("my cat.png")?, dir.join("my cat.vkpx")?)
-        assert ask(mut a, "save") == refused("No project path is set. Use: save <path.vkpx>")
+        let (png, project) = (dir.join("my cat.png")?, dir.join("my cat.bpix")?)
+        assert ask(mut a, "save") == refused("No project path is set. Use: save <path.bpix>")
         let _ = ask(mut a, "fill red")
         assert ask(mut a, "open $png") == refused("The document has unsaved changes. Save it before opening another file.")
         assert ask(mut a, "quit") == refused("The document has unsaved changes. Save it before quitting.") && !a.quit

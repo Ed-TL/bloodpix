@@ -1,0 +1,413 @@
+/// Animated GIFs. A frame of one has at most 256 colours, its pixels are either solid or clear, and its time is in hundredths of a
+/// second, so what doesn't fit is made to, and told.
+namespace pix
+
+/// What goes to a GIF: the whole animation, or the frames of a tag in the way that it plays them. Each pixel becomes `scale` by
+/// `scale` pixels. It plays over and over, or only `once`.
+@derive(Copy, Eq, Show)
+pub struct Giffing { tag: Option<u64> = .None, scale: i64 = 1, once: bool = false }
+
+/// The most times that it can be enlarged, if the image has room for that.
+pub const MOST_GIF_SCALE: i64 = 32
+
+pub struct Gif {
+    bytes: Vec<u8>
+    w: i64
+    h: i64
+    frames: u64
+    /// What the user might not expect about it.
+    notes: Vec<str>
+}
+
+/// Why there's no GIF.
+@derive(Eq, Show)
+pub struct NoGif { why: str }
+
+/// Pixels that are at least this solid become all solid, and the others clear.
+priv const HALF_SOLID: u32 = 128u32
+/// The shortest time of a frame, in hundredths of a second. Browsers show a frame with a shorter one for ten.
+priv const LEAST_TIME: i64 = 2
+/// The most pixels in all of its frames, as they are and enlarged. Either takes some seconds, and the first ones ten times as long
+/// if every frame has too many colours.
+priv const MOST_GIF_PIXELS: i64 = 200_000_000
+priv const MOST_LARGE_PIXELS: i64 = 1_000_000_000
+
+/// The most that the image can be enlarged in a GIF.
+pub fn Document.most_gif_scale(d: Document) -> i64 {
+    let n = MOST_GIF_SCALE
+    while n > 1 && !size_ok(d.w * n, d.h * n) { n -= 1 }
+    n
+}
+
+/// The first and the last frame that are in it.
+fn Document.gif_ends(d: Document, how: Giffing) -> (u64, u64) { if how.tag is .Some(i) && i < d.tags.len() { (d.tags[i].from, d.tags[i].to) } else { (0u64, d.times.len() - 1u64) } }
+
+/// The frames in the order that they play in. One round of a tag that goes back and forth ends right before its first frame comes
+/// again, and if that's the only round, with that frame.
+pub fn Document.gif_order(d: Document, how: Giffing) -> Vec<u64> {
+    let (from, to) = d.gif_ends(how)
+    let way = if how.tag is .Some(i) && i < d.tags.len() { d.tags[i].way } else { Way.Forward }
+    let course = Course { from, to, way, back: way == .Backward || way == .PingPongBackward }
+    let turns = way == .PingPong || way == .PingPongBackward
+    let n = if turns && to > from { (to - from) * 2u64 + (if how.once { 1u64 } else { 0u64 }) } else { to - from + 1u64 }
+    let at = if course.back { to } else { from }
+    let out: Vec<u64> = []
+    for _ in 0u64..n {
+        out.push(at)
+        at = course.next(at)
+    }
+    out
+}
+
+/// How long one round of it takes, in hundredths of a second.
+pub fn Document.gif_length(d: Document, how: Giffing) -> u64 {
+    let (times, _) = gif_times(d, d.gif_order(how))
+    let out: u64 = 0
+    for t in times { out += t.to_u64() }
+    out
+}
+
+/// Why there can't be a GIF, if there can't.
+pub fn Document.gif_fault(d: Document, how: Giffing) -> Option<str> {
+    if !(d.layers.any { l => l.visible && l.opacity > 0u8 }) { return .Some("All layers are hidden.") }
+    let (w, h) = (d.w * how.factor(), d.h * how.factor())
+    if w > MAX_SIDE || h > MAX_SIDE { return .Some("The GIF would be $w × $h, and the most is $MAX_SIDE × $MAX_SIDE.") }
+    if !size_ok(w, h) { return .Some("The GIF would be too large.") }
+    let n = d.gif_order(how).len().to_i64()
+    if d.w * d.h * n > MOST_GIF_PIXELS { return .Some("The GIF would have too many frames for an image of this size.") }
+    if w * h * n > MOST_LARGE_PIXELS { return .Some("The GIF has too many frames to be enlarged this much.") }
+    .None
+}
+
+/// How many times it's enlarged.
+fn Giffing.factor(how: Giffing) -> i64 { std.num.clamp(how.scale, 1i64, MOST_GIF_SCALE) }
+
+/// Makes the GIF of what the visible layers show.
+pub fn Document.to_gif(d: Document, how: Giffing) -> Gif fails { NoGif } {
+    if d.gif_fault(how) is .Some(why) { fail NoGif { why: why.clone() } }
+    let from: Vec<u64> = []
+    let shown: Vec<Rect> = []
+    for i in 0u64..d.layers.len() {
+        let l = d.layers[i]
+        if l.visible && l.opacity > 0u8 { from.push(i) }
+        shown.push(l.image.filled())
+    }
+    let scale = how.factor()
+    let (w, h) = (d.w * scale, d.h * scale)
+    let order = d.gif_order(how)
+
+    // Whether all frames together have few enough colours, and whether something is clear in any of them.
+    let all = Inks.new()
+    let (few, clear, soft) = (true, false, false)
+    let (first, last) = d.gif_ends(how)
+    for at in first..last + 1u64 {
+        let m = d.gif_picture(from, shown, at, mut soft)
+        clear = clear || m.px.contains(0u32)
+        few = few && all.add_all(m.px)
+    }
+    few = few && !(clear && all.colors.len() == MAX_PALETTE)
+    let (times, short) = gif_times(d, order)
+
+    let out = std.bytes.Bytes.new()
+    let n = order.len()
+    let loops = n > 1u64 && !how.once
+    let many: u64 = 0
+    let base: Option<Table> = .None
+    // What the frames before have left on the screen, this frame, and the next one.
+    let was = Image.new(d.w, d.h)
+    let now = d.gif_picture(from, shown, order[0], mut soft)
+    for i in 0u64..n {
+        let ends = i + 1u64 == n && !loops
+        let next = if ends { Image { w: 0, h: 0, px: [] } } else { d.gif_picture(from, shown, order[(i + 1u64) % n], mut soft) }
+        // A later frame can only cover pixels. Where the next one is clear and this one isn't, this one has to be taken away.
+        let gone = if ends { Rect {} } else { now.box_of(next, true) }
+        let area = (if i == 0u64 { now.bounds() } else { was.box_of(now, false) }).join(gone)
+        // One that looks like the one before still has its time.
+        if area.is_empty() { area = Rect { x0: 0, y0: 0, x1: 1, y1: 1 } }
+        let (table, numbers, reduced) = gif_part(was, now, area, if few { .Some(all.colors.clone()) } else { .None }, !gone.is_empty())
+        if reduced { many += 1u64 }
+        if base is .None { push_gif_start(mut out, w, h, table, loops) }
+        let own = base is .Some(b) && b != table
+        push_gif_frame(mut out, area, scale, table, own, times[i], !gone.is_empty())
+        push_codes(mut out, numbers, area.w().to_u64(), scale.to_u64(), table.bits())
+        if base is .None { base = .Some(move table) }
+        was = move now
+        if !gone.is_empty() { was.erase(area) }
+        now = move next
+    }
+    out.push_byte(0x3bu8)
+
+    let notes: Vec<str> = []
+    if many > 0u64 { notes.push(if many == 1u64 { "One frame had more colours than a GIF can have, so it got the nearest ones." } else { "$many frames had more colours than a GIF can have, so they got the nearest ones." }) }
+    if soft { notes.push("Half-clear pixels are now solid or clear.") }
+    if short { notes.push("Frames shorter than 20 ms got that time.") }
+    Gif { bytes: out.into_vec(), w, h, frames: n, notes: move notes }
+}
+
+/// The image as it looks in frame `at`, with every pixel solid or clear. `soft` tells if some pixel wasn't.
+fn Document.gif_picture(d: Document, from: [u64], shown: [Rect], at: u64, mut soft: bool) -> Image {
+    let flat = d.blended(from, at, d.filled_by(from, shown, at))
+    let out = Image.new(d.w, d.h)
+    let r = flat.area
+    for y in r.y0..r.y1 {
+        let (i, to) = (flat.image.index(0, y - r.y0), out.index(r.x0, y))
+        for k in 0u64..r.w().to_u64() {
+            let p = flat.image.px[i + k]
+            let a = p >> 24u32
+            if a == 0u32 { continue }
+            if a < 255u32 { soft = true }
+            if a >= HALF_SOLID { out.px[to + k] = p | 0xff000000u32 }
+        }
+    }
+    out
+}
+
+/// The times of the frames in hundredths of a second, and whether some had to be longer than they are. What's rounded off one is
+/// added to the next, so the animation stays in step.
+fn gif_times(d: Document, order: [u64]) -> (Vec<u16>, bool) {
+    let out: Vec<u16> = []
+    let (left, short) = (0i64, false)
+    for at in order {
+        let ms = d.times[at].to_i64() + left
+        let time = (ms + 5) / 10
+        left = ms - time * 10
+        if time < LEAST_TIME {
+            time = LEAST_TIME
+            left = 0
+            short = true
+        }
+        out.push(time.to_u16())
+    }
+    (move out, short)
+}
+
+/// The box around the pixels that differ in `n`, or only those that it has `lost`.
+fn Image.box_of(m: Image, n: Image, lost: bool) -> Rect {
+    let out = Rect {}
+    let w = m.w.to_u64()
+    for y in 0i64..m.h {
+        let row = m.index(0, y)
+        let (x0, x1) = (0u64, w)
+        while x0 < x1 && !differs(m.px[row + x0], n.px[row + x0], lost) { x0 += 1u64 }
+        if x0 == x1 { continue }
+        while !differs(m.px[row + x1 - 1u64], n.px[row + x1 - 1u64], lost) { x1 -= 1u64 }
+        out = out.join(Rect { x0: x0.to_i64(), y0: y, x1: x1.to_i64(), y1: y + 1 })
+    }
+    out
+}
+
+@inline
+fn differs(p: u32, q: u32, lost: bool) -> bool { if lost { p != 0u32 && q == 0u32 } else { p != q } }
+
+// ---- The colours of a frame
+
+/// Different colours in the order that they came in, at most `MAX_PALETTE`.
+struct Inks {
+    colors: Vec<u32>
+    /// Finds them. Each slot has the number of a colour counted from one, or 0.
+    slots: Vec<u32>
+}
+
+priv const INK_SLOTS: u64 = 1024u64
+
+fn Inks.new() -> Inks { Inks { colors: [], slots: Vec.filled<u32>(INK_SLOTS, 0u32) } }
+
+/// The slot that has `c`, or the free one where it would go. There are always more slots than colours.
+@inline
+fn Inks.slot(k: Inks, c: u32) -> u64 {
+    let at = (c.wrapping_mul(0x9e3779b1u32) >> 22u32).to_u64()
+    while k.slots[at] != 0u32 && k.colors[(k.slots[at] - 1u32).to_u64()] != c { at = (at + 1u64) % INK_SLOTS }
+    at
+}
+
+/// Adds the colours of pixels, but not clear ones. False if there's no room for all.
+fn Inks.add_all(mut k: Inks, px: [u32]) -> bool {
+    let last: u32 = 0
+    for p in px {
+        // Neighbours are often alike.
+        if p == last || p == 0u32 { continue }
+        last = p
+        let at = k.slot(p)
+        if k.slots[at] != 0u32 { continue }
+        if k.colors.len() == MAX_PALETTE { return false }
+        k.colors.push(p)
+        k.slots[at] = k.colors.len().to_u32()
+    }
+    true
+}
+
+/// The colours that a frame can use. If it `skips`, the number after the last of them leaves a pixel as it was.
+@derive(Eq)
+struct Table { colors: Vec<u32>, skips: bool }
+
+/// How many bits the numbers take. There are at least two colours in the file.
+fn Table.bits(t: Table) -> u32 {
+    let n = t.colors.len() + (if t.skips { 1u64 } else { 0u64 })
+    let out: u32 = 1
+    while (1u64 << out.to_u64()) < n { out += 1u32 }
+    out
+}
+
+/// What frame `now` draws in `area` over what's there: its colours, and their number for each pixel. Pixels that are right already
+/// are skipped, and so are clear ones, which are clear already. `shared` are the colours of all frames if they fit in one table.
+/// True if there were too many colours. Some programs only make the area clear of a frame that's `taken` away if its table skips.
+fn gif_part(was: Image, now: Image, area: Rect, move shared: Option<Vec<u32>>, taken: bool) -> (Table, Vec<u8>, bool) {
+    let whole = now.part(area)
+    let fresh = was.part(area)
+    for i in 0u64..fresh.px.len() { fresh.px[i] = if fresh.px[i] == whole.px[i] { 0u32 } else { whole.px[i] } }
+    let inks = Inks.new()
+    if move shared is .Some(colors) {
+        let _ = inks.add_all(colors)
+        let skips = colors.len() < MAX_PALETTE
+        let numbers = inks.numbers(if skips { fresh } else { whole })
+        return (Table { colors: move colors, skips }, move numbers, false)
+    }
+    if inks.add_all(fresh.px) && inks.colors.len() < MAX_PALETTE {
+        let numbers = inks.numbers(fresh)
+        return (Table { colors: move inks.colors, skips: true }, move numbers, false)
+    }
+    // Without clear pixels there's room for one more.
+    let full = Inks.new()
+    if !taken && !whole.px.contains(0u32) && full.add_all(whole.px) {
+        let numbers = full.numbers(whole)
+        return (Table { colors: move full.colors, skips: false }, move numbers, false)
+    }
+    let palette = if Splits.of(fresh) is .Some(s) { s.palette(MAX_PALETTE.to_i64() - 1) } else { [] }
+    let near = Nearest.of(palette)
+    for i in 0u64..fresh.px.len() { if fresh.px[i] != 0u32 { fresh.px[i] = near.to(fresh.px[i] & 0xffffffu32) | 0xff000000u32 } }
+    let few = Inks.new()
+    let _ = few.add_all(fresh.px)
+    let numbers = few.numbers(fresh)
+    (Table { colors: move few.colors, skips: true }, move numbers, true)
+}
+
+/// The number of each pixel's colour. Clear ones get the one after the last.
+fn Inks.numbers(k: Inks, m: Image) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(m.px.len())
+    let skip = k.colors.len()
+    let (last, number) = (0u32, skip)
+    for p in m.px {
+        if p != last {
+            last = p
+            number = if p == 0u32 { skip } else { (k.slots[k.slot(p)] - 1u32).to_u64() }
+        }
+        out.push(number.to_u8())
+    }
+    out
+}
+
+// ---- The file
+
+fn push_gif_start(mut out: std.bytes.Bytes, w: i64, h: i64, table: Table, loops: bool) {
+    out.push_bytes(std.bytes.of_str("GIF89a"))
+    out.push_u16_le(w.to_u16())
+    out.push_u16_le(h.to_u16())
+    out.push_byte((0xf0u32 | (table.bits() - 1u32)).to_u8())
+    // The background is clear too, for programs that fill with it.
+    out.push_bytes([if table.skips { table.colors.len().to_u8() } else { 0u8 }, 0u8])
+    push_table(mut out, table)
+    if !loops { return }
+    // Without this it plays only once.
+    out.push_bytes([0x21u8, 0xffu8, 11u8])
+    out.push_bytes(std.bytes.of_str("NETSCAPE2.0"))
+    out.push_bytes([3u8, 1u8, 0u8, 0u8, 0u8])
+}
+
+/// The colours, and black for the numbers that have none.
+fn push_table(mut out: std.bytes.Bytes, table: Table) {
+    for i in 0u64..1u64 << table.bits().to_u64() {
+        let c = Color { bits: if i < table.colors.len() { table.colors[i] } else { 0u32 } }
+        out.push_bytes([c.r(), c.g(), c.b()])
+    }
+}
+
+/// What comes before the pixels of a frame. After its time it's `taken` away, or else stays under the next one. The first table of
+/// the file does unless it has its `own`.
+fn push_gif_frame(mut out: std.bytes.Bytes, area: Rect, scale: i64, table: Table, own: bool, time: u16, taken: bool) {
+    let skips: u8 = if table.skips { 1u8 } else { 0u8 }
+    out.push_bytes([0x21u8, 0xf9u8, 4u8, (if taken { 8u8 } else { 4u8 }) | skips])
+    out.push_u16_le(time)
+    out.push_bytes([if table.skips { table.colors.len().to_u8() } else { 0u8 }, 0u8, 0x2cu8])
+    for n in [area.x0, area.y0, area.w(), area.h()] { out.push_u16_le((n * scale).to_u16()) }
+    out.push_byte(if own { (0x80u32 | (table.bits() - 1u32)).to_u8() } else { 0u8 })
+    if own { push_table(mut out, table) }
+}
+
+/// Codes of different widths one right after another, the lowest bits first.
+struct Packer { bytes: Vec<u8>, waiting: u32, count: u32 }
+
+@inline
+fn Packer.put(mut p: Packer, code: u32, width: u32) {
+    p.waiting |= code << p.count
+    p.count += width
+    while p.count >= 8u32 {
+        p.bytes.push((p.waiting & 255u32).to_u8())
+        p.waiting >>= 8u32
+        p.count -= 8u32
+    }
+}
+
+/// The highest code and one.
+priv const MOST_CODES: u32 = 4096u32
+priv const CODE_SLOTS: u64 = 16_384u64
+
+/// Packs the numbers of pixels in rows of `wide`, each `scale` times across and down, as LZW: a code stands for a row of numbers
+/// that has been there before, and every new code makes such a row one longer. `bits` is how many a number takes.
+fn push_codes(mut out: std.bytes.Bytes, numbers: [u8], wide: u64, scale: u64, bits: u32) {
+    let least = std.num.max(bits, 2u32)
+    let (clear, end) = (1u32 << least, (1u32 << least) + 1u32)
+    let (next, width) = (end + 1u32, least + 1u32)
+    let p = Packer { bytes: Vec.with_capacity<u8>(numbers.len / 2u64), waiting: 0u32, count: 0u32 }
+    // The code of each row that's known, found by the code of all but its last number and that number. Each slot has both of those
+    // above the code, or it's 0.
+    let known = Vec.filled<u32>(CODE_SLOTS, 0u32)
+    p.put(clear, width)
+    let row = numbers[0].to_u32()
+    // The first number is in `row` already.
+    let skip: u64 = 1
+    for y in 0u64..numbers.len / wide {
+        for _ in 0u64..scale {
+            for x in 0u64..wide {
+                let number = numbers[y * wide + x].to_u32()
+                for _ in skip..scale {
+                    let key = (row << 8u32) | number
+                    let at = (key.wrapping_mul(0x9e3779b1u32) >> 18u32).to_u64()
+                    while known[at] != 0u32 && known[at] >> 12u32 != key { at = (at + 1u64) % CODE_SLOTS }
+                    if known[at] != 0u32 {
+                        row = known[at] & 4095u32
+                        continue
+                    }
+                    p.put(row, width)
+                    row = number
+                    if next == MOST_CODES {
+                        // Nothing is known any more.
+                        p.put(clear, width)
+                        for k in 0u64..CODE_SLOTS { known[k] = 0u32 }
+                        next = end + 1u32
+                        width = least + 1u32
+                        continue
+                    }
+                    known[at] = (key << 12u32) | next
+                    next += 1u32
+                    // Whoever reads it learns each row one code later.
+                    if next > 1u32 << width && width < 12u32 { width += 1u32 }
+                }
+                skip = 0u64
+            }
+        }
+    }
+    p.put(row, width)
+    if next == 1u32 << width && width < 12u32 { width += 1u32 }
+    p.put(end, width)
+    if p.count > 0u32 { p.put(0u32, 8u32 - p.count) }
+
+    out.push_byte(least.to_u8())
+    let at: u64 = 0
+    while at < p.bytes.len() {
+        let size = std.num.min(p.bytes.len() - at, 255u64)
+        out.push_byte(size.to_u8())
+        out.push_bytes(p.bytes[at..at + size])
+        at += size
+    }
+    out.push_byte(0u8)
+}

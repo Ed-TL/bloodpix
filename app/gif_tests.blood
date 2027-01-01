@@ -1,0 +1,153 @@
+/// The card for exporting GIFs, in a window that's only in memory, and the files that it writes.
+namespace bloodpix
+
+/// An animation of four frames, and two tags.
+fn tagged() -> App {
+    let a = animated(1u64, 4u64)
+    a.doc.tags = [pix.Tag { name: "Run", from: 0u64, to: 2u64, way: .PingPong }, pix.Tag { name: "Hit: 1", from: 3u64, to: 3u64 }]
+    a
+}
+
+test "the card tells how large the GIF is, and how long it takes" {
+    let a = tagged()
+    send(mut a, .OpenGif)
+    assert a.dialog is .Gif && a.has_card() && a.giffing == pix.Giffing {} && a.gif_size_text() == "40 × 30, 4 frames, 0.4 s"
+    send(mut a, .SetGif { how: pix.Giffing { tag: .Some(0u64), scale: 3 }, done: true })
+    assert a.gif_size_text() == "120 × 90, 4 frames, 0.4 s"
+    // The only round ends with the frame that it starts with.
+    send(mut a, .SetGif { how: pix.Giffing { tag: .Some(0u64), once: true }, done: true })
+    assert a.gif_size_text() == "40 × 30, 5 frames, 0.5 s"
+    a.doc.times[1] = 1060u32
+    a = in_finnish(move a)
+    assert a.gif_size_text() == "40 × 30, 5 ruutua, 2,4 s"
+    a.set_language(.English)
+    // The GIF's own times count.
+    for i in 0u64..3u64 { a.doc.times[i] = 1u32 }
+    assert a.gif_size_text() == "40 × 30, 5 frames, 0.1 s" && a.doc.gif_length(a.giffing) == 10u64
+    // What can't be becomes the nearest that can.
+    send(mut a, .SetGif { how: pix.Giffing { tag: .Some(2u64), scale: 99 }, done: true })
+    assert a.giffing == pix.Giffing { scale: pix.MOST_GIF_SCALE }
+    send(mut a, .SetGif { how: pix.Giffing { tag: .Some(1u64), scale: 0 }, done: true })
+    assert a.giffing == pix.Giffing { tag: .Some(1u64) } && a.gif_size_text() == "40 × 30, 1 frame"
+    // The choices are still there the next time, but a tag belongs to its image.
+    send(mut a, .SetGif { how: pix.Giffing { tag: .Some(1u64), scale: 9 }, done: true })
+    send(mut a, .CloseDialog)
+    send(mut a, .OpenGif)
+    assert a.giffing == pix.Giffing { tag: .Some(1u64), scale: 9 }
+    send(mut a, .CloseDialog)
+    a.show(pix.Document.new(2000, 20), .None)
+    send(mut a, .OpenGif)
+    assert a.giffing == pix.Giffing { scale: 4 }
+}
+
+test "a GIF that can't be made can't be exported, and the card tells why" {
+    let a = tagged()
+    send(mut a, .ShowLayer { id: a.doc.layers[0].id, visible: false })
+    send(mut a, .ExportGif)
+    assert a.job is .None
+    send(mut a, .OpenGif)
+    send(mut a, .ExportGif)
+    assert a.job is .None && a.doc.gif_fault(a.giffing) == .Some("All layers are hidden.")
+    send(mut a, .CloseDialog)
+    send(mut a, .ShowLayer { id: a.doc.layers[0].id, visible: true })
+    send(mut a, .OpenGif)
+    send(mut a, .ExportGif)
+    assert a.job is .Some(.ExportGif)
+}
+
+test "the file has what was chosen, and the next one starts from its name" {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, native.Dialogs, FakeClipboard } {
+        let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
+        defer dir.close_quiet()
+        let a = tagged()
+        assert a.gif_place() == ("", "animation.gif")
+        a.path = .Some(dir.join("hero.bpix")?)
+        let near = pix.folder(dir.join("hero.bpix")?)
+        assert a.gif_place() == (near.clone(), "hero.gif")
+        send(mut a, .OpenGif)
+        send(mut a, .SetGif { how: pix.Giffing { tag: .Some(1u64), scale: 2 }, done: true })
+        assert a.gif_place() == (near.clone(), "hero_Hit__1.gif")
+        let file = dir.join("blow.gif")?
+        a.export_gif_to(file)?
+        assert a.dialog is .Closed && a.notice is .Some(n) && !n.bad && n.text == "Exported blow.gif"
+        assert std.sys.Fs.read(file)?.view_of() == a.doc.to_gif(pix.Giffing { tag: .Some(1u64), scale: 2 })?.bytes.view_of()
+        // The same tag goes there again, and the others get names of their own beside it.
+        assert a.gif_place() == (near.clone(), "blow.gif")
+        send(mut a, .OpenGif)
+        send(mut a, .SetGif { how: pix.Giffing { tag: .Some(0u64) }, done: true })
+        assert a.gif_place() == (near.clone(), "hero_Run.gif")
+        // What had to change is told.
+        a.doc.layers[0].opacity = 200u8
+        a.doc.times[0] = 5u32
+        a.export_gif_to(dir.join("run.gif")?)?
+        assert a.notice is .Some(n) && n.text == "Exported run.gif. Half-clear pixels are now solid or clear. Frames shorter than 20 ms got that time."
+        // The card stays if the file can't be written.
+        send(mut a, .OpenGif)
+        let nowhere = dir.join("none/run.gif")?
+        let why = try { a.export_gif_to(nowhere)?; "" } catch { t => a.words.trouble(t) }
+        assert a.dialog is .Gif && why == "run.gif can't be written."
+        a.show(pix.Document.new(8, 8), .None)
+        assert a.gif_path is .None && a.gif_place() == ("", "animation.gif")
+    }
+}
+
+test "Space on a choice only chooses, and Enter exports" {
+    for (key, tag, exports) in [(ui.KeyIn.Space, Option<u64>.Some(0u64), false), (ui.KeyIn.Enter, .None, true)] {
+        let a = tagged()
+        let sh = ui.FakeShell {}
+        let scene = open_scene(mut a, mut sh, 900.0, 640.0)
+        ui.dispatch_with(mut scene, mut a, .OpenGif, paint, act)
+        wait(mut scene, mut a, mut sh, 2u64)
+        for _ in 0u64..2u64 { tab(mut scene, mut a, mut sh) }
+        assert scene.focused() == card_id("gif").child("frames").child("choices").index(1u64).child("hit")
+        press_key(mut scene, mut a, mut sh, key)
+        assert a.giffing.tag == tag && a.job is .Some(_) == exports
+        scene.close()
+    }
+}
+
+test "the card works with the mouse and the keyboard in both languages" {
+    for finnish in [false, true] {
+        let a = tagged()
+        if finnish { a = in_finnish(move a) }
+        let sh = ui.FakeShell {}
+        let scene = open_scene(mut a, mut sh, 900.0, 640.0)
+        click(mut scene, mut a, mut sh, ui.key("window").child("frame").child("top").child("menus").child("File"))
+        click(mut scene, mut a, mut sh, ui.key("window").child("menu").child("frame").child("list").child("item").index(35u64).child("hit"))
+        wait(mut scene, mut a, mut sh, 2u64)
+        let card = card_id("gif")
+        let last = card.child("buttons").child("apply")
+        assert a.dialog is .Gif && scene.focused() == last && a.card_end_id() == last
+        let r = scene.rect_of(ui.key("window").child("gif").child("side").child("card")) ?? ui.Rect.zero()
+        assert r.w == CARD_W && r.x + r.w <= 900.0 && r.y + r.h <= 640.0
+        tab(mut scene, mut a, mut sh)
+        assert scene.focused() == a.gif_start_id()
+        for _ in 0u64..20u64 {
+            tab(mut scene, mut a, mut sh)
+            if scene.focused() == last { break }
+        }
+        assert scene.focused() == last
+        // The tag of the shown frame comes first.
+        send(mut a, .EndFrame { last: true })
+        ui.dispatch_with(mut scene, mut a, .OpenGif, paint, act)
+        wait(mut scene, mut a, mut sh, 3u64)
+        click(mut scene, mut a, mut sh, card.child("frames").child("choices").index(1u64).child("hit"))
+        assert a.giffing.tag == .Some(1u64) && scene.focused() == last
+        wait(mut scene, mut a, mut sh, 4u64)
+        // There's no other after the last one.
+        assert scene.rect_of(card.child("which").child("next").child("hit")) is .None
+        click(mut scene, mut a, mut sh, card.child("which").child("back").child("hit"))
+        assert a.giffing.tag == .Some(0u64)
+        let s = scene.rect_of(card.child("scale").child("slider").child("hit")) ?? ui.Rect.zero()
+        drag_over(mut scene, mut a, mut sh, [(s.x + s.w * 0.5, s.y + 10.0), (s.x + s.w - 1.0, s.y + 10.0)])
+        assert a.giffing.scale == pix.MOST_GIF_SCALE && scene.focused() == last
+        click(mut scene, mut a, mut sh, card.child("repeat").child("choices").index(1u64).child("hit"))
+        assert a.giffing == pix.Giffing { tag: .Some(0u64), scale: pix.MOST_GIF_SCALE, once: true }
+        press_key(mut scene, mut a, mut sh, .Enter)
+        assert a.job is .Some(.ExportGif)
+        a.job = .None
+        press_key(mut scene, mut a, mut sh, .Escape)
+        assert a.dialog is .Closed && a.doc.history.undo.is_empty()
+        scene.close()
+    }
+}

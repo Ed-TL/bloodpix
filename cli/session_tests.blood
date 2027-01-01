@@ -13,9 +13,9 @@ test "a script opens, edits, saves and exports files" {
         defer dir.close_quiet()
         let s = Session.new(true, true)
         assert play(mut s, dir, "\u{feff}# a cat\r\nnew 8 8\r\nselect rect 1 1 4 4\r\nfill red\r\nselect save \"DIRmask.png\"\r\nsave \"DIRmy cat\"\r\nexport \"DIRcat.png\"\r\npalette generate 2\r\npalette save \"DIRpal.png\"\r\nquit\r\nwat")? == ""
-        assert s.facts.project == .Some(dir.join("my cat.vkpx")?) && s.doc.palette.len() == 1u64
+        assert s.facts.project == .Some(dir.join("my cat.bpix")?) && s.doc.palette.len() == 1u64
         let t = Session.new(true, true)
-        assert play(mut t, dir, "open \"DIRmy cat.vkpx\"\nselect load \"DIRmask.png\"\npalette load \"DIRpal.png\"")? == ""
+        assert play(mut t, dir, "open \"DIRmy cat.bpix\"\nselect load \"DIRmask.png\"\npalette load \"DIRpal.png\"")? == ""
         assert t.doc.selection.count == 16u64 && t.doc.palette == s.doc.palette && t.doc.pixel(4, 4).to_hex() == "ff0000" && t.doc.palette.len() == 1u64
         assert play(mut t, dir, "open \"DIRcat.png\"\nsave")? == "Script line 2: No project path is set. Use 'save <path>'."
     }
@@ -37,6 +37,38 @@ test "a script stops at the first line that can't be done" {
     }
 }
 
+test "nothing is exported over a project" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
+        defer dir.close_quiet()
+        let s = Session.new(true, true)
+        assert play(mut s, dir, "new 4 4\nfill red\nsave \"DIRcat.bpix\"")? == ""
+        let was = std.sys.Fs.read(dir.join("cat.bpix")?)?
+        // Windows leaves out a dot or a space at the end.
+        for line in ["export \"DIRcat.bpix\"", "export \"DIRCAT.BPIX\"", "export \"DIRcat.bpix. \"", "gif \"DIRcat.bpix\"", "sheet \"DIRcat.bpix\"", "sheet \"DIRa.png\" --json \"DIRcat.bpix\""] {
+            assert play(mut s, dir, line)?.ends_with(": That's the name of a project.")
+        }
+        assert std.sys.Fs.read(dir.join("cat.bpix")?)?.view_of() == was.view_of() && !std.sys.Fs.exists(dir.join("a.png")?)?
+    }
+}
+
+test "GIFs go to the files that were asked for" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
+        defer dir.close_quiet()
+        let s = Session.new(true, true)
+        assert play(mut s, dir, "new 4 4\nfill red\nframe add\nfill blue\nsave \"DIRrun.bpix\"\ngif \"DIRrun.gif\" --scale 3 --once")? == ""
+        // The size is after the first six bytes, and the first frame opens as an image.
+        let bytes = std.sys.Fs.read(dir.join("run.gif")?)?
+        assert bytes[6u64] == 12u8 && bytes[8u64] == 12u8
+        assert play(mut s, dir, "open \"DIRrun.gif\"")? == "" && s.doc.w == 12 && s.doc.pixel(11, 11).to_hex() == "ff0000"
+        assert play(mut s, dir, "open \"DIRrun.bpix\"\nsave \"DIRnew\"\ngif \"DIRb.gif\" --tag Run")? == "Script line 3: There is no tag called Run."
+        assert std.sys.Fs.exists(dir.join("new.bpix")?)? && !std.sys.Fs.exists(dir.join("b.gif")?)?
+        assert play(mut s, dir, "layer visible 0 off\ngif \"DIRb.gif\"")?.ends_with("b.gif: All layers are hidden.")
+        assert play(mut s, dir, "gif")? == "Script line 1: Usage: gif <file.gif> [options]"
+    }
+}
+
 test "sheets go to the files that were asked for" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
@@ -50,7 +82,7 @@ test "sheets go to the files that were asked for" {
         let text = std.sys.Fs.read_text(dir.join("run.json")?)?
         assert text.contains("\"duration\": 100,") && text.contains("\"duration\": 30,") && text.contains("\"tags\": []")
         // And as Aseprite would write them, with the name of the file that was opened.
-        assert play(mut s, dir, "save \"DIRhero.vkpx\"\nsheet \"DIRlike.png\" --source frames --format json-hash --filename-format \"{title} {frame1}\"")? == ""
+        assert play(mut s, dir, "save \"DIRhero.bpix\"\nsheet \"DIRlike.png\" --source frames --format json-hash --filename-format \"{title} {frame1}\"")? == ""
         let like = std.sys.Fs.read_text(dir.join("like.json")?)?
         assert like.contains("   \"hero 2\": {\n") && like.contains("\"duration\": 30\n") && like.contains("\"image\": \"like.png\",")
         assert with_ending("a.b/cat.png", "_x") == "a.b/cat_x.png"

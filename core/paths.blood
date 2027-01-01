@@ -21,6 +21,14 @@ pub fn stem(name: str) -> str {
 /// A path without its extension.
 pub fn without_ext(path: str) -> str { "${folder(path)}${stem(base_name(path))}" }
 
+pub const PROJECT_EXT: str = "bpix"
+
+/// Whether a file is a project, by its name.
+pub fn is_project(path: str) -> bool { path.lower().ends_with(".$PROJECT_EXT") }
+
+/// Where a project goes when `path` is asked for.
+pub fn project_path(path: str) -> str { if is_project(path) { path.clone() } else { "${without_ext(path)}.$PROJECT_EXT" } }
+
 /// `path` with `.ext` at the end.
 pub fn with_ext(path: str, ext: str) -> str {
     if path.lower().ends_with(".$ext") { path.clone() } else { "$path.$ext" }

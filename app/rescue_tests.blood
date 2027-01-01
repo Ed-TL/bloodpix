@@ -22,7 +22,7 @@ fn dab(mut a: App, x: i64, at: u64) needs { std.sys.Fs, native.Dialogs, native.C
 }
 
 fn copied_pixel(a: App, x: i64) -> pix.Color needs { std.sys.Fs } fails { std.sys.IoError, pix.BadFile } {
-    pix.Project.from_bytes(std.sys.Fs.read("${a.rescue.at}.vkpx")?)?.doc.pixel(x, 4)
+    pix.Project.from_bytes(std.sys.Fs.read("${a.rescue.at}.bpix")?)?.doc.pixel(x, 4)
 }
 
 test "unsaved work is copied in a pause, and the copy goes once everything is saved" {
@@ -31,7 +31,7 @@ test "unsaved work is copied in a pause, and the copy goes once everything is sa
         defer dir.close_quiet()
         let a = editor(1.0)
         a.claim(dir.join("kept")?, "one")
-        let file = "${a.rescue.at}.vkpx"
+        let file = "${a.rescue.at}.bpix"
         turn(mut a, 100u64 * SEC)
         turn(mut a, 200u64 * SEC)
         assert !on_disk(file) && a.copy_due() is .None
@@ -56,7 +56,7 @@ test "unsaved work is copied in a pause, and the copy goes once everything is sa
         turn(mut a, 400u64 * SEC)
         turn(mut a, 402u64 * SEC)
         assert on_disk(file)
-        a.path = .Some(dir.join("cat.vkpx")?)
+        a.path = .Some(dir.join("cat.bpix")?)
         send(mut a, .Save)
         turn(mut a, 403u64 * SEC)
         assert !on_disk(file) && !a.doc.dirty()
@@ -71,7 +71,7 @@ test "without a pause the copy waits for half a minute, and always for the end o
         defer dir.close_quiet()
         let a = editor(1.0)
         a.claim(dir.join("kept")?, "one")
-        let file = "${a.rescue.at}.vkpx"
+        let file = "${a.rescue.at}.bpix"
         for i in 0u64..30u64 {
             dab(mut a, i.to_i64(), (100u64 + i) * SEC)
             assert !on_disk(file)
@@ -114,7 +114,7 @@ test "only copies that no open window has are found, and they come back as unsav
         let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
         defer dir.close_quiet()
         let kept = dir.join("kept")?
-        let (project, png) = (dir.join("cat.vkpx")?, dir.join("cat.png")?)
+        let (project, png) = (dir.join("cat.bpix")?, dir.join("cat.png")?)
         assert find_copies(kept, LATER).is_empty()
         let a = editor(1.0)
         a.path = .Some(project.clone())
@@ -131,12 +131,12 @@ test "only copies that no open window has are found, and they come back as unsav
         assert a.rescue.has && find_copies(kept, LATER).is_empty()
         // The program ends without being closed. The lock goes, and everything else stays.
         a.give_back(false)
-        assert on_disk("$kept/one.vkpx")
+        assert on_disk("$kept/one.bpix")
 
         let b = App.new(pix.Document.new(8, 8))
         b.resize(600.0, 400.0, 1.0)
         b.left_copies = find_copies(kept, LATER)
-        assert b.left_copies.len() == 1u64 && !b.left_copies[0].outdated && b.left_copies[0].title() == "cat.vkpx"
+        assert b.left_copies.len() == 1u64 && !b.left_copies[0].outdated && b.left_copies[0].title() == "cat.bpix"
         b.claim(kept, "two")
         b.offer_copy()
         assert b.dialog is .Rescue { .. } && b.left_copies.is_empty()
@@ -144,12 +144,12 @@ test "only copies that no open window has are found, and they come back as unsav
         send(mut b, .BringBack)
         turn(mut b, 51u64 * SEC)
         assert b.dialog is .Closed && b.doc.w == 40 && b.doc.pixel(3, 4) == b.tools.fg && b.doc.dirty()
-        assert b.path == .Some(project.clone()) && b.export_path == .Some(png) && b.file_name() == "cat.vkpx"
+        assert b.path == .Some(project.clone()) && b.export_path == .Some(png) && b.file_name() == "cat.bpix"
         // It's this window's copy now.
-        assert !on_disk("$kept/one.vkpx") && !on_disk("$kept/one.txt") && on_disk("$kept/two.vkpx") && copied_pixel(b, 3)? == b.tools.fg
+        assert !on_disk("$kept/one.bpix") && !on_disk("$kept/one.txt") && on_disk("$kept/two.bpix") && copied_pixel(b, 3)? == b.tools.fg
         send(mut b, .Save)
         turn(mut b, 52u64 * SEC)
-        assert !b.doc.dirty() && !on_disk("$kept/two.vkpx") && pix.Project.from_bytes(std.sys.Fs.read(project)?)?.doc.pixel(3, 4) == b.tools.fg
+        assert !b.doc.dirty() && !on_disk("$kept/two.bpix") && pix.Project.from_bytes(std.sys.Fs.read(project)?)?.doc.pixel(3, 4) == b.tools.fg
         b.give_back(true)
         assert std.sys.Fs.list(kept)?.is_empty()
     }
@@ -169,10 +169,10 @@ test "a copy that's older than the project doesn't replace it" {
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc, native.Dialogs, FakeClipboard } {
         let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
         defer dir.close_quiet()
-        let (kept, project) = (dir.join("kept")?, dir.join("cat.vkpx")?)
+        let (kept, project) = (dir.join("kept")?, dir.join("cat.bpix")?)
         leave(kept, "one", 3, .Some(project.clone()))
         std.sys.Fs.write_atomic(project, editor(1.0).project_bytes()?)?
-        let made = std.sys.Fs.stat("$kept/one.vkpx")?.modified
+        let made = std.sys.Fs.stat("$kept/one.bpix")?.modified
         // Saved in another window while the question is on the screen.
         std.sys.Fs.set_times(project, .Omit, .At { value: std.time.Timestamp { ns: made.ns - 5_000_000_000 } })?
         let b = App.new(pix.Document.new(8, 8))
@@ -184,7 +184,7 @@ test "a copy that's older than the project doesn't replace it" {
         b.run(.BringBack)
         assert b.path is .None && b.file_name() == "cat" && b.doc.pixel(3, 4) == b.tools.fg
         // This window has no place of its own, so the copy stays, and that's told.
-        assert on_disk("$kept/one.vkpx") && b.notice is .Some(n) && n.bad
+        assert on_disk("$kept/one.bpix") && b.notice is .Some(n) && n.bad
     }
 }
 
@@ -194,9 +194,9 @@ test "a copy never gets the files of another document" {
         defer dir.close_quiet()
         let kept = dir.join("kept")?
         let a = editor(1.0)
-        a.path = .Some("C:/art/cat.vkpx")
+        a.path = .Some("C:/art/cat.bpix")
         a.claim(kept, "one")
-        let (copy, names) = ("$kept/one.vkpx", "$kept/one.txt")
+        let (copy, names) = ("$kept/one.bpix", "$kept/one.txt")
         dab(mut a, 3, 100u64 * SEC)
         turn(mut a, 102u64 * SEC)
         let cat = std.sys.Fs.read(copy)?
@@ -205,23 +205,23 @@ test "a copy never gets the files of another document" {
         turn(mut a, 122u64 * SEC)
         assert std.sys.Fs.read(copy)? != cat
         std.sys.Fs.write_atomic(copy, cat)?
-        assert file_on(names_of(a.rescue.at), 1u64) == .Some("C:/art/cat.vkpx")
+        assert file_on(names_of(a.rescue.at), 1u64) == .Some("C:/art/cat.bpix")
         // The copy can't be removed when another document is opened: here it's a folder with something in it.
         let _ = remove_file(copy)
         std.sys.Fs.make_dir_all("$copy/x")?
-        a.show(pix.Document.new(8, 8), .Some("C:/art/dog.vkpx"))
+        a.show(pix.Document.new(8, 8), .Some("C:/art/dog.bpix"))
         turn(mut a, 130u64 * SEC)
         assert a.rescue.has && !a.doc.dirty()
         dab(mut a, 5, 140u64 * SEC)
         turn(mut a, 170u64 * SEC)
         assert a.rescue.failed && !a.is_copied()
-        assert std.sys.Fs.read_text(names)?.contains("dog.vkpx")
+        assert std.sys.Fs.read_text(names)?.contains("dog.bpix")
         std.sys.Fs.rename(copy, dir.join("aside")?)?
         std.sys.Fs.write_atomic(copy, cat)?
         assert file_on(names_of(a.rescue.at), 1u64) is .None
         // Once it can be written again, everything is in order.
         turn(mut a, 200u64 * SEC)
-        assert a.is_copied() && !a.rescue.failed && file_on(names_of(a.rescue.at), 1u64) == .Some("C:/art/dog.vkpx")
+        assert a.is_copied() && !a.rescue.failed && file_on(names_of(a.rescue.at), 1u64) == .Some("C:/art/dog.bpix")
         a.give_back(true)
         assert std.sys.Fs.list(kept)?.is_empty()
     }
@@ -229,15 +229,15 @@ test "a copy never gets the files of another document" {
 
 test "a file that the program is started with has its whole path" {
     provide { native.Paths } {
-        let whole = native.full_path("cat.vkpx")
+        let whole = native.full_path("cat.bpix")
         if !(std.os.target() is .Windows) {
-            assert whole.ends_with("/cat.vkpx") && whole.starts_with("/") && native.full_path(whole) == whole
-            assert native.full_path("./cat.vkpx") == whole && native.full_path("/usr//./bin/../cat 🐈.vkpx") == "/usr/cat 🐈.vkpx"
-            assert native.full_path("/") == "/" && native.full_path("/none/../cat.vkpx") == "/none/../cat.vkpx"
+            assert whole.ends_with("/cat.bpix") && whole.starts_with("/") && native.full_path(whole) == whole
+            assert native.full_path("./cat.bpix") == whole && native.full_path("/usr//./bin/../cat 🐈.bpix") == "/usr/cat 🐈.bpix"
+            assert native.full_path("/") == "/" && native.full_path("/none/../cat.bpix") == "/none/../cat.bpix"
             return
         }
-        assert whole.ends_with("\\cat.vkpx") && whole.byte(1u64) == 58u8 && native.full_path(whole) == whole
-        assert native.full_path("C:/art/../pets/cat.vkpx") == "C:\\pets\\cat.vkpx"
+        assert whole.ends_with("\\cat.bpix") && whole.byte(1u64) == 58u8 && native.full_path(whole) == whole
+        assert native.full_path("C:/art/../pets/cat.bpix") == "C:\\pets\\cat.bpix"
     }
 }
 
@@ -247,21 +247,21 @@ test "copies are offered one after another, and one that's damaged changes nothi
         defer dir.close_quiet()
         let kept = dir.join("kept")?
         for (name, x) in [("one", 1i64), ("two", 2i64), ("three", 3i64)] { leave(kept, name, x, .None) }
-        std.sys.Fs.write_atomic("$kept/three.vkpx", std.bytes.of_str("not a project"))?
+        std.sys.Fs.write_atomic("$kept/three.bpix", std.bytes.of_str("not a project"))?
         // Places without a copy go in time, and so does what was only half written. The lock of a copy keeps its names.
-        for name in ["four.lock", "four.txt", "one.lock", ".one.vkpx.blood-tmp-1-1"] { std.sys.Fs.write_atomic("$kept/$name", [])? }
+        for name in ["four.lock", "four.txt", "one.lock", ".one.bpix.blood-tmp-1-1"] { std.sys.Fs.write_atomic("$kept/$name", [])? }
         let now = std.sys.Fs.stat("$kept/four.lock")?.modified.ns
         assert find_copies(kept, now + 5_000_000_000).len() == 3u64 && on_disk("$kept/four.lock")
         let a = App.new(pix.Document.new(8, 8))
         a.left_copies = find_copies(kept, now + 180_000_000_000)
-        assert !on_disk("$kept/four.txt") && !on_disk("$kept/.one.vkpx.blood-tmp-1-1") && on_disk("$kept/one.txt")
+        assert !on_disk("$kept/four.txt") && !on_disk("$kept/.one.bpix.blood-tmp-1-1") && on_disk("$kept/one.txt")
         assert a.left_copies.len() == 3u64 && !on_disk("$kept/four.lock") && a.left_copies[0].minutes == 3
         for i in 1u64..3u64 { assert a.left_copies[i - 1u64].made >= a.left_copies[i].made }
         a.offer_copy()
         let gone = ""
         if a.dialog is .Rescue { found } { gone = found.at.clone() }
         a.run(.DropCopy)
-        assert gone != "" && !on_disk("$gone.vkpx") && !on_disk("$gone.txt") && a.dialog is .Rescue { .. } && a.left_copies.len() == 1u64
+        assert gone != "" && !on_disk("$gone.bpix") && !on_disk("$gone.txt") && a.dialog is .Rescue { .. } && a.left_copies.len() == 1u64
         // Not now: it's still there the next time.
         send(mut a, .CloseDialog)
         assert a.dialog is .Closed && find_copies(kept, now).len() == 2u64
@@ -304,8 +304,8 @@ test "work goes on when no copy can be made, and that's told once" {
 }
 
 test "the question about a copy says what it is, and its buttons work" {
-    let found = Found { at: "x", path: .Some("C:/art/cat.vkpx"), made: 0, minutes: 5 }
-    assert found.title() == "cat.vkpx" && (Found { at: "x", import_path: .Some("C:\\dog.png"), made: 0 }).title() == "dog" && (Found { at: "x", made: 0 }).title() == ""
+    let found = Found { at: "x", path: .Some("C:/art/cat.bpix"), made: 0, minutes: 5 }
+    assert found.title() == "cat.bpix" && (Found { at: "x", import_path: .Some("C:\\dog.png"), made: 0 }).title() == "dog" && (Found { at: "x", made: 0 }).title() == ""
     for (minutes, want) in [(0i64, "less than a minute ago"), (1, "a minute ago"), (59, "59 minutes ago"), (60, "an hour ago"), (150, "2 hours ago"), (2880, "2 days ago")] {
         assert (Found { at: "x", made: 0, minutes }).age() == want
     }

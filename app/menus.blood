@@ -82,6 +82,7 @@ fn english_groups(a: App) -> Vec<Vec<MenuItem>> {
                 MenuItem { label: "Export PNG", keys: "Ctrl+E", msg: .Export },
                 MenuItem { label: "Export PNG as…", keys: "Ctrl+Shift+E", msg: .ExportAs },
                 MenuItem { label: "Export sprite sheet…", msg: .OpenSheet },
+                MenuItem { label: "Export GIF…", msg: .OpenGif },
             ],
             [MenuItem { label: "Quit", keys: "Ctrl+Q", msg: .Ask { next: .Quit } }],
         ]
@@ -307,6 +308,7 @@ fn dialog_layer(mut v: ui.View<Msg>, a: App) {
         .Tune { tune: .Outline { how }, .. } => outline_card(mut v, a, how)
         .Tune { tune, .. } => tune_card(mut v, a, tune)
         .Reduce { how, .. } => reduce_card(mut v, a, how)
+        .Gif => gif_card(mut v, a)
         .Sheet => sheet_card(mut v, a)
         .Replace { files, .. } => {
             sheet_card(mut v, a)

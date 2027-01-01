@@ -1,6 +1,6 @@
 /// Copies of unsaved work, so that it can be brought back if the program ends without being closed.
 ///
-/// Each window keeps one in a folder they share: `NAME.vkpx` is the project as it is now, `NAME.txt` has the files that it
+/// Each window keeps one in a folder they share: `NAME.bpix` is the project as it is now, `NAME.txt` has the files that it
 /// belongs to, and `NAME.lock` stays locked for as long as the window is open. The lock goes with the program, however that
 /// ends, so a copy whose lock is free was left behind.
 namespace bloodpix
@@ -103,7 +103,7 @@ fn App.make_copy(mut a: App) needs { std.sys.Fs } {
     let sums = if a.rescue.has && a.rescue.names == names { "$sum ${a.rescue.sum}" } else { sum.clone() }
     let _ = try {
         std.sys.Fs.write_durable("${a.rescue.at}.txt", std.bytes.of_str("$sums\n$names"), .Stable)?
-        std.sys.Fs.write_durable("${a.rescue.at}.vkpx", bytes, .Stable)?
+        std.sys.Fs.write_durable("${a.rescue.at}.bpix", bytes, .Stable)?
     } catch { _ => return a.copy_failed("The disk may be full.") }
     a.rescue.has = true
     a.rescue.revision = .Some(a.doc.revision)
@@ -126,7 +126,7 @@ fn App.drop_copy(mut a: App) needs { std.sys.Fs } { if a.rescue.has && remove_co
 
 /// Removes a copy, and then its names. False if it's still there.
 fn remove_copy(at: str) -> bool needs { std.sys.Fs } {
-    if !remove_file("$at.vkpx") { return false }
+    if !remove_file("$at.bpix") { return false }
     let _ = remove_file("$at.txt")
     true
 }
@@ -179,7 +179,7 @@ fn is_left(at: str) -> bool needs { std.sys.Fs } {
 /// Clears away a place that was left without a copy. Holding its lock, nobody can be making one there.
 fn clear_place(at: str) needs { std.sys.Fs } {
     let lock = try { std.sys.Fs.open("$at.lock", .ReadWrite)? } catch { _ => return }
-    let bare = try { std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?; !std.sys.Fs.exists("$at.vkpx")? } catch { _ => false }
+    let bare = try { std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?; !std.sys.Fs.exists("$at.bpix")? } catch { _ => false }
     if bare { let _ = remove_file("$at.txt") }
     close_lock(move lock)
     if bare { let _ = remove_file("$at.lock") }
@@ -197,8 +197,8 @@ fn find_copies(dir: str, now: i64) -> Vec<Found> needs { std.sys.Fs } {
             // The program ended while it was writing.
             if e.name.contains(".blood-tmp-") { let _ = remove_file("$dir/${e.name}") }
         }
-        if !e.name.ends_with(".vkpx") || !is_left(at) { continue }
-        let made = try { std.sys.Fs.stat("$at.vkpx")?.modified.ns } catch { _ => continue }
+        if !e.name.ends_with(".bpix") || !is_left(at) { continue }
+        let made = try { std.sys.Fs.stat("$at.bpix")?.modified.ns } catch { _ => continue }
         let lines = names_of(at)
         let path = file_on(lines, 1u64)
         let outdated = if path is .Some(p) { is_newer(p, made) != .Some(false) } else { false }
@@ -213,7 +213,7 @@ fn file_on(lines: [str], i: u64) -> Option<str> { if i < lines.len && lines[i] !
 /// The lines of the text beside a copy: checksums, and then the files. None if they aren't this copy's.
 fn names_of(at: str) -> Vec<str> needs { std.sys.Fs } {
     let lines = try { std.sys.Fs.read_text("$at.txt")? } catch { _ => "" }.split("\n")
-    let sum = try { checksum(std.sys.Fs.read_regular_bounded("$at.vkpx", pix.MAX_FILE_BYTES)?) } catch { _ => return [] }
+    let sum = try { checksum(std.sys.Fs.read_regular_bounded("$at.bpix", pix.MAX_FILE_BYTES)?) } catch { _ => return [] }
     if lines.len() > 0u64 { for s in lines[0].split(" ") { if s == sum { return lines } } }
     []
 }
@@ -246,7 +246,7 @@ pub fn App.offer_copy(mut a: App) {
 
 /// Opens a copy as unsaved work, which becomes this window's.
 fn App.bring_back(mut a: App, f: Found) needs { std.sys.Fs } {
-    let bytes = try { std.sys.Fs.read_regular_bounded("${f.at}.vkpx", pix.MAX_FILE_BYTES)? } catch { _ => return a.say(a.tr("The copy can't be read. Another window may have it already."), true) }
+    let bytes = try { std.sys.Fs.read_regular_bounded("${f.at}.bpix", pix.MAX_FILE_BYTES)? } catch { _ => return a.say(a.tr("The copy can't be read. Another window may have it already."), true) }
     let p = try { pix.Project.from_bytes(bytes)? } catch { e => return a.say("${a.tr("The copy didn't open.")} ${a.tr(e.why)}", true) }
     a.show_project(move p, "")
     // Saving mustn't replace a newer file without asking, and one can have been written since the copy was found. The image

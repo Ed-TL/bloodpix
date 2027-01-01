@@ -552,7 +552,31 @@ pub fn Document.info_text(d: Document, f: Facts) -> str {
     std.text.join(out, "\n")
 }
 
-// ---- Sprite sheets
+// ---- GIFs and sprite sheets
+
+/// Reads the options of the `gif` command from word `from` on.
+pub fn Document.gif_asked(d: Document, words: [str], from: u64) -> Giffing fails { Refused } {
+    let how = Giffing {}
+    let i = from
+    while i < words.len {
+        let flag = words[i].lower()
+        i += 1u64
+        if flag == "--once" {
+            how.once = true
+            continue
+        }
+        if flag != "--tag" && flag != "--scale" { fail Refused { why: "Unknown gif option ${words[i - 1u64]}." } }
+        if i >= words.len { fail Refused { why: "Missing value for $flag." } }
+        let next = words[i]
+        i += 1u64
+        if flag == "--scale" { how.scale = count_in(next, 1, MOST_GIF_SCALE, "scale")? } else {
+            how.tag = .None
+            for k in 0u64..d.tags.len() { if how.tag is .None && d.tags[k].name == next { how.tag = .Some(k) } }
+            if how.tag is .None { fail Refused { why: "There is no tag called $next." } }
+        }
+    }
+    how
+}
 
 /// How a command wants its sheets. The JSON files go next to the images unless `json` says where.
 pub struct SheetOrder { how: Sheeting = Sheeting {}, json: Option<str> = .None, writes_json: bool = true, form: SheetForm = .Own, names: str = PLAIN_NAMES }

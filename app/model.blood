@@ -23,6 +23,8 @@ pub enum Dialog {
     Tune { tune: pix.Tune, one: str, two: str }
     /// A new palette, which the canvas shows on the active layer all the while. `colors` is how many it may have, as it's typed.
     Reduce { how: pix.Reduce, colors: str }
+    /// What goes to an animated GIF.
+    Gif
     /// The sprite sheet, which the canvas shows instead of the image.
     Sheet
     /// Files that are there already where the sheet would go as `path`.
@@ -40,7 +42,7 @@ pub enum Dialog {
 
 /// Work for the main loop, which has the window and the disk.
 @derive(Eq, Show)
-pub enum Job { Open, OpenRecent { path: str }, ForgetRecent, Save { ask: bool }, Export { ask: bool }, LoadPalette, SavePalette, Paste { outside: bool }, SizeNew, BringBack, DropCopy, ExportSheet, Quit }
+pub enum Job { Open, OpenRecent { path: str }, ForgetRecent, Save { ask: bool }, Export { ask: bool }, LoadPalette, SavePalette, Paste { outside: bool }, SizeNew, BringBack, DropCopy, ExportGif, ExportSheet, Quit }
 
 /// A short message over the canvas.
 @derive(Eq, Show)
@@ -186,6 +188,10 @@ pub struct App {
     /// The copy of the unsaved work, and those that were left behind and haven't been asked about.
     rescue: Rescue = Rescue {}
     left_copies: Vec<Found> = []
+    /// How GIFs are made. Then where this image's GIF went last, and which tag of it that was.
+    giffing: pix.Giffing = pix.Giffing {}
+    gif_path: Option<str> = .None
+    gif_tag: Option<u64> = .None
     /// How sprite sheets are made, apart from the grid of their frames, and whether a JSON file goes with each.
     sheeting: pix.Sheeting = pix.Sheeting {}
     /// Whether this image's sheet is made of the frames of its animation, if it has one, and not of what `sheeting` says.
@@ -389,6 +395,11 @@ pub enum Msg {
     StepColors { by: i64 }
     SetDither { dither: pix.Dither }
     ApplyReduce
+    /// Opens the card for exporting a GIF.
+    OpenGif
+    /// `done` once the slider is let go or a choice is made.
+    SetGif { how: pix.Giffing, done: bool }
+    ExportGif
     /// Opens the card for exporting a sprite sheet.
     OpenSheet
     SetSheeting { how: pix.Sheeting }
@@ -477,6 +488,8 @@ pub fn App.show(mut a: App, move doc: pix.Document, path: Option<str>) {
     a.path = path.clone()
     a.export_path = .None
     a.import_path = .None
+    a.giffing.tag = .None
+    a.gif_path = .None
     a.sheet_moves = true
     a.sheet_path = .None
     a.sheet_files.clear()
@@ -1153,7 +1166,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .AtNumber { part } => a.numbers_at = part
         .BackToNumber => a.numbers_ready = false
         .GoRound { back } => {
-            if back { cmds.focus(a.card_end_id()) } else if a.dialog is .Sheet { cmds.focus(sheet_start_id()) } else if a.dialog is .Tiles { cmds.focus(tiles_start_id()) } else if a.dialog is .Onion { cmds.focus(onion_start_id()) } else if a.is_recoloring() { cmds.focus(recolor_start_id()) } else {
+            if back { cmds.focus(a.card_end_id()) } else if a.dialog is .Sheet { cmds.focus(sheet_start_id()) } else if a.dialog is .Tiles { cmds.focus(tiles_start_id()) } else if a.dialog is .Onion { cmds.focus(onion_start_id()) } else if a.dialog is .Gif { cmds.focus(a.gif_start_id()) } else if a.is_recoloring() { cmds.focus(recolor_start_id()) } else {
                 a.numbers_at = .First
                 a.numbers_ready = false
             }
@@ -1170,6 +1183,20 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.apply_reduce()
             cmds.focus(canvas_id())
         }
+        .OpenGif => {
+            if !a.tools.active() && !a.is_typing() {
+                a.dialog = .Gif
+                let how = a.giffing
+                a.set_gif(how)
+                cmds.focus(a.card_end_id())
+            }
+        }
+        // Enter exports then.
+        .SetGif { how, done } => {
+            a.set_gif(how)
+            if done { cmds.focus(a.card_end_id()) }
+        }
+        .ExportGif => { if a.dialog is .Gif && a.doc.gif_fault(a.giffing) is .None { a.job = .Some(.ExportGif) } }
         .OpenSheet => {
             a.open_sheet()
             if a.sheet.open { cmds.focus(a.card_end_id()) }

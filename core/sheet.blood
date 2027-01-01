@@ -559,7 +559,7 @@ pub fn Sheets.endings(s: Sheets) -> Vec<str> {
 }
 
 /// `name` with `_` for spaces and what file names can't have.
-fn file_part(name: str) -> str {
+pub fn file_part(name: str) -> str {
     let out: Vec<u8> = []
     for i in 0u64..name.len() {
         let c = name.byte(i)

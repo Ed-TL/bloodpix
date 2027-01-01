@@ -9,7 +9,7 @@
 #include <commdlg.h>
 #include <objbase.h>
 
-enum { ASK_OPEN = 0, ASK_PROJECT = 1, ASK_PNG = 2 };
+enum { ASK_OPEN = 0, ASK_PROJECT = 1, ASK_PNG = 2, ASK_GIF = 3 };
 
 // `kinds` has the name and the pattern of each kind of file, as `lpstrFilter` does.
 // `path` holds the suggested name, and gets the chosen path. Returns 1 if a file was chosen, 0 if not, -1 if the dialog failed.
@@ -27,7 +27,7 @@ int32_t native_ask_file(int32_t what, const uint16_t *title, const uint16_t *kin
     if (what == ASK_OPEN) {
         ask.Flags |= OFN_FILEMUSTEXIST;
     } else {
-        ask.lpstrDefExt = what == ASK_PROJECT ? L"vkpx" : L"png";
+        ask.lpstrDefExt = what == ASK_PROJECT ? L"bpix" : what == ASK_GIF ? L"gif" : L"png";
         ask.Flags |= OFN_OVERWRITEPROMPT;
     }
     HRESULT com = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
