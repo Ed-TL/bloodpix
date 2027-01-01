@@ -33,7 +33,7 @@ wgpu-native goes into the program, so `build/bloodpix` runs without it. It needs
 - Images on the clipboard need `ext-data-control-v1` or `wlr-data-control` from the desktop. GNOME and X11 have neither, and there
   the editor only pastes its own copies. What was copied is gone when the editor closes, unless the desktop keeps it.
 - `--control-pipe name` makes the socket `$XDG_RUNTIME_DIR/name.sock`.
-- `ui` doesn't tell when a key comes up on Linux in Blood 0.0.28. So Space turns panning on, and Space, Escape or choosing a tool
+- `ui` doesn't tell when a key comes up on Linux in Blood 0.0.30. So Space turns panning on, and Space, Escape or choosing a tool
   turns it off.
 - `ui` has no external image slots and can't read a window back on Linux in Blood 0.0.28. So the canvas is an ordinary image, and
   `screenshot` draws the window once more off the screen.

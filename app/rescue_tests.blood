@@ -26,7 +26,7 @@ fn copied_pixel(a: App, x: i64) -> pix.Color needs { std.sys.Fs } fails { std.sy
 }
 
 test "unsaved work is copied in a pause, and the copy goes once everything is saved" {
-    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, native.Dialogs, FakeClipboard } {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc, native.Dialogs, FakeClipboard } {
         let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
         defer dir.close_quiet()
         let a = editor(1.0)
@@ -66,7 +66,7 @@ test "unsaved work is copied in a pause, and the copy goes once everything is sa
 }
 
 test "without a pause the copy waits for half a minute, and always for the end of what's going on" {
-    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, native.Dialogs, FakeClipboard } {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc, native.Dialogs, FakeClipboard } {
         let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
         defer dir.close_quiet()
         let a = editor(1.0)
@@ -110,7 +110,7 @@ test "large projects are copied less often" {
 }
 
 test "only copies that no open window has are found, and they come back as unsaved work" {
-    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, native.Dialogs, FakeClipboard } {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc, native.Dialogs, FakeClipboard } {
         let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
         defer dir.close_quiet()
         let kept = dir.join("kept")?
@@ -156,7 +156,7 @@ test "only copies that no open window has are found, and they come back as unsav
 }
 
 /// Leaves a copy behind, as a window with a painted pixel at `x` that ends.
-fn leave(kept: str, name: str, x: i64, path: Option<str>) needs { std.sys.Fs, native.Dialogs, native.Clipboard } {
+fn leave(kept: str, name: str, x: i64, path: Option<str>) needs { std.sys.Fs, std.os.Libc, native.Dialogs, native.Clipboard } {
     let a = editor(1.0)
     a.path = path.clone()
     a.claim(kept, name)
@@ -166,7 +166,7 @@ fn leave(kept: str, name: str, x: i64, path: Option<str>) needs { std.sys.Fs, na
 }
 
 test "a copy that's older than the project doesn't replace it" {
-    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, native.Dialogs, FakeClipboard } {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc, native.Dialogs, FakeClipboard } {
         let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
         defer dir.close_quiet()
         let (kept, project) = (dir.join("kept")?, dir.join("cat.vkpx")?)
@@ -189,7 +189,7 @@ test "a copy that's older than the project doesn't replace it" {
 }
 
 test "a copy never gets the files of another document" {
-    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, native.Dialogs, FakeClipboard } {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc, native.Dialogs, FakeClipboard } {
         let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
         defer dir.close_quiet()
         let kept = dir.join("kept")?
@@ -242,7 +242,7 @@ test "a file that the program is started with has its whole path" {
 }
 
 test "copies are offered one after another, and one that's damaged changes nothing" {
-    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, native.Dialogs, FakeClipboard } {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc, native.Dialogs, FakeClipboard } {
         let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
         defer dir.close_quiet()
         let kept = dir.join("kept")?

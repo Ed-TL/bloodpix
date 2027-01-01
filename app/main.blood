@@ -154,7 +154,7 @@ fn homes() -> Option<(str, str)> needs { std.sys.Env } {
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let a = App.new(pix.Document.new(320, 240))
     let start = start_from(std.os.args())
-    provide { ui.WindowHost, native.Dialogs, native.Paths, native.Pipe, native.Windows, native.Languages, native.ClipboardCalls, native.Clipboard.System } {
+    provide { ui.WindowHost, native.Dialogs, native.Paths, native.Pipe, native.Windows, native.Languages, native.ClipboardCalls, native.Clipboard.System, std.os.Libc } {
         let home = homes()
         // Before anything is said.
         a.system_finnish = native.speaks_finnish()

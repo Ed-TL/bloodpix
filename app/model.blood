@@ -552,7 +552,7 @@ fn App.spot(a: App, x: f64, y: f64) -> pix.Spot { pix.Spot { x: (x - a.view.at.x
 /// The tool that a press would use now. Alt means something else to the transform tool.
 pub fn App.tool_now(a: App) -> pix.Tool { if a.alt && !a.tools.active() && a.tools.tool != .Transform { .Picker } else { a.tools.tool } }
 
-/// Whether `ui` tells when a key comes up. It doesn't on Linux in Blood 0.0.28.
+/// Whether `ui` tells when a key comes up. It doesn't on Linux in Blood 0.0.30.
 fn key_ups() -> bool { !(std.os.target() is .Linux) }
 
 fn App.stop_gesture(mut a: App) {

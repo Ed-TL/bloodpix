@@ -159,7 +159,7 @@ fn App.claim(mut a: App, dir: str, name: str) needs { std.sys.Fs } {
 fn close_lock(move lock: std.os.Fd) needs { std.sys.Fs } { try { std.sys.Fs.close(move lock)? } catch { _ => () } }
 
 /// Gives the place back. The copy stays unless `closed`, which is when the user has seen to the unsaved work.
-fn App.give_back(mut a: App, closed: bool) needs { std.sys.Fs } {
+fn App.give_back(mut a: App, closed: bool) needs { std.sys.Fs, std.os.Libc } {
     if closed { a.drop_copy() }
     let .Some(raw) = std.mem.take(mut a.rescue.lock) else { return }
     close_lock(std.os.from_raw(raw))
