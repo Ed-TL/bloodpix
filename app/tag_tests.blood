@@ -328,7 +328,7 @@ test "the pointer shows where a tag can be dragged, and no longer once it has le
         scene.input_with(mut a, .Move { x: p.0, y: p.1 }, paint, act)
         assert a.pointer_shape() == shape
     }
-    assert a.tip is .Some(t) && t.text == "a: frames 4 to 6" && t.keys == "Double-click to change"
+    assert a.tip is .Some(t) && t.text == "a: frames 4 to 6" && t.keys == "Click: Enter plays this. Double-click: change"
     scene.input_with(mut a, .Move { x: 450.0, y: 300.0 }, paint, act)
     assert a.pointer_shape() == .Default && a.tip is .None
     // Also if the tag goes from under it.
@@ -426,11 +426,117 @@ test "new tags get names and colours that differ, as long as there's room for mo
         send(mut a, .ApplyTag)
         assert a.doc.tags[i].name == "Tag ${i + 1u64}" && a.doc.tags[i].color == TAG_COLORS[i % 8u64]
     }
-    // More than there are rows for can't be seen, and the card says so.
-    assert a.strip.tags.len() == TAG_ROWS
+    // The timeline doesn't get any higher, but the last one is in view.
+    assert a.strip.tags.len() == 10u64 && a.strip.tags_above == 5u64 && a.strip_h() == TIMELINE_H + TAG_ROWS.to_f32() * TAG_H
     a.doc.tags = Vec.filled<pix.Tag>(pix.MOST_TAGS, pix.Tag { name: "a", from: 0u64, to: 0u64 })
     send(mut a, .NewTag)
     assert a.dialog is .Closed && said(mut a) == "An image can have at most 1000 tags."
+}
+
+/// An animation with many tags on one frame, which is shown.
+fn crowded() -> App {
+    let a = animated(1u64, 35u64)
+    a.doc.tags = [
+        pix.Tag { name: "Idle", from: 0u64, to: 4u64 }, pix.Tag { name: "Run", from: 5u64, to: 14u64 }, pix.Tag { name: "Test", from: 5u64, to: 8u64 }, pix.Tag { name: "Tag 20", from: 7u64, to: 10u64 },
+        pix.Tag { name: "Tag 21", from: 8u64, to: 9u64 }, pix.Tag { name: "Tag 22", from: 8u64, to: 9u64 },
+    ]
+    a.settle()
+    send(mut a, .PressCel { frame: 8u64, layer: .None })
+    a
+}
+
+test "the tag that was clicked is the one that plays" {
+    let a = crowded()
+    let sh = ui.FakeShell {}
+    let scene = open_scene(mut a, mut sh, 900.0, 640.0)
+    let clock: u64 = 1_000
+    a.tick(1_000_000u64)
+    for (row, x, want) in [(0u64, 12.5f32, 1u64), (1u64, 6.5f32, 2u64), (2u64, 8.5f32, 3u64), (3u64, 8.9f32, 4u64), (4u64, 8.9f32, 5u64), (0u64, 2.5f32, 0u64)] {
+        press_at(mut scene, mut a, mut sh, tag_place(scene, x, row))
+        let t = a.doc.tags[want].clone()
+        assert a.doc.frame == t.from && a.lit_tag() == .Some(want)
+        press_key(mut scene, mut a, mut sh, .Enter)
+        // It stays brighter all the way, also over the frames of others.
+        for i in 0u64..12u64 {
+            a.tick((clock + i * 100u64) * 1_000_000u64)
+            assert a.doc.frame == t.from + i % (t.to - t.from + 1u64) && a.lit_tag() == .Some(want)
+        }
+        clock += 3_000u64
+        press_key(mut scene, mut a, mut sh, .Enter)
+        assert a.playing is .None && a.doc.frame == t.from
+    }
+    // From any of its frames, until another one is clicked.
+    send(mut a, .PressTag { tag: 1u64 })
+    for (frame, want) in [(8u64, 1u64), (20u64, 99u64), (2u64, 0u64), (9u64, 1u64)] {
+        send(mut a, .PressCel { frame, layer: .None })
+        assert (a.lit_tag() ?? 99u64) == want
+    }
+    scene.close()
+}
+
+test "a tag that's made, changed or dragged plays next, and always shows" {
+    let a = crowded()
+    // Nobody has picked any yet.
+    assert a.lit_tag() == .Some(4u64) && a.strip.tags_above == 0u64
+    let sh = ui.FakeShell {}
+    let scene = open_scene(mut a, mut sh, 900.0, 640.0)
+    let canvas = scene.rect_of(canvas_id()) ?? ui.Rect.zero()
+    let boxes = strip_id().child("tags").child("all").child("rows")
+    // One frame, which makes a sixth row.
+    ui.dispatch_with(mut scene, mut a, .NewTag, paint, act)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    for made in [false, true] {
+        assert a.strip.tags.len() == 6u64 && a.strip.tags_above == 1u64 && a.lit_tag() == .Some(6u64)
+        assert scene.rect_of(boxes.index(4u64).index(6u64).child("box")) is .Some(_) && (scene.rect_of(canvas_id()) ?? ui.Rect.zero()).h == canvas.h
+        if !made { press_key(mut scene, mut a, mut sh, .Enter) }
+    }
+    press_key(mut scene, mut a, mut sh, .Enter)
+    assert a.playing is .None && said(mut a) == "Tag 7 has only one frame. Shift+Enter plays all of them."
+    // The wheel goes to the first row and back. Sideways it goes along the frames.
+    let p = tag_place(scene, 8.5, 2u64)
+    scene.input_with(mut a, .Move { x: p.0, y: p.1 }, paint, act)
+    for (steps, above) in [(1.0f32, 0u64), (5.0f32, 0u64), (-1.0f32, 1u64), (-5.0f32, 1u64), (1.0f32, 0u64)] {
+        send(mut a, .TurnTags { steps })
+        assert a.strip.tags_above == above && a.strip.first == 0u64
+    }
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    assert a.tag_under(12.5 * CEL_W, 1.0) == .Some(1u64) && a.tag_under(8.5 * CEL_W, TAG_H * 4.5) == .Some(5u64)
+    scene.input_with(mut a, .Wheel { x: p.0, y: p.1, dy: 60.0 }, paint, act)
+    assert a.strip.tags_above == 1u64 && a.strip.first == 0u64
+    scene.input_with(mut a, .Wheel { x: p.0, y: p.1, dx: 60.0, dy: 0.0 }, paint, act)
+    assert a.strip.tags_above == 1u64 && a.strip.first > 0u64
+    send(mut a, .TurnStrip { steps: 20.0, names: false })
+    // The whole animation doesn't move the rows about, and the card picks its tag.
+    send(mut a, .TurnTags { steps: 1.0 })
+    send(mut a, .PlayAll)
+    for i in 0u64..40u64 {
+        a.tick((9_000u64 + i * 100u64) * 1_000_000u64)
+        assert a.strip.tags_above == 0u64
+    }
+    send(mut a, .PlayAll)
+    send(mut a, .OpenTag { tag: .Some(2u64) })
+    assert a.lit_tag() == .Some(2u64)
+    send(mut a, .CloseDialog)
+    assert a.lit_tag() == .Some(6u64)
+    send(mut a, .OpenTag { tag: .Some(2u64) })
+    send(mut a, .ApplyTag)
+    assert a.lit_tag() == .Some(2u64)
+    send(mut a, .GrabTag { tag: 3u64, last: true })
+    send(mut a, .PullTag { to: 12u64, done: true })
+    assert a.lit_tag() == .Some(3u64) && a.doc.tags[3].to == 12u64
+    // Another tag that goes or comes back gives it another number, but that doesn't undo the scrolling.
+    send(mut a, .PressTag { tag: 1u64 })
+    send(mut a, .TurnTags { steps: -1.0 })
+    assert a.doc.delete_tag(0u64)
+    a.settle()
+    assert a.lit_tag() == .Some(0u64) && a.strip.tags_above == 1u64
+    send(mut a, .Undo)
+    assert a.lit_tag() == .Some(1u64) && a.strip.tags_above == 1u64
+    // With a tag less they all fit again.
+    assert a.doc.delete_tag(6u64)
+    a.settle()
+    assert a.strip.tags.len() == 5u64 && a.strip.tags_above == 0u64
+    scene.close()
 }
 
 test "the timeline's buttons fit in the smallest window" {

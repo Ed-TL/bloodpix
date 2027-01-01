@@ -177,8 +177,8 @@ test "tags are in rows above the frames that have them" {
         pix.Tag { name: "deeper", from: 3u64, to: 3u64 }, pix.Tag { name: "end", from: 4u64, to: 9u64 },
     ])
     assert rows == [[2u64], [1u64, 0u64, 5u64], [3u64], [4u64]] && tag_rows([]).is_empty()
-    // There's room for only so many of one frame.
-    assert tag_rows(Vec.filled<pix.Tag>(9u64, pix.Tag { name: "a", from: 0u64, to: 0u64 })).len() == TAG_ROWS
+    // None is left out.
+    assert tag_rows(Vec.filled<pix.Tag>(9u64, pix.Tag { name: "a", from: 0u64, to: 0u64 })).len() == 9u64
 
     let a = animated(2u64, 40u64)
     a.doc.tags = [pix.Tag { name: "Idle", from: 0u64, to: 4u64, color: pix.Color { bits: 0xff3366ccu32 } }, pix.Tag { name: "A long name for only one frame", from: 5u64, to: 5u64 }, pix.Tag { name: "Run", from: 6u64, to: 39u64 }, pix.Tag { name: "Step", from: 8u64, to: 9u64 }]

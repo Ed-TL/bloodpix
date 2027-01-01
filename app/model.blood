@@ -328,6 +328,8 @@ pub enum Msg {
     StretchCels { frame: u64, layer: Option<u64> }
     /// Shows where a tag starts.
     PressTag { tag: u64 }
+    /// The wheel over the tags, when there are more rows of them than show.
+    TurnTags { steps: f32 }
     /// Takes hold of an end of a tag: the first one, or the `last`.
     GrabTag { tag: u64, last: bool }
     PullTag { to: u64, done: bool }
@@ -1128,6 +1130,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             cmds.focus(canvas_id())
         }
         .TurnStrip { steps, names } => a.turn_strip(steps, names)
+        .TurnTags { steps } => a.turn_tags(steps)
         .ToggleTimeline => {
             a.strip.open = !a.strip.open
             a.tip = .None
@@ -1390,9 +1393,9 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.open_tip(move text, move keys, x, y, below)
         }
         .HoverTag { tag, end, x, y } => if tag < a.doc.tags.len() {
-            a.strip.told = .Some((tag, a.strip.first))
+            a.strip.told = .Some((tag, a.strip.first, a.strip.tags_above))
             a.strip.on_end = end
-            a.open_tip(a.tag_text(tag), a.tr("Double-click to change"), x, y, true)
+            a.open_tip(a.tag_text(tag), a.tr("Click: Enter plays this. Double-click: change"), x, y, true)
         }
         .Unhover => {
             a.tip = .None

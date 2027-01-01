@@ -53,6 +53,8 @@ pub struct Document {
     /// The shown frame.
     frame: u64 = 0u64
     tags: Vec<Tag> = []
+    /// The tag that plays where a frame has several. It isn't saved, and picking one is no undo step.
+    picked: Option<u64> = .None
     palette: Vec<Color>
     history: History = History {}
     /// What edits are limited to, unless it's empty. It isn't saved, and changing it is no undo step.
@@ -873,7 +875,9 @@ fn Document.apply(mut d: Document, move action: Action, undo: bool) -> Action {
         }
         .FramePresence { at, adds, before, after, held, tags } => {
             let kept: Option<HeldFrame> = .None
-            let other = std.mem.replace(mut d.tags, move tags)
+            // The tags that come or go with the frame are those that have nothing else.
+            let alone = lone_tags(if tags.len() > d.tags.len() { tags } else { d.tags }, at)
+            let other = d.trade_tags(move tags, alone)
             d.park()
             if adds == undo {
                 kept = .Some(d.cut_frame(at))
@@ -885,7 +889,7 @@ fn Document.apply(mut d: Document, move action: Action, undo: bool) -> Action {
             .FramePresence { at, adds, before, after, held: move kept, tags: move other }
         }
         .FrameMove { from, to, tags } => {
-            let other = std.mem.replace(mut d.tags, move tags)
+            let other = d.trade_tags(move tags, [])
             if undo { d.shift_frame(to, from) } else { d.shift_frame(from, to) }
             .FrameMove { from, to, tags: move other }
         }
@@ -898,10 +902,10 @@ fn Document.apply(mut d: Document, move action: Action, undo: bool) -> Action {
             d.revision += 1u64
             .Times { before: move before, after: move after }
         }
-        .Tags { held } => {
-            let other = std.mem.replace(mut d.tags, move held)
+        .Tags { held, at } => {
+            let other = d.trade_tags(move held, [at])
             d.revision += 1u64
-            .Tags { held: move other }
+            .Tags { held: move other, at }
         }
         .Many { parts } => {
             let done = Vec.with_capacity<Action>(parts.len())

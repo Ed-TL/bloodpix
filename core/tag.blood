@@ -18,17 +18,26 @@ pub struct Tag { name: str, from: u64, to: u64, way: Way = .Forward, times: u16 
 
 pub fn Tag.has(t: Tag, at: u64) -> bool { at >= t.from && at <= t.to }
 
-/// The tag that frame `at` has, and the shortest of them if it has several.
+/// The tag that plays from frame `at`, if it has any: the one that was picked, or else the shortest. One frame alone has nothing to
+/// play, so such a tag comes after the others.
 pub fn Document.tag_at(d: Document, at: u64) -> Option<u64> {
+    if d.picked is .Some(k) && k < d.tags.len() && d.tags[k].has(at) { return .Some(k) }
     let found: Option<u64> = .None
     for i in 0u64..d.tags.len() {
         let t = d.tags[i]
         if !t.has(at) { continue }
-        let shorter = if found is .Some(k) { t.to - t.from < d.tags[k].to - d.tags[k].from } else { true }
-        if shorter { found = .Some(i) }
+        let long = t.to - t.from
+        let better = if found is .Some(k) {
+            let least = d.tags[k].to - d.tags[k].from
+            if long == 0u64 || least == 0u64 { long > least } else { long < least }
+        } else { true }
+        if better { found = .Some(i) }
     }
     found
 }
+
+/// From now on this tag plays in all of its frames, whatever others they have.
+pub fn Document.pick_tag(mut d: Document, at: u64) { if at < d.tags.len() { d.picked = .Some(at) } }
 
 // ---- Changing them
 
@@ -55,7 +64,7 @@ pub fn Document.delete_tag(mut d: Document, at: u64) -> bool {
     if at >= d.tags.len() { return false }
     let next: Vec<Tag> = []
     for i in 0u64..d.tags.len() { if i != at { next.push(d.tags[i].clone()) } }
-    d.set_tags(move next, "Delete tag")
+    d.set_tags(move next, at, "Delete tag")
 }
 
 /// Puts `t` in place of the tag `at`, or after the last one.
@@ -64,17 +73,41 @@ fn Document.place_tag(mut d: Document, at: u64, t: Tag, move label: str) -> bool
     let next = d.tags.clone()
     let fits = Tag { name: short_name(t.name, MAX_NAME), ..t.clone() }
     if at == next.len() { next.push(move fits) } else { next[at] = move fits }
-    d.set_tags(move next, move label)
+    d.set_tags(move next, at, move label)
 }
 
-/// Gives the document other tags, as one step.
-fn Document.set_tags(mut d: Document, move next: Vec<Tag>, move label: str) -> bool {
+/// Gives the document other tags, as one step. The tag `at` is the one that's added, changed or deleted.
+fn Document.set_tags(mut d: Document, move next: Vec<Tag>, at: u64, move label: str) -> bool {
     if d.drawing || d.tags == next { return false }
     d.end_edit()
-    let held = std.mem.replace(mut d.tags, move next)
+    let held = d.trade_tags(move next, [at])
     d.revision += 1u64
-    d.history.push(move label, .Tags { held: move held })
+    d.history.push(move label, .Tags { held: move held, at })
     true
+}
+
+/// Puts other tags in place of these, which come back. If there are more or fewer then, `only` has the numbers of those that one of
+/// the two lists doesn't have, as they are in the longer one and in order. The rest are the same tags in the same order, so the
+/// picked one stays picked unless it goes. Tags can look just alike, so that can't tell which is which.
+fn Document.trade_tags(mut d: Document, move next: Vec<Tag>, only: [u64]) -> Vec<Tag> {
+    let held = std.mem.replace(mut d.tags, move next)
+    let .Some(k) = d.picked else { return held }
+    if held.len() > d.tags.len() {
+        let before: u64 = 0
+        for i in only { if i < k { before += 1u64 } }
+        d.picked = if (only.any { i => i == k }) { .None } else { .Some(k - before) }
+    } else if held.len() < d.tags.len() {
+        for i in only { if i <= k { k += 1u64 } }
+        d.picked = .Some(k)
+    }
+    held
+}
+
+/// The tags that have only frame `at`.
+fn lone_tags(tags: [Tag], at: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0u64..tags.len { if tags[i].from == at && tags[i].to == at { out.push(i) } }
+    out
 }
 
 // ---- Following their frames
@@ -90,14 +123,18 @@ fn Document.tag_new(mut d: Document, before: u64) {
 /// For a frame that goes. A tag that had nothing else goes too.
 fn Document.untag(mut d: Document, at: u64) {
     let kept: Vec<Tag> = []
-    for t in d.tags {
+    let picked: Option<u64> = .None
+    for i in 0u64..d.tags.len() {
+        let t = d.tags[i]
         if t.from == at && t.to == at { continue }
+        if d.picked == .Some(i) { picked = .Some(kept.len()) }
         let n = t.clone()
         if n.from > at { n.from -= 1u64 }
         if n.to >= at { n.to -= 1u64 }
         kept.push(move n)
     }
     d.tags = move kept
+    d.picked = picked
 }
 
 /// For a frame that moves from `from` to `to`. It keeps its tags as long as it stays beside their other frames, and gets those

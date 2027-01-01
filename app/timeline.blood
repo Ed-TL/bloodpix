@@ -17,7 +17,7 @@ const CEL_W: f32 = 24.0
 const NAMES_W: f32 = 120.0
 /// Room at the right for the bar that tells which layers show.
 const STRIP_EDGE: f32 = 8.0
-/// A row of tags, which makes the timeline that much higher, and how many there can be. Tags of the same frame need their own.
+/// A row of tags, which makes the timeline that much higher, and how many show at once. Tags of the same frame need their own.
 const TAG_H: f32 = 17.0
 const TAG_ROWS: u64 = 5u64
 
@@ -35,10 +35,16 @@ pub struct Strip {
     /// Which layers have something in the shown frame, as the document was at `revision`.
     filled: Vec<bool> = []
     revision: Option<u64> = .None
-    /// Which tags are in each row, from the left.
+    /// Which tags are in each row, from the left, and how many rows are above the first one that shows.
     tags: Vec<Vec<u64>> = []
-    /// The tag that the open hint is about, and the first frame that showed then. Then whether the pointer is over an end of it.
-    told: Option<(u64, u64)> = .None
+    tags_above: u64 = 0u64
+    /// The tags that those rows were made for.
+    laid: Vec<pix.Tag> = []
+    /// The brighter tag that came into view last, and its row then.
+    lit: Option<(pix.Tag, u64)> = .None
+    /// The tag that the open hint is about, and the first frame and the rows above that there were then. Then whether the pointer is
+    /// over an end of it.
+    told: Option<(u64, u64, u64)> = .None
     on_end: bool = false
     /// The tag that was pressed last, what it was like, and when.
     clicked: Option<(u64, pix.Tag, u64)> = .None
@@ -68,12 +74,14 @@ fn Span.has(s: Span, frame: u64, layer: u64) -> bool {
     frame >= from && frame <= to && layer >= std.num.min(s.layer, s.to_layer) && layer <= std.num.max(s.layer, s.to_layer)
 }
 
-/// An animation that plays: the frame where it started, which ones play, and when the next one is due. That's known once the
-/// clock has moved.
+/// An animation that plays: the frame where it started, which ones play, their tag if it's only that, and when the next one is due.
+/// That's known once the clock has moved.
 @derive(Copy, Eq, Show)
-pub struct Play { from: u64, course: pix.Course, due_ns: Option<u64> = .None }
+pub struct Play { from: u64, course: pix.Course, tag: Option<u64> = .None, due_ns: Option<u64> = .None }
 
-pub fn App.strip_h(a: App) -> f32 { if a.strip.open { TIMELINE_H + a.strip.tags.len().to_f32() * TAG_H } else { 0.0 } }
+pub fn App.strip_h(a: App) -> f32 { if a.strip.open { TIMELINE_H + a.tag_rows_shown().to_f32() * TAG_H } else { 0.0 } }
+
+fn App.tag_rows_shown(a: App) -> u64 { std.num.min(a.strip.tags.len(), TAG_ROWS) }
 
 /// How many frames fit side by side.
 fn App.strip_columns(a: App) -> u64 {
@@ -83,14 +91,21 @@ fn App.strip_columns(a: App) -> u64 {
 
 // ---- Playing
 
-/// Plays the frames that have the same tag as the shown one, or `all`.
+/// Plays the frames of the shown one's tag, or `all`. If it has several tags, it's the one that's brighter in the timeline.
 fn App.toggle_play(mut a: App, all: bool = false) {
     if a.playing is .Some(_) { return a.stop_playing(true) }
     if a.doc.times.len() < 2u64 || a.tools.active() || a.held is .Some(_) || a.strip.grabbed is .Some(_) || a.strip.pull is .Some(_) || a.layer_carry is .Some(_) || a.swatch_carry is .Some(_) || a.is_busy() { return }
     let course = a.doc.course(a.doc.frame, all)
     if course.from == course.to { return a.say(a.fill("{} has only one frame. Shift+Enter plays all of them.", [a.tag_name(a.doc.frame)]), false) }
     a.doc.end_edit()
-    a.playing = .Some(Play { from: a.doc.frame, course })
+    a.playing = .Some(Play { from: a.doc.frame, course, tag: if all { .None } else { a.doc.tag_at(a.doc.frame) } })
+}
+
+/// The brighter tag: the one that's being made or changed, the one that plays, or the one that would.
+fn App.lit_tag(a: App) -> Option<u64> {
+    if a.draft_tag() is .Some((i, _)) { return .Some(i) }
+    if a.playing is .Some(p) && p.tag is .Some(_) { return p.tag }
+    a.doc.tag_at(a.doc.frame)
 }
 
 /// The name of the tag that plays from frame `at`.
@@ -120,7 +135,8 @@ fn App.play_on(mut a: App) {
         turns += 1u64
     }
     if a.now_ns >= due { due = a.now_ns + frame_ns(a.doc.times[at]) }
-    a.playing = .Some(Play { from: p.from, course, due_ns: .Some(due) })
+    // The course knows by now whether it's on its way back.
+    a.playing = .Some(Play { course, due_ns: .Some(due), ..p })
     if at == a.doc.frame { return }
     // The pictures that wait tell at once whether they're empty.
     a.strip.filled.clear()
@@ -135,7 +151,7 @@ fn App.play_on(mut a: App) {
 fn App.plays_through(a: App, m: Msg) -> bool {
     if m is .Down { button, .. } { return a.space || button == .Middle }
     m is .TogglePlay | .PlayAll | .PlayDue | .Move { .. } | .Up { .. } | .Stop | .Leave | .Wheel { .. } | .Space { .. } | .Mods { .. } | .Focused { .. }
-        | .March | .Fit | .ActualSize | .Zoom { .. } | .ToggleGrid | .ToggleTiles | .ToggleOnion | .ToggleTiling { .. } | .ToggleTimeline | .TurnStrip { .. } | .OpenMenu { .. } | .Pick { .. }
+        | .March | .Fit | .ActualSize | .Zoom { .. } | .ToggleGrid | .ToggleTiles | .ToggleOnion | .ToggleTiling { .. } | .ToggleTimeline | .TurnStrip { .. } | .TurnTags { .. } | .OpenMenu { .. } | .Pick { .. }
         | .Hover { .. } | .HoverTag { .. } | .Unhover | .TipDue | .NoticeOver | .Sized | .CopyDue
 }
 
@@ -315,10 +331,11 @@ fn App.follow_strip(mut a: App) {
     a.strip.layer = a.doc.active
     a.strip.frames = frames
     a.strip.layers = layers
-    a.strip.tags = if a.draft_tag() is .None { tag_rows(a.doc.tags) } else { tag_rows(a.tags_now()) }
+    if a.draft_tag() is .Some(_) { a.lay_tags(a.tags_now()) } else if a.strip.laid != a.doc.tags { a.lay_tags(a.doc.tags.clone()) }
+    a.bring_lit()
     a.keep_strip()
     // Once the frames under the pointer have changed, a hint about a tag can be wrong.
-    if a.strip.told is .Some(k) && (k.1 != a.strip.first || k.0 >= a.tag_count() || (a.tip is .Some(t) && t.text != a.tag_text(k.0))) {
+    if a.strip.told is .Some(k) && (k.1 != a.strip.first || k.2 != a.strip.tags_above || k.0 >= a.tag_count() || (a.tip is .Some(t) && t.text != a.tag_text(k.0))) {
         a.tip = .None
         a.strip.told = .None
         a.strip.on_end = false
@@ -329,22 +346,37 @@ fn App.follow_strip(mut a: App) {
     for l in 0u64..layers { a.strip.filled.push(a.doc.has_cel(l, a.doc.frame)) }
 }
 
-/// The tags in rows, where none is over another. A long one is above those inside it. What doesn't fit is left out.
+/// Puts the tags in rows, unless they're as they were. That takes a while when there are many.
+fn App.lay_tags(mut a: App, move tags: Vec<pix.Tag>) {
+    if tags == a.strip.laid { return }
+    a.strip.tags = tag_rows(tags)
+    a.strip.laid = move tags
+}
+
+/// The tags in rows, where none is over another. A long one is above those inside it.
 fn tag_rows(tags: [pix.Tag]) -> Vec<Vec<u64>> {
     let order: Vec<u64> = []
     for i in 0u64..tags.len { order.push(i) }
     std.sort.sort_by_key(mut order) { i => tags[i].from * pix.MOST_FRAMES + pix.MOST_FRAMES - 1u64 - (tags[i].to - tags[i].from) }
     let rows: Vec<Vec<u64>> = []
     for i in order {
-        for k in 0u64..TAG_ROWS {
-            if k == rows.len() { rows.push([]) }
-            let free = rows[k].is_empty() || tags[rows[k][rows[k].len() - 1u64]].to < tags[i].from
-            if !free { continue }
-            rows[k].push(i)
-            break
-        }
+        let k: u64 = 0
+        while k < rows.len() && tags[rows[k][rows[k].len() - 1u64]].to >= tags[i].from { k += 1u64 }
+        if k == rows.len() { rows.push([i]) } else { rows[k].push(i) }
     }
     rows
+}
+
+/// Moves the rows of tags as little as it takes for the brighter one to show, once that's another one or in another row. When the
+/// whole animation plays, they stay where they are.
+fn App.bring_lit(mut a: App) {
+    if a.playing is .Some(p) && p.tag is .None { return }
+    let now: Option<(pix.Tag, u64)> = .None
+    // Its number isn't what matters, as that changes with other tags.
+    if a.lit_tag() is .Some(i) { for k in 0u64..a.strip.tags.len() { if a.strip.tags[k].contains(i) { now = .Some((a.tag_now(i), k)) } } }
+    if now == a.strip.lit { return }
+    if now is .Some((_, k)) { a.strip.tags_above = std.num.clamp(a.strip.tags_above, (k + 1u64).saturating_sub(TAG_ROWS), k) }
+    a.strip.lit = move now
 }
 
 /// Moves the timeline as little as it takes for frame `at` to show.
@@ -356,14 +388,27 @@ fn App.bring_frame(mut a: App, at: u64) {
 fn App.keep_strip(mut a: App) {
     a.strip.first = std.num.min(a.strip.first, a.doc.times.len().saturating_sub(a.strip_columns()))
     a.strip.above = std.num.min(a.strip.above, a.doc.layers.len().saturating_sub(STRIP_ROWS))
+    a.strip.tags_above = std.num.min(a.strip.tags_above, a.strip.tags.len().saturating_sub(TAG_ROWS))
+}
+
+/// Whole notches of the wheel, and what's left waits for more.
+fn App.notches(mut a: App, steps: f32) -> i64 {
+    a.strip.wheel += steps
+    let whole = a.strip.wheel.to_i64()
+    a.strip.wheel -= whole.to_f32()
+    whole
+}
+
+/// The wheel goes up and down the rows of tags, if they don't all show.
+fn App.turn_tags(mut a: App, steps: f32) {
+    a.strip.tags_above = std.num.max(a.strip.tags_above.to_i64() - a.notches(steps), 0i64).to_u64()
+    a.keep_strip()
 }
 
 /// The wheel goes along the frames, or over the names up and down the layers. `steps` counts notches away from the user.
 fn App.turn_strip(mut a: App, steps: f32, names: bool) {
-    a.strip.wheel += steps
-    let whole = a.strip.wheel.to_i64()
+    let whole = a.notches(steps)
     if whole == 0 { return }
-    a.strip.wheel -= whole.to_f32()
     if names { a.strip.above = std.num.max(a.strip.above.to_i64() - whole, 0i64).to_u64() } else { a.strip.first = std.num.max(a.strip.first.to_i64() - 3 * whole, 0i64).to_u64() }
     a.keep_strip()
 }
@@ -402,8 +447,8 @@ fn strip_head(mut v: ui.View<Msg>, a: App) {
             let on = a.playing is .Some(_)
             icon_button(mut v, a, "first", 26.0, .End { back: true }, false, many, Hint { text: a.tr("First frame"), keys: "Home" }, Msg.EndFrame { last: false })
             icon_button(mut v, a, "back", 26.0, .Next { back: true }, false, many, Hint { text: a.tr("Previous frame"), keys: "←" }, Msg.StepFrame { by: -1 })
-            let play = if a.doc.tag_at(a.doc.frame) is .None { "Play" } else { "Play the tag. Shift+Enter plays everything." }
-            icon_button(mut v, a, "toggle", 26.0, if on { .Halt } else { .Play }, on, many, Hint { text: a.tr(if on { "Stop" } else { play }), keys: "Enter" }, Msg.TogglePlay)
+            let play = if on { a.tr("Stop") } else if a.doc.tag_at(a.doc.frame) is .None { a.tr("Play") } else { a.fill("Play {}. Shift+Enter plays everything.", [a.tag_name(a.doc.frame)]) }
+            icon_button(mut v, a, "toggle", 26.0, if on { .Halt } else { .Play }, on, many, Hint { text: play, keys: "Enter" }, Msg.TogglePlay)
             icon_button(mut v, a, "next", 26.0, .Next { back: false }, false, many, Hint { text: a.tr("Next frame"), keys: "→" }, Msg.StepFrame { by: 1 })
             icon_button(mut v, a, "last", 26.0, .End { back: false }, false, many, Hint { text: a.tr("Last frame"), keys: "End" }, Msg.EndFrame { last: true })
         }
@@ -436,20 +481,23 @@ fn strip_head(mut v: ui.View<Msg>, a: App) {
     }
 }
 
-/// The tags over their frames. The one that the shown frame plays is brighter, or the one that's being made or changed.
+/// The tags over their frames. The one that Enter plays is brighter, or the one that's being made or changed.
 fn strip_tags(mut v: ui.View<Msg>, a: App) {
     let t = ink()
     let (first, end) = (a.strip.first, std.num.min(a.strip.first + a.strip_columns(), a.doc.times.len()))
-    let plays = if a.draft_tag() is .Some((i, _)) { Option<u64>.Some(i) } else { a.doc.tag_at(a.doc.frame) }
-    v.row("tags", ui.Box { w: .Fill, h: .Fixed { pt: a.strip.tags.len().to_f32() * TAG_H } }) { mut v =>
+    let plays = a.lit_tag()
+    let (rows, above) = (a.tag_rows_shown(), a.strip.tags_above)
+    let high = rows.to_f32() * TAG_H
+    v.row("tags", ui.Box { w: .Fill, h: .Fixed { pt: high } }) { mut v =>
         v.spacer("names", .Fixed { pt: NAMES_W }, .Fill)
         v.stack("all", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 v.decorative()
-                for k in 0u64..a.strip.tags.len() { v.row_ix(k, ui.Box { w: .Hug, h: .Fixed { pt: TAG_H } }) { mut v =>
+                for k in 0u64..rows { v.row_ix(k, ui.Box { w: .Hug, h: .Fixed { pt: TAG_H } }) { mut v =>
                     v.decorative()
                     let at = first
-                    for i in a.strip.tags[k] {
+                    if above + k >= a.strip.tags.len() { return }
+                    for i in a.strip.tags[above + k] {
                         if i >= a.tag_count() { continue }
                         let tag = a.tag_now(i)
                         let (from, to) = (std.num.max(tag.from, first), std.num.min(tag.to + 1u64, end))
@@ -470,6 +518,14 @@ fn strip_tags(mut v: ui.View<Msg>, a: App) {
                         at = to
                     }
                 } }
+            }
+            let more = a.strip.tags.len() - rows
+            if more > 0u64 {
+                // Which of the rows these are, as for the layers.
+                let wide = a.strip_columns().to_f32() * CEL_W + STRIP_EDGE
+                let long = std.num.max(high * rows.to_f32() / a.strip.tags.len().to_f32(), 12.0f32)
+                v.canvas_static("bar", ui.Size { w: wide, h: high }) { mut c => fill_box(mut c, wide - 5.0, (high - long) * above.to_f32() / more.to_f32(), 3.0, long, edge_ink()) }
+                v.decorative()
             }
             v.rect("hit", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
             v.describe_label(a.tr("Tags"))
@@ -500,7 +556,7 @@ fn strip_tags(mut v: ui.View<Msg>, a: App) {
                         if quiet || (text == tip && end == a.strip.on_end) { .Pass } else if tag is .Some(i) { .Send(Msg.HoverTag { tag: i, end, x: e.rect.x + e.x, y: e.rect.y + e.rect.h + 6.0 }) } else { .Send(Msg.Unhover) }
                     }
                     .Leave => if tip is .Some(_) || a.strip.on_end { .Send(Msg.Unhover) } else { .Pass }
-                    .Wheel { dx, dy, precise } => .Send(Msg.TurnStrip { steps: wheel_steps(if dx.abs() > dy.abs() { dx } else { dy }, precise), names: false })
+                    .Wheel { dx, dy, precise } => if more > 0u64 && !e.mods.shift && dy.abs() >= dx.abs() { .Send(Msg.TurnTags { steps: wheel_steps(dy, precise) }) } else { .Send(wheel_turn(dx, dy, precise)) }
                     _ => .Pass
                 }
             }

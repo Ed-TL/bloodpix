@@ -155,12 +155,12 @@ Selected {} × {} | Valittu {} × {}
 Timeline | Aikajana
 Hide the timeline | Piilota aikajana
 Play | Toista
-Play the tag. Shift+Enter plays everything. | Toista tämä osa. Shift+Enter toistaa kaiken.
+Play {}. Shift+Enter plays everything. | Toista osa {}. Shift+Enter toistaa kaiken.
 {} has only one frame. Shift+Enter plays all of them. | Osassa {} on vain yksi ruutu. Shift+Enter toistaa ne kaikki.
 Tags | Animaation osat
 {}: frame {} | {}: ruutu {}
 {}: frames {} to {} | {}: ruudut {}–{}
-Double-click to change | Muuta kaksoisnapsauttamalla
+Click: Enter plays this. Double-click: change | Napsautus: Enter toistaa tämän. Kaksoisnapsautus: muuta
 Tag this frame. Drag over the dots to select several. | Nimeä ruutu animaation osaksi. Valitse useita vetämällä pisteiden yli.
 Tag the selected frames | Nimeä valitut ruudut animaation osaksi
 New tag | Uusi animaation osa
@@ -174,7 +174,6 @@ Forward | Eteenpäin
 Backward | Taaksepäin
 Back and forth | Edestakaisin
 Games can read how many times it repeats. {} means forever. | Pelit voivat lukea, montako kertaa osa toistuu. {} tarkoittaa jatkuvaa toistoa.
-These frames have so many tags that the timeline has no room for this one. | Näillä ruuduilla on niin monta osaa, ettei tämä mahdu aikajanalle.
 Add | Lisää
 An image can have at most {} tags. | Kuvassa voi olla enintään {} animaation osaa.
 Link with the frame before. Drag over the dots to select several. | Linkitä edelliseen ruutuun. Valitse useita vetämällä pisteiden yli.

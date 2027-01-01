@@ -61,12 +61,13 @@ test "moving a frame keeps the others in the tags that they had" {
 test "the shortest tag of a frame is the one that plays, and each way goes as it should" {
     let d = film(6u64)
     d.tags = [Tag { name: "all", from: 0u64, to: 4u64 }, Tag { name: "in", from: 1u64, to: 3u64, way: .Backward }, Tag { name: "one", from: 2u64, to: 2u64 }]
-    assert d.tag_at(0u64) == .Some(0u64) && d.tag_at(1u64) == .Some(1u64) && d.tag_at(2u64) == .Some(2u64) && d.tag_at(5u64) is .None
+    // One frame alone has nothing to play.
+    assert d.tag_at(0u64) == .Some(0u64) && d.tag_at(1u64) == .Some(1u64) && d.tag_at(2u64) == .Some(1u64) && d.tag_at(5u64) is .None
     // In any order. Of two as long, the first one.
     let tags = d.tags.clone()
     d.tags.reverse()
     let last = tags.len() - 1u64
-    assert d.tag_at(0u64) == .Some(last) && d.tag_at(1u64) == .Some(last - 1u64) && d.tag_at(2u64) == .Some(last - 2u64)
+    assert d.tag_at(0u64) == .Some(last) && d.tag_at(1u64) == .Some(last - 1u64) && d.tag_at(2u64) == .Some(last - 1u64)
     d.tags = move tags
     assert d.course(5u64) == (Course { from: 0u64, to: 5u64 }) && d.course(1u64, true) == d.course(5u64) && d.course(3u64) == (Course { from: 1u64, to: 3u64, way: .Backward, back: true })
     for (way, want) in [(Way.Forward, "2312312"), (Way.Backward, "2132132"), (Way.PingPong, "2321232"), (Way.PingPongBackward, "2123212")] {
@@ -89,6 +90,87 @@ fn of_frames(n: u64) -> Document {
     for _ in 1u64..n { assert d.add_frame() }
     d.history = History {}
     d
+}
+
+test "the picked tag plays in its frames, and stays picked when others come and go" {
+    let d = of_frames(8u64)
+    d.tags = [Tag { name: "all", from: 0u64, to: 7u64 }, Tag { name: "run", from: 1u64, to: 4u64 }, Tag { name: "two", from: 2u64, to: 3u64 }, Tag { name: "one", from: 3u64, to: 3u64 }, Tag { name: "end", from: 6u64, to: 6u64 }]
+    assert d.tag_at(3u64) == .Some(2u64) && d.tag_at(6u64) == .Some(0u64)
+    for i in 0u64..4u64 {
+        d.pick_tag(i)
+        assert d.tag_at(3u64) == .Some(i)
+    }
+    d.pick_tag(1u64)
+    d.pick_tag(9u64)
+    assert d.tag_at(2u64) == .Some(1u64) && d.tag_at(6u64) == .Some(0u64) && d.course(2u64) == (Course { from: 1u64, to: 4u64 }) && !d.dirty()
+    // Another one goes, comes back and goes again.
+    assert d.delete_tag(0u64) && d.tag_at(3u64) == .Some(0u64)
+    assert d.undo() && d.tag_at(3u64) == .Some(1u64)
+    assert d.redo() && d.tag_at(3u64) == .Some(0u64) && d.undo()
+    // It's changed itself.
+    assert d.change_tag(1u64, Tag { name: "walk", from: 0u64, to: 5u64 }) && d.tag_at(3u64) == .Some(1u64) && d.undo() && d.tag_at(3u64) == .Some(1u64)
+    // Once it has gone, nothing is picked.
+    assert d.delete_tag(1u64) && d.picked is .None && d.undo() && d.tag_at(3u64) == .Some(2u64)
+    // A frame goes, and a tag with it.
+    d.pick_tag(4u64)
+    assert d.show_frame(3u64) && d.delete_frame() && d.tags.len() == 4u64 && d.tag_at(5u64) == .Some(3u64) && d.tags[3].name == "end"
+    assert d.undo() && d.picked == .Some(4u64) && d.redo() && d.picked == .Some(3u64)
+    assert d.show_frame(5u64) && d.delete_frame() && d.tags.len() == 3u64 && d.picked is .None
+}
+
+test "the picked tag isn't taken for another one that looks the same" {
+    let d = of_frames(4u64)
+    let same = Tag { name: "same", from: 0u64, to: 2u64 }
+    d.tags = [same.clone(), same.clone(), Tag { name: "other", from: 3u64, to: 3u64 }]
+    d.pick_tag(0u64)
+    assert d.delete_tag(2u64) && d.picked == .Some(0u64) && d.undo() && d.picked == .Some(0u64) && d.add_tag(same) && d.picked == .Some(0u64) && d.undo() && d.picked == .Some(0u64)
+    d.pick_tag(1u64)
+    assert d.delete_tag(0u64) && d.picked == .Some(0u64) && d.undo() && d.picked == .Some(1u64)
+    assert d.delete_tag(1u64) && d.picked is .None
+    // Once a frame has gone, one of them has the frames that the other one had.
+    d = of_frames(3u64)
+    d.tags = [Tag { name: "Run", from: 0u64, to: 1u64 }, Tag { name: "Run", from: 1u64, to: 2u64 }, Tag { name: "Mark", from: 0u64, to: 0u64 }]
+    assert d.show_frame(0u64) && d.delete_frame() && d.tags.len() == 2u64
+    d.pick_tag(1u64)
+    for _ in 0i64..3 { assert d.undo() && d.picked == .Some(1u64) && d.tags.len() == 3u64 && d.redo() && d.picked == .Some(1u64) && d.tags.len() == 2u64 }
+}
+
+test "whatever happens to tags and frames, the picked tag is the same one" {
+    let k = Dice { n: 77u64 }
+    for _ in 0i64..60 {
+        let d = of_frames(3u64 + k.roll(4u64))
+        // The repeats tell which tag is which, and nothing below changes them.
+        let made: u16 = 0u16
+        let want: Option<u16> = .None
+        for _ in 0i64..40 {
+            let n = d.times.len()
+            match k.roll(8u64) {
+                0u64 | 1u64 => {
+                    let from = k.roll(n)
+                    made += 1u16
+                    assert d.add_tag(Tag { name: "t", from, to: from + k.roll(n - from), times: made })
+                }
+                2u64 => { if !d.tags.is_empty() { let _ = d.delete_tag(k.roll(d.tags.len())) } }
+                3u64 => {
+                    let _ = d.show_frame(k.roll(n))
+                    let _ = d.delete_frame()
+                }
+                4u64 => { let _ = d.add_frame() }
+                5u64 => { let _ = d.move_frame(k.roll(n), k.roll(n)) }
+                6u64 => { let _ = d.undo() }
+                _ => { let _ = d.redo() }
+            }
+            // It's gone for good once its tag isn't there.
+            if want is .Some(w) && !(d.tags.any { t => t.times == w }) { want = .None }
+            let now: Option<u16> = if d.picked is .Some(i) { .Some(d.tags[i].times) } else { .None }
+            assert now == want
+            if !d.tags.is_empty() && k.roll(4u64) == 0u64 {
+                let i = k.roll(d.tags.len())
+                d.pick_tag(i)
+                want = .Some(d.tags[i].times)
+            }
+        }
+    }
 }
 
 test "each change of a tag is an undo step, and one that changes nothing isn't" {
