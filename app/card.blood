@@ -40,7 +40,7 @@ pub fn App.has_card(a: App) -> bool { a.is_trying() || a.dialog is .Sheet | .Rep
 
 /// The card itself, as high as the window if it's `tall`. `buttons` go at its end, and the last of them has to be "apply".
 /// Enter does what `apply` says.
-fn try_card(mut v: ui.View<Msg>, key: str, title: str, tall: bool, move apply: Msg, body: |mut ui.View<Msg>| -> (), buttons: |mut ui.View<Msg>| -> ()) {
+fn try_card(mut v: ui.View<Msg>, a: App, key: str, title: str, tall: bool, move apply: Msg, body: |mut ui.View<Msg>| -> (), buttons: |mut ui.View<Msg>| -> ()) {
     v.stack(key, ui.Box { style: v.style(ui.Style { overlay: true, blocks_input: true }), w: .Fill, h: .Fill }) { mut v =>
         v.key(.Escape, ui.Mods {}, Msg.CloseDialog)
         v.key(.Enter, ui.Mods {}, apply.clone())
@@ -49,7 +49,10 @@ fn try_card(mut v: ui.View<Msg>, key: str, title: str, tall: bool, move apply: M
             shade(mut v, "top", .Fill, .Fixed { pt: TOP_H })
             v.row("middle", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 shade(mut v, "tools", .Fixed { pt: TOOLS_W }, .Fill)
-                try_canvas(mut v)
+                v.col("work", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    try_canvas(mut v)
+                    if a.strip.open { shade(mut v, "timeline", .Fill, .Fixed { pt: TIMELINE_H }) }
+                }
                 shade(mut v, "panel", .Fixed { pt: PANEL_W }, .Fill)
             }
             shade(mut v, "status", .Fill, .Fixed { pt: STATUS_H })

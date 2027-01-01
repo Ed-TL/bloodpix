@@ -16,6 +16,7 @@ fn shell(a: App, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     if a.view.moving() { sh.frame() }
     if a.sized_ns != 0u64 { sh.at("sized", a.sized_ns + SIZE_CHECK_NS, Msg.Sized) }
     if a.focused && a.has_outline() && a.sheet.docs.is_empty() { sh.at("march", (a.now_ns / MARCH_NS + 1u64) * MARCH_NS, Msg.March) }
+    if a.playing is .Some(p) { sh.at("play", p.due_ns ?? a.now_ns, Msg.PlayDue) }
     if a.dialog.has_numbers() && !a.numbers_ready { sh.at("size", a.now_ns, Msg.NumbersOpen) }
     if a.tip is .Some(t) && !t.open { sh.at("tip", t.since_ns + TIP_DELAY_NS, Msg.TipDue) }
     if a.copy_due() is .Some(t) { sh.at("copy", t, Msg.CopyDue) }
@@ -29,7 +30,7 @@ fn show_canvas(mut a: App, mut r: ui.app.Runner<ui.app.Main, Msg>) -> bool needs
     let .Some(win) = r.window(WIN) else { return false }
     let scale = win.scale.to_f64()
     let w = ((win.w - TOOLS_W - PANEL_W).to_f64() * scale).round()
-    let h = ((win.h - TOP_H - STATUS_H).to_f64() * scale).round()
+    let h = ((win.h - TOP_H - STATUS_H - a.strip_h()).to_f64() * scale).round()
     if w < 1.0 || h < 1.0 { return false }
     a.resize(w, h, scale)
     if a.focused != win.focused {
@@ -184,8 +185,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
         let closed = false
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
         while r.next(mut a, shell, draw, update) {
+            let frame = a.doc.frame
             a.tick(r.now_ns())
-            if a.do_pending() { r.invalidate(WIN) }
+            if a.doc.frame != frame { r.invalidate(WIN) }
+            if a.do_pending() {
+                a.follow_strip()
+                r.invalidate(WIN)
+            }
             if a.keep_copy() { r.invalidate(WIN) }
             if a.control.on {
                 let info = r.window(WIN)

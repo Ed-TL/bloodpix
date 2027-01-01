@@ -35,7 +35,7 @@ fn sheet_card(mut v: ui.View<Msg>, a: App) {
     let how = a.sheeting
     let cells = how.source == .Cells
     let layers = a.doc.layers.len() > 1u64
-    try_card(mut v, "sheet", a.tr("Export sprite sheet"), true, Msg.ExportSheet { replace: false }, { mut v =>
+    try_card(mut v, a, "sheet", a.tr("Export sprite sheet"), true, Msg.ExportSheet { replace: false }, { mut v =>
         view_keys(mut v)
         v.stack("options", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.scroll("list", ui.Box { style: v.style(ui.Style { scroll_fade_top: 16u8 }), w: .Fill, h: .Fill, gap: 14.0, pad: ui.Insets { left: RING_ROOM, top: RING_ROOM, right: RING_ROOM, bottom: FADE_PT } }) { mut v =>
@@ -112,7 +112,7 @@ fn sheet_facts(mut v: ui.View<Msg>, a: App) {
 }
 
 fn tiles_card(mut v: ui.View<Msg>, a: App) {
-    try_card(mut v, "tiles", a.tr("Tile grid"), false, Msg.TilesDone { show: true }, { mut v =>
+    try_card(mut v, a, "tiles", a.tr("Tile grid"), false, Msg.TilesDone { show: true }, { mut v =>
         view_keys(mut v)
         tile_counts(mut v, a)
         card_note(mut v, a.tiles_note())

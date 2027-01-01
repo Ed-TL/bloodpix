@@ -12,7 +12,7 @@ pub struct Pictures {
     alphas: ui.ImageId = ui.ImageId.external(ALPHAS_SLOT)
 }
 
-fn canvas_id() -> ui.Id { ui.key("window").child("frame").child("middle").child("canvas") }
+fn canvas_id() -> ui.Id { ui.key("window").child("frame").child("middle").child("work").child("canvas") }
 
 pub fn draw(_win: ui.app.Main, a: App, mut v: ui.View<Msg>) {
     let t = ink()
@@ -24,7 +24,10 @@ pub fn draw(_win: ui.app.Main, a: App, mut v: ui.View<Msg>) {
             top_bar(mut v, a)
             v.row("middle", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 tool_bar(mut v, a)
-                canvas_area(mut v, a)
+                v.col("work", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    canvas_area(mut v, a)
+                    if a.strip.open { timeline(mut v, a) }
+                }
                 side_panel(mut v, a)
             }
             status_bar(mut v, a)
@@ -107,6 +110,13 @@ fn shortcuts(mut v: ui.View<Msg>) {
         v.key(key, none, Msg.Nudge { dx, dy })
         v.key(key, shift, Msg.Nudge { dx: dx * FAR_NUDGE, dy: dy * FAR_NUDGE })
     }
+    v.key(.Enter, none, Msg.TogglePlay)
+    v.key(.Home, none, Msg.EndFrame { last: false })
+    v.key(.End, none, Msg.EndFrame { last: true })
+    for (low, msg) in [(110u32, Msg.AddFrame { copies: true }), (98u32, Msg.AddFrame { copies: false }), (99u32, Msg.DeleteFrame)] {
+        v.key(letter(low), ui.Mods { opt: true }, msg.clone())
+        v.key(letter(low - 32u32), ui.Mods { opt: true }, msg.clone())
+    }
     v.key(letter(91u32), none, Msg.StepBrush { by: -1 })
     v.key(letter(93u32), none, Msg.StepBrush { by: 1 })
     // The brackets need AltGr on Nordic keyboards.
@@ -173,6 +183,7 @@ fn status_bar(mut v: ui.View<Msg>, a: App) {
         if !a.doc.selection.is_empty() && !a.sheet.open { v.text("selection", a.selection_text(), quiet) }
         v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
         v.text("time", time_text(a.edit_ms), quiet)
+        icon_button(mut v, a, "timeline", 24.0, .Film, a.strip.open, true, Hint { text: a.tr("Timeline"), below: false }, Msg.ToggleTimeline)
         v.row("zoom", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 2.0 }) { mut v =>
             icon_button(mut v, a, "out", 24.0, .Minus, false, true, Hint { text: a.tr("Zoom out"), keys: "−", below: false }, Msg.Zoom { steps: -1 })
             v.text_box("percent", a.decimal(percent_text(a.view.to.zoom)), .Fixed { pt: 48.0 }, .Hug, number_style(mut v, 11.5, t.text, .Center))
@@ -205,7 +216,7 @@ fn notice_layer(mut v: ui.View<Msg>, a: App) {
     let layer = v.style(ui.Style {
         overlay: true
         blocks_input: false
-        pad: ui.Insets { left: TOOLS_W, top: 0.0, right: PANEL_W, bottom: STATUS_H + 16.0 }
+        pad: ui.Insets { left: TOOLS_W, top: 0.0, right: PANEL_W, bottom: STATUS_H + 16.0 + a.strip_h() }
     })
     v.col("notice", ui.Box { style: layer, w: .Fill, h: .Fill, align: .Center }) { mut v =>
         v.spacer("push", .Fixed { pt: 1.0 }, .Fill)

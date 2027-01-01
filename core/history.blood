@@ -26,14 +26,33 @@ pub enum Action {
     Flip { layer: u64, across: bool }
     /// Gives the document another size. `held` has the images from before while it has that size, and `selection` is what
     /// was selected then. Nothing is selected afterwards.
-    Resize { w: i64, h: i64, how: Fitting, selection: Selection, held: Vec<Image> }
+    Resize { w: i64, h: i64, how: Fitting, selection: Selection, held: Vec<HeldImages> }
     /// Trades the pixels in `area` of a layer for the held ones. Doing it again undoes it.
     Trade { layer: u64, area: Rect, held: Image }
+    /// A frame that came (`adds`) or went. `before` and `after` are the ones shown then, and `held` has the frame whenever the
+    /// document doesn't.
+    FramePresence { at: u64, adds: bool, before: u64, after: u64, held: Option<HeldFrame> }
+    FrameMove { from: u64, to: u64 }
+    /// How long the frames show.
+    Times { before: Vec<u32>, after: Vec<u32> }
     /// Several actions as one step, in the order they're done.
     Many { parts: Vec<Action> }
 }
 
-pub struct Step { id: u64, label: str, action: Action, bytes: u64 }
+/// `frame` is the one that was shown when it was done.
+pub struct Step { id: u64, label: str, action: Action, bytes: u64, frame: u64 }
+
+/// Whether `a` works on the pictures of the shown frame, so that it has to be the same one again when it's undone.
+fn Action.on_frame(a: Action) -> bool {
+    match a {
+        .Pixels { .. } | .Presence { .. } | .Flip { .. } | .Resize { .. } | .Trade { .. } => true
+        .Many { parts } => {
+            for p in parts { if p.on_frame() { return true } }
+            false
+        }
+        _ => false
+    }
+}
 
 /// The steps behind and ahead of the document. `state` names the current one, so that undoing back to a save counts as saved.
 pub struct History {
@@ -44,10 +63,15 @@ pub struct History {
     base: u64 = 0u64
     budget: u64 = HISTORY_BYTES
     used: u64 = 0u64
+    /// The frame that the document shows now.
+    frame: u64 = 0u64
 }
 
+/// The pictures that wait, and a little for each place, as there can be many empty ones.
+priv fn held_bytes(cels: [Cel]) -> u64 { cel_bytes(cels) + cels.len * 64u64 }
+
 priv fn layer_bytes(held: Option<Layer>) -> u64 {
-    if held is .Some(l) { l.image.px.len() * 4u64 + l.name.len() } else { 0u64 }
+    if held is .Some(l) { l.image.px.len() * 4u64 + held_bytes(l.cels) + l.name.len() } else { 0u64 }
 }
 
 priv fn moved_bytes(moved: Option<Moved>) -> u64 { if moved is .Some(m) { m.before.bytes() + m.after.bytes() } else { 0u64 } }
@@ -63,13 +87,16 @@ pub fn Action.bytes(a: Action) -> u64 {
         .Flip { .. } => 0u64
         .Resize { selection, held, .. } => selection.bytes() + image_bytes(held)
         .Trade { held, .. } => held.px.len() * 4u64
+        .FramePresence { held, .. } => if held is .Some(f) { held_bytes(f.cels) } else { 0u64 }
+        .FrameMove { .. } => 0u64
+        .Times { before, after } => (before.len() + after.len()) * 4u64
         .Many { parts } => all_bytes(parts)
     }
 }
 
-fn image_bytes(images: [Image]) -> u64 {
+fn image_bytes(images: [HeldImages]) -> u64 {
     let n: u64 = 0
-    for m in images { n += m.px.len() * 4u64 }
+    for m in images { n += m.image.px.len() * 4u64 + held_bytes(m.cels) }
     n
 }
 
@@ -99,7 +126,7 @@ pub fn History.state(h: History) -> u64 {
 pub fn History.push(mut h: History, move label: str, move action: Action) {
     let bytes = action.bytes()
     h.redo.clear()
-    h.undo.push(Step { id: h.next_id, label: move label, action: move action, bytes })
+    h.undo.push(Step { id: h.next_id, label: move label, action: move action, bytes, frame: h.frame })
     h.next_id += 1u64
     h.recount()
     h.trim()

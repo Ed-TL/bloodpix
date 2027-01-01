@@ -17,13 +17,26 @@ fn refuses(bytes: [u8]) -> str {
     } catch { BadFile { why } => why }
 }
 
-/// The version 3 bytes as an older version: without the time that follows the palette.
-fn as_version(bytes: Vec<u8>, version: u8, colors: u64) -> Vec<u8> {
-    let out: Vec<u8> = []
-    let at = 40u64 + colors * 4u64
-    for i in 0u64..bytes.len() { if i < at || i >= at + 8u64 { out.push(bytes[i]) } }
-    out[4] = version
-    out
+/// The project as vkpix writes it: version 3, or an older one without the time that follows the palette.
+fn old_bytes(p: Project, version: u16) -> Vec<u8> {
+    let d = p.doc
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(0x58504b56u32)
+    b.push_u16_le(version)
+    b.push_u16_le(0u16)
+    for n in [d.w.to_u32(), d.h.to_u32(), d.layers.len().to_u32(), d.active.to_u32(), if p.grid { 1u32 } else { 0u32 }, p.fg.bits, p.bg.bits, d.palette.len().to_u32()] { b.push_u32_le(n) }
+    for c in d.palette { b.push_u32_le(c.bits) }
+    if version >= 3u16 { b.push_u64_le(p.time_ms) }
+    for l in d.layers {
+        b.push_u16_le(l.name.len().to_u16())
+        b.push_str(l.name)
+        b.push_byte(if l.visible { 1u8 } else { 0u8 })
+        b.push_byte(l.opacity)
+        b.push_u16_le(if l.locked { 1u16 } else { 0u16 })
+        b.push_u64_le((d.w * d.h * 4).to_u64())
+        push_pixels(mut b, l.image)
+    }
+    b.into_vec()
 }
 
 test "a project comes back as it was saved" {
@@ -40,17 +53,112 @@ test "a project comes back as it was saved" {
     assert q.to_bytes()? == bytes
 }
 
-test "older versions open" {
-    let p = Project { doc: Document.new(2, 2), fg: BLACK, bg: WHITE }
-    let bytes = p.to_bytes()?
-    for version in [1u8, 2u8] {
-        let old = as_version(bytes, version, 24u64)
-        let q = Project.from_bytes(old.view_of())?
-        assert q.doc.layers.len() == 1u64 && q.doc.palette.len() == 24u64 && q.time_ms == 0u64
+test "projects of vkpix open, and get one frame" {
+    let p = sample()
+    for version in [2u16, 3u16] {
+        let old = old_bytes(p, version)
+        let q = Project.from_bytes(old)?
+        assert q.doc.palette == p.doc.palette && q.doc.active == 1u64 && q.time_ms == (if version == 3u16 { 1_234_567u64 } else { 0u64 })
+        assert q.fg == p.fg && q.bg == p.bg && q.grid && !q.doc.dirty() && q.doc.times == [FRAME_MS]
+        for i in 0u64..3u64 { assert q.doc.layers[i].props() == p.doc.layers[i].props() && q.doc.layers[i].image.px == p.doc.layers[i].image.px }
+        assert q.doc.layers[1].name == "Varjostus ä" && q.doc.layers[2].locked && !q.doc.layers[1].visible
+        for end in [0u64, 10u64, 30u64, 60u64, old.len() - 1u64] { assert refuses(old[0..end]) != "accepted" }
+        // It can be animated and saved like any other.
+        assert q.doc.add_frame() && Project.from_bytes(q.to_bytes()?)?.doc.times.len() == 2u64
     }
     // Version 1 had exactly 24 colours.
-    let few = as_version(sample().to_bytes()?, 1u8, 5u64)
-    assert refuses(few.view_of()) == "The project's palette is damaged."
+    assert refuses(old_bytes(p, 1u16)) == "The project's palette is damaged."
+    let plain = Project { doc: Document.new(2, 2), fg: BLACK, bg: WHITE }
+    assert Project.from_bytes(old_bytes(plain, 1u16))?.doc.palette.len() == 24u64
+}
+
+test "packed pixels come back the same, and damaged ones are refused" {
+    let k = Dice { n: 5u64 }
+    for i in 0u64..200u64 {
+        let px: Vec<u32> = []
+        for _ in 0u64..k.roll(12u64) {
+            let p = k.roll(5u64).to_u32() * 0x3a00_77ffu32
+            for _ in 0i64..k.within(1, 6) { px.push(p) }
+        }
+        // Some are longer than one part can have, alike and all different.
+        if i % 50u64 == 0u64 { for n in 0u32..70_000u32 { px.push(if i == 50u64 { n } else { 9u32 }) } }
+        let b = std.bytes.Bytes.new()
+        pack_pixels(mut b, px)
+        let packed = b.into_vec()
+        assert unpack_pixels(packed, px.len()) == .Some(px.clone())
+        assert unpack_pixels(packed, px.len() + 1u64) is .None
+        if !px.is_empty() {
+            assert unpack_pixels(packed, px.len() - 1u64) is .None && unpack_pixels(packed[0..packed.len() - 1u64], px.len()) is .None
+            if i % 50u64 == 0u64 && i != 50u64 { assert packed.len() < 400u64 }
+        }
+    }
+    assert unpack_pixels([0u8, 0u8], 0u64) is .None
+}
+
+test "an animation comes back as it was saved, whichever frame is shown" {
+    let p = sample()
+    p.doc.set_visible(p.doc.layers[1].id, true)
+    for i in 0u32..3u32 {
+        assert p.doc.add_frame(i == 1u32)
+        dot(mut p.doc, 3 + i.to_i64(), 5, RED)
+        assert p.doc.set_times(p.doc.frame, p.doc.frame + 1u64, 40u32 + i)
+    }
+    for at in 0u64..4u64 {
+        assert p.doc.show_frame(at)
+        let bytes = p.to_bytes()?
+        let q = Project.from_bytes(bytes)?
+        assert q.doc.frame == at && q.doc.times == [FRAME_MS, 40u32, 41u32, 42u32] && !q.doc.dirty()
+        for l in 0u64..3u64 { for f in 0u64..4u64 { assert picture(q.doc, l, f).px == picture(p.doc, l, f).px } }
+        assert q.to_bytes()? == bytes
+    }
+}
+
+test "a damaged file never does more than get refused" {
+    let p = sample()
+    assert p.doc.add_frame(true) && p.doc.add_frame()
+    let bytes = p.to_bytes()?
+    for end in 0u64..bytes.len() { assert refuses(bytes[0..end]) != "accepted" }
+    let k = Dice { n: 12u64 }
+    let refused: u64 = 0
+    for _ in 0u64..3000u64 {
+        let bad = bytes.clone()
+        for _ in 0i64..k.within(1, 4) { bad[k.roll(bad.len())] = k.roll(256u64).to_u8() }
+        if refuses(bad) != "accepted" { refused += 1u64 }
+    }
+    assert refused > 300u64
+}
+
+test "a picture whose box is wrong is refused" {
+    for (area, n, want) in [
+        (Rect { x0: 1, y0: 1, x1: 3, y1: 3 }, 4u64, "accepted"),
+        // Past the edge, upside down, and with too few pixels.
+        (Rect { x0: 8, y0: 1, x1: 11, y1: 3 }, 6u64, "A picture in the project is damaged."),
+        (Rect { x0: 1, y0: 1, x1: 1, y1: 3 }, 0u64, "A picture in the project is damaged."),
+        (Rect { x0: 1, y0: 1, x1: 3, y1: 3 }, 3u64, "A picture in the project is damaged."),
+    ] {
+        let p = Project { doc: Document.new(10, 10), fg: BLACK, bg: WHITE }
+        assert p.doc.add_frame()
+        p.doc.layers[0].cels[0] = Cel { area, px: Vec.filled<u32>(n, RED.bits) }
+        assert refuses(p.to_bytes()?) == want
+        // Larger than what's in it.
+        if n == 4u64 { for k in 0u64..4u64 { p.doc.layers[0].cels[0].px[k] = if k < 2u64 { 0u32 } else { RED.bits } }; assert refuses(p.to_bytes()?) == "A picture in the project is damaged." }
+    }
+}
+
+test "a file has room for more than the pictures" {
+    // The most that can come on top of them: each picture's box and length and the start of its parts, and everything else.
+    let cels = MAX_LAYERS * MOST_FRAMES
+    let rest = cels * 14u64 + MAX_PICTURE_BYTES / 4u64 / MAX_PART * 2u64 + MAX_LAYERS * (MAX_NAME + 6u64) + MOST_FRAMES * 4u64 + MAX_PALETTE * 4u64 + 100u64
+    assert MAX_PICTURE_BYTES + rest <= MAX_FILE_BYTES
+    // Packing adds nothing else, whatever the pixels are.
+    let k = Dice { n: 3u64 }
+    for _ in 0u64..300u64 {
+        let px: Vec<u32> = []
+        for _ in 0u64..k.roll(40u64) { let p = k.roll(9u64).to_u32(); for _ in 0i64..k.within(1, 4) { px.push(p) } }
+        let b = std.bytes.Bytes.new()
+        pack_pixels(mut b, px)
+        assert b.len() <= px.len() * 4u64 + 2u64
+    }
 }
 
 test "damaged projects are refused, wherever they end" {
@@ -61,7 +169,7 @@ test "damaged projects are refused, wherever they end" {
     assert refuses(more.view_of()) == "The project file has unexpected data at the end."
     let magic = bytes.clone()
     magic[0] = 78u8
-    assert refuses(magic.view_of()) == "This file is not a vkpix project."
+    assert refuses(magic.view_of()) == "This file is not a bloodpix project."
     let version = bytes.clone()
     version[4] = 99u8
     assert refuses(version.view_of()).contains("version 99")

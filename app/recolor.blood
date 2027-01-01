@@ -15,7 +15,7 @@ const SMALL_ROWS: u64 = 4u64
 fn recolor_start_id() -> ui.Id { card_id("recolor").child("pair").child("old").child("well").child("hit") }
 
 fn recolor_card(mut v: ui.View<Msg>, a: App, from: pix.Color, to: pix.Color, tolerance: i64) {
-    try_card(mut v, "recolor", a.tr("Replace colour"), false, Msg.ApplyTune, { mut v =>
+    try_card(mut v, a, "recolor", a.tr("Replace colour"), false, Msg.ApplyTune, { mut v =>
         v.row("pair", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
             under_label(mut v, "old", a.tr("Old")) { mut v => color_well(mut v, "well", a.tr("Old"), from, 44.0, !a.recolor_new, true, Msg.EditSecond { second: false }) }
             under_label(mut v, "new", a.tr("New")) { mut v => color_well(mut v, "well", a.tr("New"), to, 44.0, a.recolor_new, false, Msg.EditSecond { second: true }) }

@@ -1,0 +1,426 @@
+/// The timeline under the canvas: the frames of the animation from left to right and the layers below one another, with a dot
+/// where a layer has something in a frame. Also playing the animation.
+namespace bloodpix
+
+/// The height of the timeline with the line above it, in points: the buttons, the numbers of the frames, the rows of some
+/// layers, and the bar that tells where in a long animation it is.
+pub const TIMELINE_H: f32 = 152.0
+const STRIP_HEAD_H: f32 = 36.0
+const NUMBERS_H: f32 = 22.0
+const CEL_H: f32 = 22.0
+const STRIP_ROWS: u64 = 4u64
+const STRIP_BAR_H: f32 = 5.0
+/// The width of a frame, and of the names of the layers.
+const CEL_W: f32 = 24.0
+const NAMES_W: f32 = 120.0
+/// Room at the right for the bar that tells which layers show.
+const STRIP_EDGE: f32 = 8.0
+
+/// What the timeline shows and what's going on there.
+pub struct Strip {
+    open: bool = false
+    /// The first frame that shows, and how many layers are above the first one that does.
+    first: u64 = 0u64
+    above: u64 = 0u64
+    /// The frame and the layer that it last followed, and how many of both there were.
+    frame: u64 = 0u64
+    layer: u64 = 0u64
+    frames: u64 = 1u64
+    layers: u64 = 1u64
+    /// Which layers have something in the shown frame, as the document was at `revision`.
+    filled: Vec<bool> = []
+    revision: Option<u64> = .None
+    /// The frame whose number is being held, and its way to a new place once it has moved.
+    grabbed: Option<u64> = .None
+    carry: Option<Carry> = .None
+    /// The document's revision when that frame was grabbed.
+    grabbed_at: u64 = 0u64
+    /// The time of the shown frame while it's being typed.
+    time: Option<str> = .None
+    wheel: f32 = 0.0
+}
+
+/// An animation that plays: the frame where it started, and when the next one is due. That's known once the clock has moved.
+@derive(Copy, Eq, Show)
+pub struct Play { from: u64, due_ns: Option<u64> = .None }
+
+pub fn App.strip_h(a: App) -> f32 { if a.strip.open { TIMELINE_H } else { 0.0 } }
+
+/// How many frames fit side by side.
+fn App.strip_columns(a: App) -> u64 {
+    let room = ((a.view.w / a.scale).to_f32() - NAMES_W - STRIP_EDGE) / CEL_W
+    std.num.max(room.floor().to_i64(), 1i64).to_u64()
+}
+
+// ---- Playing
+
+fn App.toggle_play(mut a: App) {
+    if a.playing is .Some(_) { return a.stop_playing(true) }
+    if a.doc.times.len() < 2u64 || a.tools.active() || a.held is .Some(_) || a.strip.grabbed is .Some(_) || a.is_busy() { return }
+    a.doc.end_edit()
+    a.playing = .Some(Play { from: a.doc.frame })
+}
+
+/// Stops, and shows the frame where it started again if it goes `back`.
+fn App.stop_playing(mut a: App, back: bool) {
+    let .Some(p) = std.mem.take(mut a.playing) else { return }
+    if back { let _ = a.doc.show_frame(p.from) }
+    a.follow_strip()
+}
+
+fn frame_ns(ms: u32) -> u64 { ms.to_u64() * 1_000_000u64 }
+
+/// Shows the frame that's due.
+fn App.play_on(mut a: App) {
+    let .Some(p) = a.playing else { return }
+    let n = a.doc.times.len()
+    let at = a.doc.frame
+    let due = p.due_ns ?? a.now_ns + frame_ns(a.doc.times[at])
+    // A frame that's late still gives the next one its time from when it should have shown, so that it doesn't play slower
+    // than it is. What was missed while the computer slept isn't played.
+    let turns: u64 = 0
+    while a.now_ns >= due && turns < n {
+        at = (at + 1u64) % n
+        due += frame_ns(a.doc.times[at])
+        turns += 1u64
+    }
+    if a.now_ns >= due { due = a.now_ns + frame_ns(a.doc.times[at]) }
+    a.playing = .Some(Play { from: p.from, due_ns: .Some(due) })
+    if at == a.doc.frame { return }
+    // The pictures that wait tell at once whether they're empty.
+    a.strip.filled.clear()
+    for l in 0u64..a.doc.layers.len() { a.strip.filled.push(a.doc.has_cel(l, at)) }
+    let _ = a.doc.show_frame(at)
+    a.strip.revision = .Some(a.doc.revision)
+    a.follow_strip()
+}
+
+/// Whether an animation goes on playing through this. Anything else stops it first, so nothing is changed in a frame that only
+/// flashes by.
+fn App.plays_through(a: App, m: Msg) -> bool {
+    if m is .Down { button, .. } { return a.space || button == .Middle }
+    m is .TogglePlay | .PlayDue | .Move { .. } | .Up { .. } | .Stop | .Leave | .Wheel { .. } | .Space { .. } | .Mods { .. } | .Focused { .. }
+        | .March | .Fit | .ActualSize | .Zoom { .. } | .ToggleGrid | .ToggleTiles | .ToggleTiling { .. } | .ToggleTimeline | .TurnStrip { .. } | .OpenMenu { .. } | .Pick { .. }
+        | .Hover { .. } | .Unhover | .TipDue | .NoticeOver | .Sized | .CopyDue
+}
+
+/// Whether this goes on from the frame that's playing, and not from where it started.
+fn App.takes_frame(a: App, m: Msg) -> bool {
+    m is .StepFrame { .. } | .EndFrame { .. } | .PressCel { .. } | .GrabFrame { .. } || (m is .Nudge { dx, dy } && a.steps_frame(dx, dy))
+}
+
+// ---- Frames
+
+/// Shows another frame, after what was typed for this one.
+fn App.go_to_frame(mut a: App, to: u64) {
+    a.finish_time()
+    if !a.tools.active() { let _ = a.doc.show_frame(std.num.min(to, a.doc.times.len() - 1u64)) }
+}
+
+/// Whether an arrow key goes through the animation. With a selection, the arrows move that.
+fn App.steps_frame(a: App, dx: i64, dy: i64) -> bool { a.doc.selection.is_empty() && dy == 0 && dx.abs() == 1 }
+
+/// Goes `by` frames on, and from the last to the first.
+fn App.step_frame(mut a: App, by: i64) {
+    let n = a.doc.times.len().to_i64()
+    a.go_to_frame((((a.doc.frame.to_i64() + by) % n + n) % n).to_u64())
+}
+
+/// A press on the timeline: on a frame, and maybe where a layer has its picture in it.
+fn App.press_cel(mut a: App, frame: u64, layer: Option<u64>) {
+    if a.tools.active() { return }
+    a.finish_rename()
+    a.go_to_frame(frame)
+    if layer is .Some(l) && l != a.doc.active {
+        a.doc.set_active(l)
+        a.chosen.clear()
+    }
+}
+
+fn App.add_frame(mut a: App, copies: bool) {
+    a.finish_time()
+    if a.tools.active() { return }
+    if a.doc.no_frame_room(copies) is .Some(why) { return a.say(a.tr(why), true) }
+    let _ = a.doc.add_frame(copies)
+}
+
+fn App.delete_frame(mut a: App) {
+    if a.tools.active() { return }
+    // What was typed was for the frame that goes.
+    a.strip.time = .None
+    let _ = a.doc.delete_frame()
+}
+
+/// Only the frame that was grabbed moves. Once something else has happened to the frames, nothing is held any more.
+fn App.carry_frame(mut a: App, to: u64, done: bool) {
+    let .Some(from) = a.strip.grabbed else { return }
+    if done {
+        let moved = std.mem.take(mut a.strip.carry) is .Some(_)
+        a.strip.grabbed = .None
+        if moved && from != to { let _ = a.doc.move_frame(from, to) }
+    } else if a.strip.carry is .Some(_) || to != from {
+        a.strip.carry = .Some(Carry { from, to })
+        a.bring_frame(to)
+    }
+}
+
+/// The frame that shows at place `at` while one is being carried.
+fn carried_to(at: u64, carry: Option<Carry>) -> u64 {
+    let .Some(k) = carry else { return at }
+    if at == k.to { k.from } else if at >= k.from && at < k.to { at + 1u64 } else if at > k.to && at <= k.from { at - 1u64 } else { at }
+}
+
+fn App.time_text(a: App) -> str { if a.strip.time is .Some(t) { t.clone() } else { "${a.doc.times[a.doc.frame]}" } }
+
+/// The time that's typed, if a frame can have it.
+fn App.time_typed(a: App) -> Option<u32> {
+    let .Some(n) = whole_number(a.time_text()) else { return .None }
+    if n < 1 { .None } else { .Some(std.num.min(n, pix.MAX_FRAME_MS.to_i64()).to_u32()) }
+}
+
+/// Gives the shown frame the time that was typed. Something that isn't a time is dropped.
+fn App.finish_time(mut a: App) {
+    let typed = a.time_typed()
+    if std.mem.take(mut a.strip.time) is .None { return }
+    if typed is .Some(ms) { let _ = a.doc.set_times(a.doc.frame, a.doc.frame + 1u64, ms) }
+}
+
+/// Gives every frame the time of the shown one, or what's typed there.
+fn App.same_times(mut a: App) {
+    let typed = a.time_typed()
+    a.strip.time = .None
+    if typed is .Some(ms) { let _ = a.doc.set_times(0u64, a.doc.times.len(), ms) }
+}
+
+// ---- What it shows
+
+/// Keeps the timeline up with the document: the shown frame and the active layer come into view when they change, and it opens
+/// when there's an animation all of a sudden.
+fn App.follow_strip(mut a: App) {
+    let (frames, layers) = (a.doc.times.len(), a.doc.layers.len())
+    if frames > 1u64 && a.strip.frames == 1u64 { a.strip.open = true }
+    if a.doc.frame != a.strip.frame || frames != a.strip.frames { a.bring_frame(a.doc.frame) }
+    if a.doc.active != a.strip.layer || layers != a.strip.layers {
+        let down = layers - 1u64 - a.doc.active
+        a.strip.above = std.num.clamp(a.strip.above, (down + 1u64).saturating_sub(STRIP_ROWS), down)
+    }
+    if a.strip.grabbed is .Some(k) && (k != a.doc.frame || a.strip.grabbed_at != a.doc.revision) {
+        a.strip.grabbed = .None
+        a.strip.carry = .None
+    }
+    a.strip.frame = a.doc.frame
+    a.strip.layer = a.doc.active
+    a.strip.frames = frames
+    a.strip.layers = layers
+    a.keep_strip()
+    if !a.strip.open || a.tools.active() || a.doc.is_trying() || a.strip.revision == .Some(a.doc.revision) { return }
+    a.strip.revision = .Some(a.doc.revision)
+    a.strip.filled.clear()
+    for l in 0u64..layers { a.strip.filled.push(a.doc.has_cel(l, a.doc.frame)) }
+}
+
+/// Moves the timeline as little as it takes for frame `at` to show.
+fn App.bring_frame(mut a: App, at: u64) {
+    a.strip.first = std.num.clamp(a.strip.first, (at + 1u64).saturating_sub(a.strip_columns()), at)
+}
+
+/// Leaves no empty room at the end that frames or layers could fill.
+fn App.keep_strip(mut a: App) {
+    a.strip.first = std.num.min(a.strip.first, a.doc.times.len().saturating_sub(a.strip_columns()))
+    a.strip.above = std.num.min(a.strip.above, a.doc.layers.len().saturating_sub(STRIP_ROWS))
+}
+
+/// The wheel goes along the frames, or over the names up and down the layers. `steps` counts notches away from the user.
+fn App.turn_strip(mut a: App, steps: f32, names: bool) {
+    a.strip.wheel += steps
+    let whole = a.strip.wheel.to_i64()
+    if whole == 0 { return }
+    a.strip.wheel -= whole.to_f32()
+    if names { a.strip.above = std.num.max(a.strip.above.to_i64() - whole, 0i64).to_u64() } else { a.strip.first = std.num.max(a.strip.first.to_i64() - 3 * whole, 0i64).to_u64() }
+    a.keep_strip()
+}
+
+/// Which place the pointer is over, counted from the first frame. One step past the edges, so that a drag goes on there.
+fn App.place_at(a: App, x: f32) -> u64 {
+    let column = std.num.clamp((x / CEL_W).floor().to_i64(), -1i64, a.strip_columns().to_i64())
+    std.num.clamp(a.strip.first.to_i64() + column, 0i64, a.doc.times.len().to_i64() - 1).to_u64()
+}
+
+fn timeline(mut v: ui.View<Msg>, a: App) {
+    v.col("timeline", ui.Box { style: v.style(ui.Style { bg: .Some(ink().surface), clip_children: true }), w: .Fill, h: .Fixed { pt: TIMELINE_H } }) { mut v =>
+        line_h(mut v, "line")
+        strip_head(mut v, a)
+        v.row("grid", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            strip_names(mut v, a)
+            strip_frames(mut v, a)
+        }
+    }
+}
+
+fn strip_head(mut v: ui.View<Msg>, a: App) {
+    let t = ink()
+    let n = a.doc.times.len()
+    let many = n > 1u64
+    let st = v.style(ui.Style { pad: ui.Insets { left: 8.0, top: 0.0, right: 6.0, bottom: 0.0 } })
+    v.row("head", ui.Box { style: st, w: .Fill, h: .Fixed { pt: STRIP_HEAD_H - 1.0 }, align: .Center, gap: 14.0 }) { mut v =>
+        v.row("play", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
+            let on = a.playing is .Some(_)
+            icon_button(mut v, a, "first", 26.0, .End { back: true }, false, many, Hint { text: a.tr("First frame"), keys: "Home" }, Msg.EndFrame { last: false })
+            icon_button(mut v, a, "back", 26.0, .Next { back: true }, false, many, Hint { text: a.tr("Previous frame"), keys: "←" }, Msg.StepFrame { by: -1 })
+            icon_button(mut v, a, "toggle", 26.0, if on { .Halt } else { .Play }, on, many, Hint { text: a.tr(if on { "Stop" } else { "Play" }), keys: "Enter" }, Msg.TogglePlay)
+            icon_button(mut v, a, "next", 26.0, .Next { back: false }, false, many, Hint { text: a.tr("Next frame"), keys: "→" }, Msg.StepFrame { by: 1 })
+            icon_button(mut v, a, "last", 26.0, .End { back: false }, false, many, Hint { text: a.tr("Last frame"), keys: "End" }, Msg.EndFrame { last: true })
+        }
+        v.row("edit", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
+            icon_button(mut v, a, "copy", 26.0, .Copy, false, true, Hint { text: a.tr("New frame like this one"), keys: "Alt+N" }, Msg.AddFrame { copies: true })
+            icon_button(mut v, a, "add", 26.0, .Plus, false, true, Hint { text: a.tr("New empty frame"), keys: "Alt+B" }, Msg.AddFrame { copies: false })
+            icon_button(mut v, a, "delete", 26.0, .Trash, false, many, Hint { text: a.tr("Delete frame"), keys: "Alt+C" }, Msg.DeleteFrame)
+        }
+        v.row("time", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 5.0 }) { mut v =>
+            v.text("label", a.tr("Time"), text_style(mut v, 12.0, ui.FACE_REGULAR, t.muted))
+            v.field("value", a.tr("Time of the frame in milliseconds"), a.time_text(), ui.FieldSpec { w: .Fixed { pt: 52.0 }, h: .Fixed { pt: 24.0 }, style: field_style(mut v, "value", 12.0, a.time_typed() is .Some(_)) }) { move text => Msg.TypeTime { text } }
+            field_use(mut v, Msg.TimeDone { leave: false })
+            v.on_key(.Enter, ui.Mods {}, Msg.TimeDone { leave: true })
+            v.on_key(.Escape, ui.Mods {}, Msg.TimeDrop)
+            v.text("unit", "ms", text_style(mut v, 12.0, ui.FACE_REGULAR, t.muted))
+            icon_button(mut v, a, "same", 26.0, .Even, false, many, Hint { text: a.tr("Give every frame this time") }, Msg.SameTimes)
+        }
+        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+        v.row("end", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            v.text("count", "${a.doc.frame + 1u64} / $n", number_style(mut v, 11.5, t.muted, .Right))
+            icon_button(mut v, a, "close", 24.0, .Close, false, true, Hint { text: a.tr("Hide the timeline") }, Msg.ToggleTimeline)
+        }
+    }
+}
+
+/// The layer in a row of the timeline, if there's one. The top layer comes first, and is the last in the document.
+fn App.row_layer(a: App, row: u64) -> Option<u64> {
+    let down = a.strip.above + row
+    if down < a.doc.layers.len() { .Some(a.doc.layers.len() - 1u64 - down) } else { .None }
+}
+
+fn strip_names(mut v: ui.View<Msg>, a: App) {
+    let t = ink()
+    v.stack("names", ui.Box { w: .Fixed { pt: NAMES_W }, h: .Fill }) { mut v =>
+        v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.decorative()
+            v.spacer("top", .Fill, .Fixed { pt: NUMBERS_H })
+            for row in 0u64..STRIP_ROWS {
+                let .Some(l) = a.row_layer(row) else { break }
+                let layer = a.doc.layers[l]
+                let font = ui.Font.sized(11.5, if l == a.doc.active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
+                let st = v.style(ui.Style {
+                    font, color: .Some(if !layer.visible { t.subtle } else if l == a.doc.active { t.text } else { t.muted })
+                    pad: ui.Insets { left: 14.0, top: 3.0, right: 4.0, bottom: 0.0 }
+                })
+                let behind = v.style(ui.Style { bg: .Some(if l == a.doc.active { hover_ink() } else { ui.Color.clear() }) })
+                v.row_ix(row, ui.Box { style: behind, w: .Fill, h: .Fixed { pt: CEL_H } }) { mut v => v.text_box("name", cut_text(mut v, layer.name, font, NAMES_W - 20.0), .Fill, .Fill, st) }
+            }
+        }
+        v.rect("hit", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
+        v.describe_label(a.tr("Layers"))
+        v.on_input_masked(ui.InputMask.of(.Down).union(ui.InputMask.of(.Wheel))) { move e =>
+            match move e.kind {
+                .Down { button: _, clicks: _ } => {
+                    if e.y < NUMBERS_H { .Take } else if a.row_layer(((e.y - NUMBERS_H) / CEL_H).floor().to_u64()) is .Some(index) { .Send(Msg.PressLayer { index }) } else { .Take }
+                }
+                .Wheel { dx: _, dy, precise } => .Send(Msg.TurnStrip { steps: wheel_steps(dy, precise), names: true })
+                _ => .Pass
+            }
+        }
+    }
+}
+
+fn strip_frames(mut v: ui.View<Msg>, a: App) {
+    let t = ink()
+    let shown = std.num.min(a.strip_columns(), a.doc.times.len() - std.num.min(a.strip.first, a.doc.times.len() - 1u64))
+    let wide = a.strip_columns().to_f32() * CEL_W + STRIP_EDGE
+    v.stack("frames", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.canvas_static("cels", ui.Size { w: wide, h: NUMBERS_H + CEL_H * STRIP_ROWS.to_f32() + STRIP_BAR_H }) { mut c => draw_strip(mut c, a, shown, wide) }
+        v.decorative()
+        v.row("numbers", ui.Box { w: .Hug, h: .Fixed { pt: NUMBERS_H } }) { mut v =>
+            v.decorative()
+            for k in 0u64..shown {
+                let frame = carried_to(a.strip.first + k, a.strip.carry)
+                let on = frame == a.doc.frame
+                let st = v.style(ui.Style { font: ui.Font { tabular_digits: true, ..ui.Font.aligned(if frame < 999u64 { 11.0 } else { 9.5 }, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, .Center) }, color: .Some(if on { t.text } else { t.muted }), pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } })
+                v.row_ix(k, ui.Box { w: .Fixed { pt: CEL_W }, h: .Fill }) { mut v => v.text_box("n", "${frame + 1u64}", .Fill, .Fill, st) }
+            }
+        }
+        v.col("hits", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.rect("numbers", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fixed { pt: NUMBERS_H } })
+            v.describe_label(a.tr("Frames"))
+            v.on_drag { e =>
+                let at = a.place_at(e.x - e.rect.x)
+                match e.kind {
+                    .Start => .Some(Msg.GrabFrame { frame: at })
+                    .Move => .Some(Msg.CarryFrame { to: at, done: false })
+                    .End => .Some(Msg.CarryFrame { to: at, done: true })
+                    .Cancel => .Some(Msg.CarryStop)
+                }
+            }
+            wheel_along(mut v)
+            v.rect("cels", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
+            v.describe_label(a.tr("Pictures in the frames"))
+            v.on_drag { e =>
+                let frame = a.place_at(e.x - e.rect.x)
+                match e.kind {
+                    .Start => .Some(Msg.PressCel { frame, layer: a.row_layer(std.num.max((e.y - e.rect.y) / CEL_H, 0.0f32).floor().to_u64()) })
+                    .Move => if frame == a.doc.frame { .None } else { .Some(Msg.PressCel { frame, layer: .None }) }
+                    _ => .None
+                }
+            }
+            wheel_along(mut v)
+        }
+    }
+}
+
+fn wheel_along(mut v: ui.View<Msg>) {
+    v.on_input_masked(ui.InputMask.of(.Wheel)) { move e =>
+        match e.kind {
+            .Wheel { dx, dy, precise } => .Send(Msg.TurnStrip { steps: wheel_steps(if dx.abs() > dy.abs() { dx } else { dy }, precise), names: false })
+            _ => .Pass
+        }
+    }
+}
+
+/// A filled box, drawn as a wide line.
+fn fill_box(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, color: ui.Color) {
+    c.line(at(x, y + h * 0.5), at(x + w, y + h * 0.5), ui.canvas.StrokeStyle { width: h, ink: color })
+}
+
+/// The dots, what's behind them, and the bars that tell which part of a long animation or of many layers this is.
+fn draw_strip(mut c: ui.canvas.Ctx, a: App, shown: u64, wide: f32) {
+    let t = ink()
+    let high = CEL_H * STRIP_ROWS.to_f32()
+    let (frames, layers) = (a.doc.times.len(), a.doc.layers.len())
+    for row in 0u64..STRIP_ROWS {
+        if a.row_layer(row) is .Some(l) && l == a.doc.active { fill_box(mut c, 0.0, NUMBERS_H + row.to_f32() * CEL_H, wide, CEL_H, hover_ink()) }
+    }
+    for k in 0u64..shown {
+        let x = k.to_f32() * CEL_W
+        let frame = carried_to(a.strip.first + k, a.strip.carry)
+        let on = frame == a.doc.frame
+        if on { fill_box(mut c, x, 0.0, CEL_W, NUMBERS_H + high, if a.strip.carry is .None { press_ink() } else { edge_ink() }) }
+        for row in 0u64..STRIP_ROWS {
+            let .Some(l) = a.row_layer(row) else { break }
+            let (mid, y) = (x + CEL_W * 0.5, NUMBERS_H + (row.to_f32() + 0.5) * CEL_H)
+            let here = on && l == a.doc.active
+            if here { fill_box(mut c, x + 1.0, y - CEL_H * 0.5 + 1.0, CEL_W - 2.0, CEL_H - 2.0, t.accent) }
+            let has = if on && l < a.strip.filled.len() { a.strip.filled[l] } else if on { false } else { a.doc.has_cel(l, frame) }
+            if has {
+                c.arc(at(mid, y), 1.75, 0.0, motion.TAU, ui.canvas.StrokeStyle { width: 3.5, ink: if here { t.text } else if a.doc.layers[l].visible { t.muted } else { t.subtle } })
+            } else if !here { fill_box(mut c, mid - 0.75, y - 0.75, 1.5, 1.5, edge_ink()) }
+        }
+    }
+    let room = a.strip_columns()
+    if frames > room {
+        let whole = room.to_f32() * CEL_W
+        let long = std.num.max(whole * room.to_f32() / frames.to_f32(), 16.0f32)
+        fill_box(mut c, (whole - long) * a.strip.first.to_f32() / (frames - room).to_f32(), NUMBERS_H + high + 1.0, long, 3.0, edge_ink())
+    }
+    if layers > STRIP_ROWS {
+        let long = std.num.max(high * STRIP_ROWS.to_f32() / layers.to_f32(), 12.0f32)
+        fill_box(mut c, wide - 5.0, NUMBERS_H + (high - long) * a.strip.above.to_f32() / (layers - STRIP_ROWS).to_f32(), 3.0, long, edge_ink())
+    }
+}

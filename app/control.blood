@@ -204,7 +204,7 @@ fn App.answer(mut a: App, line: str, win: Seen) -> str needs { native.Windows, n
 
 /// Whether the user is in the middle of something that a command would get mixed up with.
 fn App.is_engaged(a: App) -> bool {
-    !(a.dialog is .Closed) || a.tools.active() || a.doc.is_drawing() || a.doc.is_editing() || a.job is .Some(_) || a.rename is .Some(_) || a.typed is .Some(_) || a.layer_carry is .Some(_) || a.swatch_carry is .Some(_)
+    !(a.dialog is .Closed) || a.tools.active() || a.doc.is_drawing() || a.doc.is_editing() || a.job is .Some(_) || a.rename is .Some(_) || a.typed is .Some(_) || a.strip.time is .Some(_) || a.strip.grabbed is .Some(_) || a.layer_carry is .Some(_) || a.swatch_carry is .Some(_)
 }
 
 fn App.obey(mut a: App, line: str, win: Seen) -> str needs { native.Windows, native.Paths, std.sys.Fs } fails { pix.Refused } {
@@ -232,6 +232,8 @@ fn App.obey(mut a: App, line: str, win: Seen) -> str needs { native.Windows, nat
         }
         _ => ()
     }
+    // What's playing isn't where the user was.
+    a.stop_playing(true)
     if a.is_engaged() { fail pix.Refused { why: "The editor is busy. Try again after the current operation finishes." } }
     match name {
         "open" => {
@@ -265,7 +267,7 @@ fn App.obey(mut a: App, line: str, win: Seen) -> str needs { native.Windows, nat
     if said == "" { "{\"ok\":true}" } else { "{\"ok\":true,\"text\":${pix.quoted(said)}}" }
 }
 
-const HELP_JSON: str = "{\"ok\":true,\"commands\":[\"state\",\"screenshot <path.png>\",\"open <path>\",\"save [path.vkpx]\",\"export <path.png>\",\"quit\",\"ping\",\"help\"],\"edits\":[\"layer\",\"select\",\"transform\",\"resize\",\"trim\",\"crop\",\"flip\",\"fill\",\"draw\",\"palette\",\"undo\",\"redo\"],\"note\":\"The edits are the script commands that bloodpix_cli --help lists.\"}"
+const HELP_JSON: str = "{\"ok\":true,\"commands\":[\"state\",\"screenshot <path.png>\",\"open <path>\",\"save [path.vkpx]\",\"export <path.png>\",\"quit\",\"ping\",\"help\"],\"edits\":[\"layer\",\"frame\",\"select\",\"transform\",\"resize\",\"trim\",\"crop\",\"flip\",\"fill\",\"draw\",\"palette\",\"undo\",\"redo\"],\"note\":\"The edits are the script commands that bloodpix_cli --help lists.\"}"
 
 /// The names of the tools are vkpix's.
 fn App.tool_text(a: App) -> str {
@@ -291,7 +293,7 @@ fn App.state_json(a: App, win: Seen) -> str {
     let r = s.area
     let selection = if s.is_empty() { "null" } else { "{\"count\":${s.count},\"left\":${r.x0},\"top\":${r.y0},\"right\":${r.x1 - 1},\"bottom\":${r.y1 - 1},\"width\":${r.w()},\"height\":${r.h()}}" }
     let files = "\"project\":${pix.path_json(a.path)},\"export\":${pix.path_json(a.export_path)}"
-    let layers = "\"activeLayer\":${d.active},\"layerCount\":${d.layers.len()},\"paletteSize\":${d.palette.len()}"
+    let layers = "\"activeLayer\":${d.active},\"layerCount\":${d.layers.len()},\"paletteSize\":${d.palette.len()},${d.frames_json()},\"playing\":${a.playing is .Some(_)}"
     let view = "\"tool\":\"${a.tool_text()}\",\"brushSize\":${t.brush.size},\"pixelPerfect\":${t.perfect},\"zoom\":${at.zoom},\"panX\":${at.x},\"panY\":${at.y},\"showGrid\":${a.grid}"
     let tiles = "\"showTileGrid\":${a.show_tiles},\"tileGridX\":${g.x},\"tileGridY\":${g.y},\"tileGridWidth\":${g.w},\"tileGridHeight\":${g.h},\"repeatX\":${t.tiling.across},\"repeatY\":${t.tiling.down},\"symmetryX\":${t.symmetry.across},\"symmetryY\":${t.symmetry.down},\"lockTransparency\":${t.lock_alpha}"
     "{\"width\":${d.w},\"height\":${d.h},$files,${d.history_json()},$layers,$view,$tiles,\"windowWidth\":${win.w},\"windowHeight\":${win.h},\"totalTimeMs\":${a.edit_ms},\"layers\":${d.layers_json()},\"selection\":$selection}"

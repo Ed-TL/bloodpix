@@ -1,0 +1,509 @@
+/// The timeline and playing, by messages and with the mouse and the keyboard in a window that's only in memory.
+namespace bloodpix
+
+/// A layered image with `frames` frames, each with a pixel of its own on the lowest layer, and the first one shown.
+fn animated(layers: u64, frames: u64) -> App {
+    let a = layered(1u64, 0u64)
+    for _ in 1u64..layers { send(mut a, .AddLayer) }
+    send(mut a, .SelectLayer { index: 0u64 })
+    for i in 0u64..frames {
+        if i > 0u64 { send(mut a, .AddFrame { copies: false }) }
+        dot_at(mut a, i.to_i64())
+    }
+    send(mut a, .EndFrame { last: false })
+    a.doc.history = pix.History {}
+    a
+}
+
+fn dot_at(mut a: App, x: i64) {
+    a.doc.begin_stroke("Edit")
+    a.doc.paint(pix.Run { y: 0, x0: x, x1: x + 1 }, pix.WHITE)
+    a.doc.end_stroke()
+}
+
+/// Which frame this was when the image was made, by its pixel, or 99 if it has none.
+fn frame_mark(a: App) -> i64 {
+    for x in 0i64..a.doc.w { if a.doc.layers[0].image.at(x, 0) == pix.WHITE { return x } }
+    99
+}
+
+fn strip_id() -> ui.Id { ui.key("window").child("frame").child("middle").child("work").child("timeline") }
+
+fn open_scene(mut a: App, mut sh: ui.FakeShell, w: f32, h: f32) -> ui.Scene<Msg> {
+    let scene = ui.Scene.open<Msg>(1024u64, w, h)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    scene
+}
+
+fn head_id(row: str, key: str) -> ui.Id { strip_id().child("head").child(row).child(key).child("hit") }
+
+/// The middle of place `k` in the numbers, or in `row` of the pictures.
+fn cel_place(scene: ui.Scene<Msg>, k: u64, row: Option<u64>) -> (f32, f32) {
+    let hits = strip_id().child("grid").child("frames").child("hits")
+    let r = scene.rect_of(hits.child(if row is .None { "numbers" } else { "cels" })) ?? ui.Rect.zero()
+    (r.x + (k.to_f32() + 0.5) * CEL_W, r.y + ((row ?? 0u64).to_f32() + 0.5) * CEL_H)
+}
+
+fn drag_over(mut scene: ui.Scene<Msg>, mut a: App, mut sh: ui.FakeShell, places: [(f32, f32)]) {
+    scene.input_with(mut a, .Move { x: places[0].0, y: places[0].1 }, paint, act)
+    scene.input_with(mut a, .Down { x: places[0].0, y: places[0].1 }, paint, act)
+    for p in places {
+        scene.input_with(mut a, .Move { x: p.0, y: p.1 }, paint, act)
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    }
+    let last = places[places.len - 1u64]
+    scene.input_with(mut a, .Up { x: last.0, y: last.1 }, paint, act)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+}
+
+test "the timeline opens with the first frame that's added, and stays closed once it's hidden" {
+    let a = editor(1.0)
+    assert !a.strip.open && a.strip_h() == 0.0
+    send(mut a, .AddFrame { copies: true })
+    assert a.strip.open && a.strip_h() == TIMELINE_H && a.doc.times.len() == 2u64 && a.doc.frame == 1u64
+    send(mut a, .ToggleTimeline)
+    send(mut a, .AddFrame { copies: false })
+    assert !a.strip.open && a.doc.times.len() == 3u64
+    // A file with an animation opens it, and one without leaves it as it is.
+    a.show(pix.Document.new(8, 8), .None)
+    assert !a.strip.open
+    let d = pix.Document.new(8, 8)
+    assert d.add_frame()
+    a.show(move d, .None)
+    assert a.strip.open
+    a.show(pix.Document.new(8, 8), .None)
+    assert a.strip.open && a.strip.frames == 1u64
+}
+
+test "the arrows, Home and End go through the frames unless something is selected" {
+    let a = animated(1u64, 4u64)
+    let sh = ui.FakeShell {}
+    let scene = open_scene(mut a, mut sh, 900.0, 640.0)
+    for (key, want) in [(ui.KeyIn.Right, 1u64), (ui.KeyIn.Right, 2u64), (ui.KeyIn.Left, 1u64), (ui.KeyIn.End, 3u64), (ui.KeyIn.Right, 0u64), (ui.KeyIn.Left, 3u64), (ui.KeyIn.Home, 0u64), (ui.KeyIn.Down, 0u64)] {
+        scene.input_with(mut a, .Key { key }, paint, act)
+        assert a.doc.frame == want && frame_mark(a) == want.to_i64()
+    }
+    // Going through them is no change.
+    assert !a.doc.history.can_undo()
+    send(mut a, .SelectAll)
+    scene.input_with(mut a, .Key { key: .Right }, paint, act)
+    assert a.doc.frame == 0u64 && frame_mark(a) == 1 && a.doc.history.undo_label() == .Some("Move selection")
+    scene.close()
+}
+
+test "Alt and a letter add and delete frames, with and without Caps Lock" {
+    for up in [0u32, 32u32] {
+        let a = animated(1u64, 2u64)
+        let sh = ui.FakeShell {}
+        let scene = open_scene(mut a, mut sh, 900.0, 640.0)
+        let alt = ui.Mods { opt: true }
+        scene.input_with(mut a, .Key { key: letter(110u32 - up), mods: alt }, paint, act)
+        assert a.doc.times.len() == 3u64 && a.doc.frame == 1u64 && frame_mark(a) == 0
+        scene.input_with(mut a, .Key { key: letter(98u32 - up), mods: alt }, paint, act)
+        assert a.doc.times.len() == 4u64 && a.doc.frame == 2u64 && frame_mark(a) == 99 && a.tools.tool == .Pencil
+        scene.input_with(mut a, .Key { key: letter(99u32 - up), mods: alt }, paint, act)
+        assert a.doc.times.len() == 3u64 && a.doc.frame == 2u64 && frame_mark(a) == 1
+        for _ in 0u64..3u64 { send(mut a, .Undo) }
+        assert a.doc.times.len() == 2u64 && !a.doc.history.can_undo()
+        scene.close()
+    }
+}
+
+test "an animation plays each frame for its time, and goes back to where it started" {
+    let a = animated(2u64, 3u64)
+    let _ = a.doc.set_times(1u64, 2u64, 250u32)
+    a.doc.mark_saved()
+    send(mut a, .StepFrame { by: 1 })
+    let ms: u64 = 1_000_000
+    a.tick(5_000u64 * ms)
+    // The clock can be far behind when the key comes.
+    send(mut a, .TogglePlay)
+    assert a.playing == .Some(Play { from: 1u64 })
+    a.tick(9_000u64 * ms)
+    for (at, want) in [(9_000u64, 1u64), (9_249u64, 1u64), (9_250u64, 2u64), (9_349u64, 2u64), (9_355u64, 0u64), (9_449u64, 0u64), (9_450u64, 1u64), (9_699u64, 1u64), (9_700u64, 2u64)] {
+        a.tick(at * ms)
+        assert a.doc.frame == want && frame_mark(a) == want.to_i64() && a.strip.filled == [true, false]
+    }
+    // After a pause, it goes on from there and doesn't rush.
+    a.tick(60_000u64 * ms)
+    let there = a.doc.frame
+    a.tick(60_099u64 * ms)
+    assert a.doc.frame == there
+    assert !a.doc.dirty()
+    // The copy of unsaved work waits for the end.
+    a.rescue.since_ns = .Some(a.now_ns)
+    assert a.copy_due() is .None
+    send(mut a, .TogglePlay)
+    assert a.copy_due() is .Some(_) && a.playing is .None && a.doc.frame == 1u64 && frame_mark(a) == 1 && !a.doc.dirty()
+    a.tick(70_000u64 * ms)
+    assert a.doc.frame == 1u64
+    // A single frame has nothing to play.
+    let one = editor(1.0)
+    send(mut one, .TogglePlay)
+    assert one.playing is .None
+}
+
+test "nothing can be changed while an animation plays" {
+    for (m, goes_on, frame) in [
+        (Msg.Undo, false, 0u64),
+        (Msg.AddLayer, false, 0u64),
+        (Msg.Escape, false, 0u64),
+        (Msg.DeleteFrame, false, 0u64),
+        (Msg.Save, false, 0u64),
+        (Msg.SetTool { tool: .Eraser }, false, 0u64),
+        // These go on from the frame that showed.
+        (Msg.StepFrame { by: 1 }, false, 0u64),
+        (Msg.Nudge { dx: -1, dy: 0 }, false, 1u64),
+        // The other arrows don't step, so they only stop it.
+        (Msg.Nudge { dx: 0, dy: 1 }, false, 0u64),
+        (Msg.Nudge { dx: 10, dy: 0 }, false, 0u64),
+        (Msg.PressCel { frame: 2u64, layer: .Some(1u64) }, false, 2u64),
+        (Msg.Zoom { steps: 1 }, true, 2u64),
+        (Msg.ToggleGrid, true, 2u64),
+        (Msg.OpenMenu { menu: .View }, true, 2u64),
+        (Msg.Wheel { x: 20.0, y: 20.0, steps: 1.0, mods: ui.Mods {} }, true, 2u64),
+        (Msg.Down { button: .Middle, x: 20.0, y: 20.0, mods: ui.Mods {} }, true, 2u64),
+    ] {
+        let a = animated(2u64, 3u64)
+        a.tick(1_000_000_000u64)
+        send(mut a, .TogglePlay)
+        for at in [1_000_000_001u64, 1_100_000_001u64, 1_200_000_001u64] { a.tick(at) }
+        assert a.doc.frame == 2u64
+        send(mut a, m.clone())
+        assert (a.playing is .Some(_)) == goes_on && a.doc.frame == frame
+    }
+    // A press on the image stops it and paints nothing, and the next one paints on the frame where it started.
+    let a = animated(1u64, 3u64)
+    a.tick(1_000_000_000u64)
+    send(mut a, .TogglePlay)
+    a.tick(1_000_000_001u64)
+    a.tick(1_100_000_001u64)
+    assert a.doc.frame == 1u64
+    drag(mut a, .Left, (5, 5), (9, 5), ui.Mods {})
+    assert a.playing is .None && a.doc.frame == 0u64 && !a.doc.history.can_undo() && a.held is .None
+    drag(mut a, .Left, (5, 5), (9, 5), ui.Mods {})
+    assert a.doc.history.can_undo() && a.doc.layers[0].cels[1].px.len() == 1u64
+}
+
+test "Enter plays and stops, and a button does the same" {
+    let a = animated(1u64, 3u64)
+    let sh = ui.FakeShell {}
+    let scene = open_scene(mut a, mut sh, 900.0, 640.0)
+    scene.input_with(mut a, .Key { key: .Enter }, paint, act)
+    assert a.playing is .Some(_)
+    scene.input_with(mut a, .Key { key: .Enter }, paint, act)
+    assert a.playing is .None
+    click(mut scene, mut a, mut sh, head_id("play", "toggle"))
+    assert a.playing is .Some(_) && scene.focused() == canvas_id()
+    // Enter goes to the image, not to the button that was pressed last.
+    scene.input_with(mut a, .Key { key: .Enter }, paint, act)
+    assert a.playing is .None
+    click(mut scene, mut a, mut sh, head_id("edit", "copy"))
+    scene.input_with(mut a, .Key { key: .Enter }, paint, act)
+    assert a.doc.times.len() == 4u64 && a.playing is .Some(_)
+    scene.close()
+}
+
+test "a press in the timeline shows that frame and takes that layer" {
+    let a = animated(3u64, 5u64)
+    let sh = ui.FakeShell {}
+    let scene = open_scene(mut a, mut sh, 900.0, 640.0)
+    drag_over(mut scene, mut a, mut sh, [cel_place(scene, 3u64, .Some(0u64))])
+    assert a.doc.frame == 3u64 && a.doc.active == 2u64 && scene.focused() == canvas_id()
+    drag_over(mut scene, mut a, mut sh, [cel_place(scene, 1u64, .None)])
+    assert a.doc.frame == 1u64 && a.doc.active == 2u64
+    // Past the last frame is the last one, and under the lowest layer is no layer.
+    drag_over(mut scene, mut a, mut sh, [cel_place(scene, 9u64, .Some(3u64))])
+    assert a.doc.frame == 4u64 && a.doc.active == 2u64
+    // A drag over the pictures goes through the frames.
+    let past: Vec<(f32, f32)> = []
+    for k in [4u64, 2u64, 1u64] { past.push(cel_place(scene, k, .Some(2u64))) }
+    drag_over(mut scene, mut a, mut sh, past)
+    assert a.doc.frame == 1u64 && a.doc.active == 0u64 && !a.doc.history.can_undo()
+    // The names.
+    let names = scene.rect_of(strip_id().child("grid").child("names").child("hit")) ?? ui.Rect.zero()
+    assert names.w == NAMES_W
+    for (row, want) in [(0u64, 2u64), (1u64, 1u64), (3u64, 1u64)] {
+        drag_over(mut scene, mut a, mut sh, [(names.x + 30.0, names.y + NUMBERS_H + (row.to_f32() + 0.5) * CEL_H)])
+        assert a.doc.active == want && a.doc.frame == 1u64
+    }
+    scene.close()
+}
+
+test "a frame is moved by dragging its number" {
+    let a = animated(1u64, 5u64)
+    let sh = ui.FakeShell {}
+    let scene = open_scene(mut a, mut sh, 900.0, 640.0)
+    drag_over(mut scene, mut a, mut sh, [cel_place(scene, 1u64, .None), cel_place(scene, 2u64, .None), cel_place(scene, 3u64, .None)])
+    assert a.doc.frame == 3u64 && frame_mark(a) == 1 && a.strip.carry is .None && a.doc.history.undo_label() == .Some("Move frame")
+    let order: Vec<i64> = []
+    for i in 0u64..5u64 {
+        send(mut a, .PressCel { frame: i, layer: .None })
+        order.push(frame_mark(a))
+    }
+    assert order == [0, 2, 3, 1, 4]
+    send(mut a, .Undo)
+    assert frame_mark(a) == 1 && a.doc.frame == 1u64
+    // Back to where it was is no move.
+    drag_over(mut scene, mut a, mut sh, [cel_place(scene, 2u64, .None), cel_place(scene, 4u64, .None), cel_place(scene, 2u64, .None)])
+    assert a.strip.carry is .None && !a.doc.history.can_undo() && a.doc.frame == 2u64
+    // Where the frames show while one is on its way is where they end up.
+    for from in 0u64..6u64 { for to in 0u64..6u64 {
+        let now: Vec<u64> = [0, 1, 2, 3, 4, 5]
+        let f = now.remove(from)?
+        now.insert(to, f) ?? ()
+        for k in 0u64..6u64 { assert carried_to(k, .Some(Carry { from, to })) == now[k] }
+    } }
+    scene.close()
+}
+
+test "a frame that's being dragged is let go when something else happens to the frames" {
+    for m in [Msg.DeleteFrame, Msg.AddFrame { copies: true }, Msg.StepFrame { by: 1 }, Msg.Undo, Msg.TogglePlay] {
+        let a = animated(2u64, 4u64)
+        send(mut a, .AddFrame { copies: false })
+        let sh = ui.FakeShell {}
+        let scene = open_scene(mut a, mut sh, 900.0, 640.0)
+        let (x, y) = cel_place(scene, 4u64, .None)
+        scene.input_with(mut a, .Move { x, y }, paint, act)
+        scene.input_with(mut a, .Down { x, y }, paint, act)
+        scene.input_with(mut a, .Move { x: x - 3.0 * CEL_W, y }, paint, act)
+        assert a.strip.grabbed == .Some(4u64) && a.strip.carry == .Some(Carry { from: 4u64, to: 1u64 })
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+        let stays = m is .TogglePlay
+        ui.dispatch_with(mut scene, mut a, m.clone(), paint, act)
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+        assert a.playing is .None && (a.strip.carry is .Some(_)) == stays
+        let n = a.doc.history.undo.len()
+        scene.input_with(mut a, .Move { x: x - 2.0 * CEL_W, y }, paint, act)
+        scene.input_with(mut a, .Up { x: x - 2.0 * CEL_W, y }, paint, act)
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+        assert a.strip.grabbed is .None && a.strip.carry is .None && a.doc.history.undo.len() == n + (if stays { 1u64 } else { 0u64 })
+        scene.close()
+    }
+}
+
+test "undoing a moved frame lets go of another one that has come to the same place" {
+    let a = animated(1u64, 4u64)
+    for m in [Msg.GrabFrame { frame: 0u64 }, Msg.CarryFrame { to: 2u64, done: false }, Msg.CarryFrame { to: 2u64, done: true }] { send(mut a, m.clone()) }
+    assert a.doc.frame == 2u64
+    for m in [Msg.GrabFrame { frame: 0u64 }, Msg.CarryFrame { to: 1u64, done: false }] { send(mut a, m.clone()) }
+    assert a.strip.grabbed == .Some(0u64) && a.strip.carry is .Some(_)
+    send(mut a, .Undo)
+    let n = a.doc.history.undo.len()
+    assert a.doc.frame == 0u64 && a.strip.grabbed is .None && a.strip.carry is .None
+    send(mut a, .CarryFrame { to: 1u64, done: true })
+    assert a.doc.frame == 0u64 && a.doc.history.undo.len() == n
+}
+
+test "frames stay as they are while pixels are being moved" {
+    let a = animated(1u64, 3u64)
+    send(mut a, .SetTool { tool: .Select })
+    send(mut a, .SelectAll)
+    let (x, y) = middle_of(a, 5, 5)
+    send(mut a, .Down { button: .Left, x, y, mods: ui.Mods {} })
+    for m in [Msg.DeleteFrame, Msg.AddFrame { copies: true }, Msg.StepFrame { by: 1 }, Msg.PressCel { frame: 2u64, layer: .None }, Msg.TogglePlay] {
+        send(mut a, m.clone())
+        assert a.doc.times.len() == 3u64 && a.doc.frame == 0u64 && a.playing is .None
+    }
+    let (x, y) = middle_of(a, 8, 5)
+    send(mut a, .Move { x, y, mods: ui.Mods {} })
+    send(mut a, .Up { button: .Left, x, y, mods: ui.Mods {} })
+    assert a.doc.frame == 0u64 && frame_mark(a) == 3
+}
+
+test "a time that's being typed is saved, and asked about" {
+    let a = animated(1u64, 2u64)
+    a.doc.mark_saved()
+    send(mut a, .TypeTime { text: "70" })
+    send(mut a, .Save)
+    assert a.doc.times == [70u32, 100u32] && a.job is .Some(_)
+    a.job = .None
+    a.doc.mark_saved()
+    send(mut a, .TypeTime { text: "90" })
+    send(mut a, .Ask { next: .Quit })
+    assert a.doc.times == [90u32, 100u32] && a.dialog == .Unsaved { next: .Quit }
+}
+
+test "a typed time counts for the frame where it was typed, or for all" {
+    let a = animated(1u64, 3u64)
+    for (text, want) in [("250", 250u32), ("0", 250u32), ("", 250u32), ("1", 1u32), ("99999", 65_535u32), ("80", 80u32)] {
+        send(mut a, .TypeTime { text: text.clone() })
+        assert a.is_typing()
+        send(mut a, .TimeDone { leave: true })
+        assert a.doc.times == [want, 100u32, 100u32] && !a.is_typing() && a.time_text() == "$want"
+    }
+    send(mut a, .TypeTime { text: "40" })
+    send(mut a, .PressCel { frame: 2u64, layer: .None })
+    assert a.doc.times == [40u32, 100u32, 100u32] && a.doc.frame == 2u64
+    send(mut a, .TypeTime { text: "7" })
+    send(mut a, .TimeDrop)
+    assert a.doc.times == [40u32, 100u32, 100u32]
+    send(mut a, .TypeTime { text: "60" })
+    send(mut a, .SameTimes)
+    assert a.doc.times == [60u32, 60u32, 60u32]
+    send(mut a, .Undo)
+    assert a.doc.times == [40u32, 100u32, 100u32]
+    // With the keyboard.
+    let sh = ui.FakeShell {}
+    let scene = open_scene(mut a, mut sh, 900.0, 640.0)
+    let field = strip_id().child("head").child("time").child("value")
+    click(mut scene, mut a, mut sh, field)
+    assert scene.focused() == field && a.in_field
+    scene.input_with(mut a, .Commit { text: "5" }, paint, act)
+    assert a.strip.time is .Some(t) && whole_number(t) is .Some(n) && n != 100
+    let typed = a.time_typed() ?? 0u32
+    scene.input_with(mut a, .Key { key: .Enter }, paint, act)
+    assert a.doc.times[2] == typed && a.playing is .None && scene.focused() == canvas_id()
+    // A press somewhere else does the same as Enter.
+    click(mut scene, mut a, mut sh, field)
+    scene.input_with(mut a, .Commit { text: "3" }, paint, act)
+    let typed = a.time_typed() ?? 0u32
+    assert typed != a.doc.times[2]
+    drag_over(mut scene, mut a, mut sh, [cel_place(scene, 0u64, .Some(0u64))])
+    assert a.doc.times == [40u32, 100u32, typed] && a.doc.frame == 0u64 && a.strip.time is .None
+    scene.close()
+}
+
+test "a long animation follows the shown frame, and the wheel goes through it" {
+    let a = animated(7u64, 60u64)
+    let fit = a.strip_columns()
+    assert fit == 19u64 && a.strip.first == 0u64
+    send(mut a, .StepFrame { by: -1 })
+    assert a.doc.frame == 59u64 && a.strip.first == 60u64 - fit
+    for _ in 0u64..fit { send(mut a, .StepFrame { by: -1 }) }
+    assert a.doc.frame == 59u64 - fit && a.strip.first == a.doc.frame
+    // The lowest layer is in view to start with.
+    assert a.doc.active == 0u64 && a.strip.above == 3u64
+    send(mut a, .SelectLayer { index: 6u64 })
+    assert a.strip.above == 0u64
+    send(mut a, .TurnStrip { steps: -2.0, names: true })
+    assert a.strip.above == 2u64 && a.row_layer(0u64) == .Some(4u64) && a.doc.active == 6u64
+    send(mut a, .TurnStrip { steps: -9.0, names: true })
+    assert a.strip.above == 3u64
+    for (steps, want) in [(100.0f32, 0u64), (-0.5f32, 0u64), (-0.5f32, 3u64), (-100.0f32, 41u64), (1.0f32, 38u64)] {
+        send(mut a, .TurnStrip { steps, names: false })
+        assert a.strip.first == want
+    }
+    // The shown frame stays in view in a smaller window, and a larger one is filled.
+    send(mut a, .PressCel { frame: 50u64, layer: .None })
+    a.resize(400.0, 400.0, 1.0)
+    assert a.strip_columns() == 11u64 && a.strip.first == 40u64
+    a.resize(1200.0, 400.0, 1.0)
+    assert a.strip_columns() == 44u64 && a.strip.first == 16u64
+    a.resize(600.0, 400.0, 1.0)
+    // With fewer frames there's no empty room at the end.
+    a.show(pix.Document.new(8, 8), .None)
+    assert a.strip.first == 0u64 && a.strip.above == 0u64
+    // The wheel over the pictures, and over the names.
+    let b = animated(7u64, 60u64)
+    let sh = ui.FakeShell {}
+    let scene = open_scene(mut b, mut sh, 900.0, 640.0)
+    let (x, y) = cel_place(scene, 2u64, .Some(1u64))
+    scene.input_with(mut b, .Wheel { x, y, dx: 0.0, dy: 30.0 }, paint, act)
+    assert b.strip.first == 3u64 && b.strip.above == 3u64 && b.view.to.zoom == 4.0
+    scene.input_with(mut b, .Wheel { x: TOOLS_W + 20.0, y, dx: 0.0, dy: -30.0 }, paint, act)
+    assert b.strip.first == 3u64 && b.strip.above == 2u64
+    scene.close()
+}
+
+test "dots tell where the layers have something" {
+    let a = animated(2u64, 3u64)
+    assert a.strip.filled == [true, false] && !a.doc.has_cel(1u64, 2u64) && a.doc.has_cel(0u64, 2u64)
+    send(mut a, .SelectLayer { index: 1u64 })
+    drag(mut a, .Left, (5, 5), (9, 5), ui.Mods {})
+    assert a.strip.filled == [true, true]
+    send(mut a, .Undo)
+    assert a.strip.filled == [true, false]
+    send(mut a, .AddFrame { copies: false })
+    assert a.strip.filled == [false, false]
+    send(mut a, .Undo)
+    assert a.strip.filled == [true, false] && a.doc.frame == 0u64
+    // A layer that came while the timeline was hidden has its dot too.
+    send(mut a, .ToggleTimeline)
+    send(mut a, .AddLayer)
+    dot_at(mut a, 7)
+    a.tick(1_000_000_000u64)
+    send(mut a, .TogglePlay)
+    for at in [1_000_000_001u64, 1_100_000_001u64, 1_200_000_001u64, 1_300_000_001u64] { a.tick(at) }
+    send(mut a, .ToggleTimeline)
+    assert a.playing is .Some(_) && a.doc.frame == 0u64 && a.strip.filled == [true, false, true]
+    // And what played before it stopped is forgotten.
+    a.tick(1_400_000_001u64)
+    assert a.strip.filled == [true, false, false]
+    a.stop_playing(true)
+    assert a.strip.filled == [true, false, true]
+}
+
+test "everything in the timeline fits into the smallest window, in both languages" {
+    for finnish in [false, true] {
+        let a = animated(6u64, 30u64)
+        if finnish { a = in_finnish(move a) }
+        let sh = ui.FakeShell {}
+        let scene = open_scene(mut a, mut sh, 900.0, 640.0)
+        let strip = scene.rect_of(strip_id()) ?? ui.Rect.zero()
+        let canvas = scene.rect_of(canvas_id()) ?? ui.Rect.zero()
+        assert strip.h == TIMELINE_H && strip.w == 900.0 - TOOLS_W - PANEL_W && strip.x == TOOLS_W
+        assert canvas.h == 640.0 - TOP_H - STATUS_H - TIMELINE_H && canvas.y + canvas.h == strip.y && strip.y + strip.h == 640.0 - STATUS_H
+        let edge: f32 = strip.x
+        for part in ["play", "edit", "time", "end"] {
+            let r = scene.rect_of(strip_id().child("head").child(part)) ?? ui.Rect.zero()
+            assert r.w > 0.0 && r.x >= edge + 6.0 && r.x + r.w <= strip.x + strip.w
+            edge = r.x + r.w
+        }
+        // The last frame that shows is whole.
+        let (x, _) = cel_place(scene, a.strip_columns() - 1u64, .None)
+        assert x + CEL_W * 0.5 <= strip.x + strip.w
+        let numbers = scene.rect_of(strip_id().child("grid").child("frames").child("hits").child("cels")) ?? ui.Rect.zero()
+        assert numbers.h >= CEL_H * STRIP_ROWS.to_f32() && numbers.y + numbers.h <= strip.y + strip.h
+        scene.close()
+    }
+}
+
+test "a very large window shows all the frames it has room for" {
+    let a = animated(5u64, 200u64)
+    let colors: Vec<pix.Color> = []
+    for i in 0u32..256u32 { colors.push(pix.Color { bits: 0xff000000u32 | i * 257u32 }) }
+    a.doc.set_palette(move colors, "Edit")
+    a.resize((3840.0 - TOOLS_W - PANEL_W).to_f64(), (2160.0 - TOP_H - STATUS_H - TIMELINE_H).to_f64(), 1.0)
+    send(mut a, .EndFrame { last: true })
+    let sh = ui.FakeShell {}
+    let scene = open_scene(mut a, mut sh, 3840.0, 2160.0)
+    let fit = a.strip_columns()
+    assert fit == 142u64 && a.strip.first == 200u64 - fit
+    let numbers = strip_id().child("grid").child("frames").child("numbers")
+    let last = scene.rect_of(numbers.index(fit - 1u64)) ?? ui.Rect.zero()
+    assert last.w == CEL_W && last.x + last.w <= 3840.0 - PANEL_W && scene.rect_of(numbers.index(fit)) is .None
+    drag_over(mut scene, mut a, mut sh, [cel_place(scene, 0u64, .Some(0u64))])
+    assert a.doc.frame == 200u64 - fit
+    scene.close()
+}
+
+test "a card dims the timeline, and the image stays where it was" {
+    let a = animated(2u64, 3u64)
+    let sh = ui.FakeShell {}
+    let scene = open_scene(mut a, mut sh, 900.0, 640.0)
+    let canvas = scene.rect_of(canvas_id()) ?? ui.Rect.zero()
+    ui.dispatch_with(mut scene, mut a, .OpenTiles, paint, act)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    let cover = scene.rect_of(ui.key("window").child("tiles").child("rest").child("middle").child("work").child("canvas")) ?? ui.Rect.zero()
+    assert cover.h == canvas.h && cover.w == canvas.w && cover.y == canvas.y
+    let (x, y) = cel_place(scene, 2u64, .Some(0u64))
+    drag_over(mut scene, mut a, mut sh, [(x, y)])
+    assert a.doc.frame == 0u64 && a.dialog == .Tiles
+    scene.close()
+}
+
+test "the control pipe's commands stop an animation and work where it started" {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, native.Paths, native.Windows } {
+        let a = animated(1u64, 3u64)
+        a.tick(1_000_000_000u64)
+        send(mut a, .TogglePlay)
+        a.tick(1_000_000_001u64)
+        a.tick(1_100_000_001u64)
+        // Looking doesn't stop it.
+        assert ask(mut a, "state").contains("\"frame\":1,\"frameCount\":3,\"frameTimesMs\":[100,100,100],\"playing\":true") && a.playing is .Some(_)
+        assert ask(mut a, "draw pixel 9 9 red") == OK
+        assert a.playing is .None && a.doc.frame == 0u64 && a.doc.pixel(9, 9).to_hex() == "ff0000"
+        assert ask(mut a, "frame delete") == OK && a.strip.frames == 2u64 && frame_mark(a) == 1
+    }
+}

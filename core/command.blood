@@ -142,6 +142,7 @@ pub fn Document.command(mut d: Document, words: [str]) -> Option<str> fails { Re
     let sub = if words.len > 1u64 { words[1].lower() } else { "" }
     match words[0].lower() {
         "layer" => .Some(d.layer_command(sub, words)?)
+        "frame" => .Some(d.frame_command(sub, words)?)
         "select" => {
             if sub == "load" || sub == "save" { return .None }
             d.select_command(sub, words)?
@@ -219,7 +220,7 @@ fn Document.layer_command(mut d: Document, sub: str, words: [str]) -> str fails 
             return "Added layer."
         }
         "duplicate" => {
-            if d.no_room(1u64) is .Some(why) { fail Refused { why } }
+            if d.no_copy_room([d.layers[d.active].id]) is .Some(why) { fail Refused { why } }
             if !d.duplicate_layer() { fail Refused { why: "Could not duplicate the active layer." } }
         }
         "delete" => if !d.delete_layer() { fail Refused { why: "Could not delete the active layer." } }
@@ -259,10 +260,45 @@ fn Document.layer_command(mut d: Document, sub: str, words: [str]) -> str fails 
             expect(n >= 4u64, "layer merge <index> <index> [index...]")?
             let ids: Vec<u64> = []
             for i in 2u64..n { ids.push(d.layers[d.layer_at(words[i])?].id) }
+            if d.no_merge_room(ids) is .Some(why) { fail Refused { why } }
             if !d.merge_layers(ids) { fail Refused { why: "Could not merge layers." } }
         }
         "flatten" => if !d.flatten_layers() { fail Refused { why: "There is nothing to flatten." } }
         _ => fail Refused { why: "Unknown layer command: ${words[1]}" }
+    }
+    ""
+}
+
+fn Document.frame_command(mut d: Document, sub: str, words: [str]) -> str fails { Refused } {
+    let n = words.len
+    let last = d.times.len().to_i64() - 1
+    match sub {
+        "" => fail Refused { why: "Usage: frame <list|add|duplicate|delete|show|move|time>" }
+        "list" => return d.frames_text()
+        "add" | "duplicate" => {
+            let copies = sub == "duplicate"
+            if d.no_frame_room(copies) is .Some(why) { fail Refused { why } }
+            if !d.add_frame(copies) { fail Refused { why: "Could not add a frame." } }
+        }
+        "delete" => if !d.delete_frame() { fail Refused { why: "Could not delete the shown frame." } }
+        "show" => {
+            expect(n == 3u64, "frame show <index>")?
+            if !d.show_frame(count_in(words[2], 0, last, "frame index")?.to_u64()) { fail Refused { why: "Could not show the frame." } }
+        }
+        "move" => {
+            expect(n == 4u64, "frame move <index> <index>")?
+            if !d.move_frame(count_in(words[2], 0, last, "frame index")?.to_u64(), count_in(words[3], 0, last, "frame index")?.to_u64()) { fail Refused { why: "Could not move the frame." } }
+        }
+        "time" => {
+            expect(n == 4u64, "frame time <index|all> <milliseconds>")?
+            let ms = count_in(words[3], 1, MAX_FRAME_MS.to_i64(), "frame time")?.to_u32()
+            let (from, to) = if words[2].lower() == "all" { (0u64, d.times.len()) } else {
+                let at = count_in(words[2], 0, last, "frame index")?.to_u64()
+                (at, at + 1u64)
+            }
+            let _ = d.set_times(from, to, ms)
+        }
+        _ => fail Refused { why: "Unknown frame command: ${words[1]}" }
     }
     ""
 }
@@ -443,6 +479,18 @@ pub fn Document.layers_json(d: Document) -> str {
     "[${std.text.join(out, ",")}]"
 }
 
+pub fn Document.frames_json(d: Document) -> str {
+    let out: Vec<str> = []
+    for ms in d.times { out.push("$ms") }
+    "\"frame\":${d.frame},\"frameCount\":${d.times.len()},\"frameTimesMs\":[${std.text.join(out, ",")}]"
+}
+
+fn Document.frames_text(d: Document) -> str {
+    let out: Vec<str> = []
+    for i in 0u64..d.times.len() { out.push("[$i] ${d.times[i]} ms${if i == d.frame { " *" } else { "" }}") }
+    std.text.join(out, "\n")
+}
+
 /// Whether it has changed, and what undo and redo would do.
 pub fn Document.history_json(d: Document) -> str {
     let h = d.history
@@ -456,7 +504,7 @@ pub fn Document.info_json(d: Document, f: Facts) -> str {
     let selection = if s.is_empty() { "null" } else { "{\"active\":true,\"count\":${s.count},\"bounds\":$box}" }
     let files = "\"project\":${path_json(f.project)},\"source\":${path_json(f.source)}"
     let settings = "\"totalTimeMs\":${f.time_ms},\"showGrid\":${f.grid},\"foreground\":\"${long_hex(f.fg)}\",\"background\":\"${long_hex(f.bg)}\""
-    "{\"width\":${d.w},\"height\":${d.h},$files,${d.history_json()},\"activeLayer\":${d.active},\"layerCount\":${d.layers.len()},\"paletteSize\":${d.palette.len()},$settings,\"palette\":${d.palette_json()},\"layers\":${d.layers_json()},\"selection\":$selection}"
+    "{\"width\":${d.w},\"height\":${d.h},$files,${d.history_json()},\"activeLayer\":${d.active},\"layerCount\":${d.layers.len()},\"paletteSize\":${d.palette.len()},${d.frames_json()},$settings,\"palette\":${d.palette_json()},\"layers\":${d.layers_json()},\"selection\":$selection}"
 }
 
 fn Layer.state_text(l: Layer) -> str { "${if l.visible { "visible" } else { "hidden" }} opacity=${l.opacity}${if l.locked { " locked" } else { "" }}" }
@@ -480,6 +528,7 @@ pub fn Document.info_text(d: Document, f: Facts) -> str {
         let l = d.layers[i]
         out.push("  [$i] id=${l.id} \"${l.name}\" ${l.state_text()}")
     }
+    out.push("Frames: ${d.times.len()} (shown ${d.frame})")
     let a = d.selection.area
     out.push(if d.selection.is_empty() { "Selection: none" } else { "Selection: ${d.selection.count} px (${a.x0},${a.y0})-(${a.x1 - 1},${a.y1 - 1})" })
     out.push("Undo: ${d.history.undo.len()} (${d.history.undo_label() ?? ""})")

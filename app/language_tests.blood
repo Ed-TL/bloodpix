@@ -132,7 +132,7 @@ test "every text in the code has a Finnish one, and there are no others" {
         }
         let english: Vec<str> = ["control.blood", "command.blood", "paths.blood"]
         // Keys, the names of the languages and of layers, and the beginnings of what's joined above.
-        let kept: Vec<str> = ["Alt", "Del", "English", "Suomi", "Layer", "Layer {}", "The picture stays {} the {}.", "Changes {}.", "Changes the selected pixels of {}.", "{} × {} {}. A sprite sheet cuts its frames with the same grid.", "A palette must have from {} to {} colors.", "A palette image must have a single row of {} to {} pixels."]
+        let kept: Vec<str> = ["Alt", "Del", "Home", "End", "Enter", "English", "Suomi", "Layer", "Layer {}", "The picture stays {} the {}.", "Changes {}.", "Changes the selected pixels of {}.", "{} × {} {}. A sprite sheet cuts its frames with the same grid.", "A palette must have from {} to {} colors.", "A palette image must have a single row of {} to {} pixels."]
         let missing: Vec<str> = []
         let files: u64 = 0
         for dir in ["app", "core"] {
@@ -144,7 +144,7 @@ test "every text in the code has a Finnish one, and there are no others" {
                 for literal in literals_in(std.sys.Fs.read_text("$dir/${e.name}")?) {
                     let text = without_numbers(literal).0
                     found.insert(text.clone(), true)
-                    if checked && looks_like_text(text) && !text.starts_with("Ctrl+") && !text.starts_with("Shift+") && !kept.contains(text) && !words.texts.contains(text) { missing.push("${e.name}: $text") }
+                    if checked && looks_like_text(text) && !text.starts_with("Ctrl+") && !text.starts_with("Shift+") && !text.starts_with("Alt+") && !kept.contains(text) && !words.texts.contains(text) { missing.push("${e.name}: $text") }
                 }
             }
         }

@@ -21,9 +21,22 @@ pub fn Document.take_shift(mut d: Document) -> Option<Shift> { std.mem.replace(m
 /// The canvas of another size, `w` by `h`: how far the picture's top left corner moves if it stays at the side or corner `at`.
 pub fn Document.offset(d: Document, w: i64, h: i64, at: Pivot) -> (i64, i64) { ((w - d.w) * at.x / 2, (h - d.h) * at.y / 2) }
 
-/// Whether the document may have this size. All layers together have to fit in a project file, unless they get smaller.
-pub fn Document.can_be(d: Document, w: i64, h: i64) -> bool {
-    size_ok(w, h) && (w * h <= d.w * d.h || fits_file(w, h, d.layers.len()))
+/// Whether the document may have this size. Everything has to fit in a project file, unless it gets smaller. The pictures of
+/// the other frames only grow when they're scaled, and then they can even if the document doesn't: a row may become two.
+pub fn Document.can_be(d: Document, w: i64, h: i64, how: Fitting = .Stretch, room: u64 = ROOM_BYTES) -> bool {
+    if !size_ok(w, h) || (w * h > d.w * d.h && !fits_file(w, h, d.layers.len())) { return false }
+    let next = (w * h * 4).to_u64() * d.layers.len()
+    for l in d.layers {
+        if how != .Stretch {
+            next += cel_bytes(l.cels)
+            continue
+        }
+        for c in l.cels {
+            let r = c.area.stretched(d.w, d.h, w, h)
+            next += (r.w() * r.h() * 4).to_u64()
+        }
+    }
+    d.may_take(next, room)
 }
 
 /// Makes the canvas larger or smaller as one undo step. The picture stays at the side or corner `at`. False if the size is
@@ -50,10 +63,10 @@ fn Document.cut_to(mut d: Document, move label: str, r: Rect) -> bool {
     !r.is_empty() && d.resize(move label, r.w(), r.h(), .Place { x: -r.x0, y: -r.y0 })
 }
 
-/// The box around the pixels of the visible layers that aren't clear.
+/// The box around the pixels of the visible layers that aren't clear in some frame.
 pub fn Document.used(d: Document) -> Rect {
     let r = Rect {}
-    for l in d.layers { if l.visible { r = r.join(l.image.used()) } }
+    for l in d.layers { if l.visible { r = r.join(l.used()) } }
     r
 }
 
@@ -61,7 +74,7 @@ pub fn Document.used(d: Document) -> Rect {
 pub fn Document.hides_outside(d: Document, r: Rect) -> bool {
     for l in d.layers {
         if !l.visible {
-            let u = l.image.used()
+            let u = l.used()
             if u.common(r) != u { return true }
         }
     }
@@ -69,7 +82,7 @@ pub fn Document.hides_outside(d: Document, r: Rect) -> bool {
 }
 
 fn Document.resize(mut d: Document, move label: str, w: i64, h: i64, how: Fitting) -> bool {
-    if d.drawing || (w == d.w && h == d.h) || !d.can_be(w, h) { return false }
+    if d.drawing || (w == d.w && h == d.h) || !d.can_be(w, h, how) { return false }
     d.end_edit()
     let selection = d.selection.clone()
     let held = d.refit(w, h, how)
@@ -78,13 +91,16 @@ fn Document.resize(mut d: Document, move label: str, w: i64, h: i64, how: Fittin
 }
 
 /// Gives the layers their new size and hands over the images they had. Nothing stays selected.
-fn Document.refit(mut d: Document, w: i64, h: i64, how: Fitting) -> Vec<Image> {
-    let next = Vec.with_capacity<Image>(d.layers.len())
+fn Document.refit(mut d: Document, w: i64, h: i64, how: Fitting) -> Vec<HeldImages> {
+    let next = Vec.with_capacity<HeldImages>(d.layers.len())
     for l in d.layers {
-        next.push(match how {
+        let image = match how {
             .Place { x, y } => l.image.placed(w, h, x, y)
             .Stretch => l.image.stretched(w, h)
-        })
+        }
+        let cels = Vec.with_capacity<Cel>(l.cels.len())
+        for c in l.cels { cels.push(c.fitted(d.w, d.h, w, h, how)) }
+        next.push(HeldImages { image: move image, cels: move cels })
     }
     let (was_w, was_h) = (d.w, d.h)
     let old = d.swap_images(move next)
@@ -97,7 +113,7 @@ fn Document.refit(mut d: Document, w: i64, h: i64, how: Fitting) -> Vec<Image> {
 }
 
 /// Takes `refit` back.
-fn Document.put_back(mut d: Document, move held: Vec<Image>, how: Fitting, selection: Selection) {
+fn Document.put_back(mut d: Document, move held: Vec<HeldImages>, how: Fitting, selection: Selection) {
     let (was_w, was_h) = (d.w, d.h)
     let _ = d.swap_images(move held)
     d.put_selection(selection.clone())
@@ -107,12 +123,13 @@ fn Document.put_back(mut d: Document, move held: Vec<Image>, how: Fitting, selec
     })
 }
 
-/// Gives each layer the image at its place in `next`, and hands over the ones they had.
-fn Document.swap_images(mut d: Document, move next: Vec<Image>) -> Vec<Image> {
-    let old = Vec.with_capacity<Image>(next.len())
+/// Gives each layer the images at its place in `next`, and hands over the ones they had.
+fn Document.swap_images(mut d: Document, move next: Vec<HeldImages>) -> Vec<HeldImages> {
+    let old = Vec.with_capacity<HeldImages>(next.len())
     let at: u64 = 0
     for m in move next {
-        old.push(std.mem.replace(mut d.layers[at].image, move m))
+        let HeldImages { image, cels } = move m
+        old.push(HeldImages { image: std.mem.replace(mut d.layers[at].image, move image), cels: std.mem.replace(mut d.layers[at].cels, move cels) })
         at += 1u64
     }
     d.w = d.layers[0].image.w

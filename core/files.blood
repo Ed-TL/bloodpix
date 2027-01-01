@@ -1,4 +1,4 @@
-/// `.vkpx` projects and PNG images, as bytes. vkpix reads and writes the same project format (version 3).
+/// `.vkpx` projects and PNG images, as bytes. vkpix's projects, which are versions 1 to 3, still open.
 namespace pix
 
 /// Why a file can't be used, in words for the user.
@@ -16,27 +16,20 @@ pub struct Project {
 }
 
 priv const MAGIC: u32 = 0x58504b56u32
-priv const VERSION: u16 = 3u16
+priv const VERSION: u16 = 4u16
 priv const LOCKED: u16 = 1u16
+/// For `pack_pixels`: the mark of a pixel that repeats, and the most pixels in one part.
+priv const REPEATS: u16 = 0x8000u16
+priv const MAX_PART: u64 = 0x7fffu64
 /// The longest layer name, in bytes.
 const MAX_NAME: u64 = 255u64
-/// How large a whole project file may be. vkpix has the same limit.
-pub const MAX_FILE_BYTES: u64 = 536_870_912u64
-/// What a file has besides its layers, with the largest palette, and what a layer has besides its pixels, without its name.
-priv const HEAD_BYTES: u64 = 1072u64
-priv const LAYER_BYTES: u64 = 14u64
+/// How large a whole project file may be: what the pictures may take, and room for everything else, as some can't be packed.
+pub const MAX_FILE_BYTES: u64 = MAX_PICTURE_BYTES + 16_777_216u64
+/// How much the layers of one frame may take, without packing.
+pub const MAX_LAYER_BYTES: u64 = 536_870_912u64
 
-/// Whether a project of this size fits in a file whatever its layers are called.
-fn fits_file(w: i64, h: i64, layers: u64) -> bool {
-    HEAD_BYTES + ((w * h * 4).to_u64() + LAYER_BYTES + MAX_NAME) * layers <= MAX_FILE_BYTES
-}
-
-/// How large the project file of `d` is.
-fn file_size(d: Document) -> u64 {
-    let n = HEAD_BYTES - (MAX_PALETTE - d.palette.len()) * 4u64
-    for l in d.layers { n += (d.w * d.h * 4).to_u64() + LAYER_BYTES + short_name(l.name, MAX_NAME).len() }
-    n
-}
+/// Whether a document may have this many layers of this size.
+fn fits_file(w: i64, h: i64, layers: u64) -> bool { (w * h * 4).to_u64() * layers <= MAX_LAYER_BYTES }
 
 /// The first `max` bytes of `name`, or a few less rather than half a character.
 fn short_name(name: str, max: u64) -> str {
@@ -49,11 +42,15 @@ fn short_name(name: str, max: u64) -> str {
 pub fn Project.to_bytes(p: Project) -> Vec<u8> fails { BadFile } { project_bytes(p.doc, p.fg, p.bg, p.grid, p.time_ms)? }
 
 /// A project file of a document that stays open.
+///
+/// Everything is little-endian: the magic number, the version, two bytes of zero, width, height, how many layers, the active
+/// one, how many frames, the shown one, the grid, both colours, the palette, the time and each frame's time. Then come the
+/// layers, each with its name, settings and a picture for every frame. A picture is the box that it fills, as four 16-bit
+/// numbers, and if that's not empty, the length of its packed pixels and the pixels.
 pub fn project_bytes(d: Document, fg: Color, bg: Color, grid: bool, time_ms: u64) -> Vec<u8> fails { BadFile } {
-    let size = (d.w * d.h * 4).to_u64()
-    let whole = file_size(d)
-    if whole > MAX_FILE_BYTES { fail BadFile { why: "The layers are too large to save in one project." } }
-    let b = std.bytes.Bytes.with_capacity(whole)
+    let b = std.bytes.Bytes.new()
+    // Counted as they're read, so that what's saved can be opened.
+    let taken: u64 = 0
     b.push_u32_le(MAGIC)
     b.push_u16_le(VERSION)
     b.push_u16_le(0u16)
@@ -61,12 +58,15 @@ pub fn project_bytes(d: Document, fg: Color, bg: Color, grid: bool, time_ms: u64
     b.push_u32_le(d.h.to_u32())
     b.push_u32_le(d.layers.len().to_u32())
     b.push_u32_le(d.active.to_u32())
+    b.push_u32_le(d.times.len().to_u32())
+    b.push_u32_le(d.frame.to_u32())
     b.push_u32_le(if grid { 1u32 } else { 0u32 })
     b.push_u32_le(fg.bits)
     b.push_u32_le(bg.bits)
     b.push_u32_le(d.palette.len().to_u32())
     for c in d.palette { b.push_u32_le(c.bits) }
     b.push_u64_le(time_ms)
+    for ms in d.times { b.push_u32_le(ms) }
     for l in d.layers {
         let name = short_name(l.name, MAX_NAME)
         b.push_u16_le(name.len().to_u16())
@@ -74,10 +74,74 @@ pub fn project_bytes(d: Document, fg: Color, bg: Color, grid: bool, time_ms: u64
         b.push_byte(if l.visible { 1u8 } else { 0u8 })
         b.push_byte(l.opacity)
         b.push_u16_le(if l.locked { LOCKED } else { 0u16 })
-        b.push_u64_le(size)
-        push_pixels(mut b, l.image)
+        for at in 0u64..d.times.len() {
+            taken += if at == d.frame { push_cel(mut b, l.image.to_cel()) } else { push_cel(mut b, l.cels[at]) }
+            if taken > MAX_PICTURE_BYTES { fail BadFile { why: "The pictures are too large to save in one project." } }
+        }
     }
     b.into_vec()
+}
+
+/// Gives how much the picture takes without packing.
+fn push_cel(mut b: std.bytes.Bytes, c: Cel) -> u64 {
+    b.push_u16_le(c.area.x0.to_u16())
+    b.push_u16_le(c.area.y0.to_u16())
+    b.push_u16_le(c.area.w().to_u16())
+    b.push_u16_le(c.area.h().to_u16())
+    if c.area.is_empty() { return 0u64 }
+    let at = b.len()
+    b.push_u32_le(0u32)
+    pack_pixels(mut b, c.px)
+    b.put_u32_le(at, (b.len() - at - 4u64).to_u32())
+    c.px.len() * 4u64
+}
+
+/// Packs pixels in parts. Each starts with a 16-bit number: `n` is followed by `n` pixels, and `n` with `REPEATS` added by one
+/// pixel that comes `n` times.
+fn pack_pixels(mut b: std.bytes.Bytes, px: [u32]) {
+    let from: u64 = 0
+    // Where the pixels start that haven't been written yet.
+    let loose: u64 = 0
+    while from < px.len {
+        let p = px[from]
+        let to = from + 1u64
+        while to < px.len && to - from < MAX_PART && px[to] == p { to += 1u64 }
+        // Two alike take as much either way.
+        if to - from > 2u64 {
+            push_loose(mut b, px[loose..from])
+            b.push_u16_le((to - from).to_u16() | REPEATS)
+            b.push_u32_le(p)
+            loose = to
+        }
+        from = to
+    }
+    push_loose(mut b, px[loose..px.len])
+}
+
+fn push_loose(mut b: std.bytes.Bytes, px: [u32]) {
+    let at: u64 = 0
+    while at < px.len {
+        let n = std.num.min(px.len - at, MAX_PART)
+        b.push_u16_le(n.to_u16())
+        for p in px[at..at + n] { b.push_u32_le(p) }
+        at += n
+    }
+}
+
+/// `count` pixels from what `pack_pixels` made of them. None if it makes another number of them.
+fn unpack_pixels(bytes: [u8], count: u64) -> Option<Vec<u32>> {
+    let out: Vec<u32> = []
+    let r = std.bytes.Reader.new(bytes)
+    while !r.is_empty() {
+        let head = r.u16_le()?
+        let n = (head & (REPEATS - 1u16)).to_u64()
+        if n == 0u64 || n > count - out.len() { return .None }
+        if head & REPEATS != 0u16 {
+            let p = r.u32_le()?
+            for _ in 0u64..n { out.push(p) }
+        } else { for _ in 0u64..n { out.push(r.u32_le()?) } }
+    }
+    if out.len() == count { .Some(move out) } else { .None }
 }
 
 fn push_pixels(mut b: std.bytes.Bytes, m: Image) {
@@ -120,10 +184,10 @@ fn image_from_bytes(w: i64, h: i64, bytes: [u8]) -> Image requires size_ok(w, h)
 
 priv const SHORT: str = "The project file is incomplete."
 
-/// Reads a project of version 1, 2 or 3.
+/// Reads a project. Versions 1 to 3 are vkpix's, which have one frame.
 pub fn Project.from_bytes(bytes: [u8]) -> Project fails { BadFile } {
     let r = std.bytes.Reader.new(bytes)
-    if r.u32_le() != .Some(MAGIC) { fail BadFile { why: "This file is not a vkpix project." } }
+    if r.u32_le() != .Some(MAGIC) { fail BadFile { why: "This file is not a bloodpix project." } }
     let version = r.u16_le() ?? 0u16
     if version < 1u16 || version > VERSION { fail BadFile { why: "This project uses format version $version, which is not supported." } }
     let _ = r.u16_le()
@@ -134,8 +198,9 @@ pub fn Project.from_bytes(bytes: [u8]) -> Project fails { BadFile } {
     if !size_ok(w, h) { fail BadFile { why: "The project's canvas size is not supported." } }
     if count == 0u64 || count > MAX_LAYERS { fail BadFile { why: "The project has an unsupported number of layers." } }
     if active >= count { fail BadFile { why: "The project's active layer does not exist." } }
-    let size = (w * h * 4).to_u64()
-    if size * count > MAX_FILE_BYTES { fail BadFile { why: "The project's layers are too large." } }
+    if !fits_file(w, h, count) { fail BadFile { why: "The project's layers are too large." } }
+    let (frames, shown) = if version >= 4u16 { ((r.u32_le() ?? 0u32).to_u64(), (r.u32_le() ?? 0u32).to_u64()) } else { (1u64, 0u64) }
+    if frames == 0u64 || frames > MOST_FRAMES || shown >= frames { fail BadFile { why: "The project has an unsupported number of frames." } }
 
     let grid = r.u8() ?? 2u8
     if grid > 1u8 { fail BadFile { why: "The project's grid setting is damaged." } }
@@ -156,8 +221,19 @@ pub fn Project.from_bytes(bytes: [u8]) -> Project fails { BadFile } {
         let .Some(t) = r.u64_le() else { fail BadFile { why: SHORT } }
         time_ms = t
     }
+    let times: Vec<u32> = []
+    if version >= 4u16 {
+        for _ in 0u64..frames {
+            let .Some(ms) = r.u32_le() else { fail BadFile { why: SHORT } }
+            if ms == 0u32 || ms > MAX_FRAME_MS { fail BadFile { why: "A frame's time in the project is damaged." } }
+            times.push(ms)
+        }
+    } else { times.push(FRAME_MS) }
 
+    let size = (w * h * 4).to_u64()
     let layers: Vec<Layer> = []
+    let held: Vec<Vec<Cel>> = []
+    let taken: u64 = 0
     for _ in 0u64..count {
         let length = r.u16_le() ?? 0xffffu16
         if length.to_u64() > MAX_NAME { fail BadFile { why: "A layer name in the project is damaged." } }
@@ -167,20 +243,60 @@ pub fn Project.from_bytes(bytes: [u8]) -> Project fails { BadFile } {
         let visible = r.u8() ?? 2u8
         if visible > 1u8 { fail BadFile { why: "A layer in the project is damaged." } }
         let opacity = r.u8() ?? 0u8
-        let flags = r.u16_le() ?? 0u16
-        if r.u64_le() != .Some(size) { fail BadFile { why: "A layer in the project has the wrong size." } }
-        let .Some(px) = r.take(size) else { fail BadFile { why: SHORT } }
-        layers.push(Layer {
-            id: 0u64
-            name: name.into_str_lossy()
-            image: image_from_bytes(w, h, px)
-            visible: visible == 1u8
-            opacity
-            locked: flags & LOCKED != 0u16
-        })
+        let .Some(flags) = r.u16_le() else { fail BadFile { why: SHORT } }
+        let cels: Vec<Cel> = []
+        let image = Image { w: 0, h: 0, px: [] }
+        if version >= 4u16 {
+            image = Image.new(w, h)
+            for at in 0u64..frames {
+                let c = read_cel(mut r, w, h, MAX_PICTURE_BYTES - taken)?
+                taken += c.px.len() * 4u64
+                if at == shown {
+                    image.put_cel(c)
+                    cels.push(Cel {})
+                } else { cels.push(move c) }
+            }
+        } else {
+            if r.u64_le() != .Some(size) { fail BadFile { why: "A layer in the project has the wrong size." } }
+            let .Some(px) = r.take(size) else { fail BadFile { why: SHORT } }
+            image = image_from_bytes(w, h, px)
+            cels.push(Cel {})
+        }
+        layers.push(Layer { id: 0u64, name: name.into_str_lossy(), image: move image, visible: visible == 1u8, opacity, locked: flags & LOCKED != 0u16 })
+        held.push(move cels)
     }
     if !r.is_empty() { fail BadFile { why: "The project file has unexpected data at the end." } }
-    Project { doc: Document.from_layers(move layers, active, move palette), fg, bg, grid: grid == 1u8, time_ms }
+    let doc = Document.from_layers(move layers, active, move palette)
+    doc.times = move times
+    doc.frame = shown
+    doc.history.frame = shown
+    let n: u64 = 0
+    for cels in move held {
+        doc.layers[n].cels = move cels
+        n += 1u64
+    }
+    Project { doc: move doc, fg, bg, grid: grid == 1u8, time_ms }
+}
+
+/// Reads the picture of a frame, which may take `room` bytes.
+fn read_cel(mut r: std.bytes.Reader, w: i64, h: i64, room: u64) -> Cel fails { BadFile } {
+    let x = (r.u16_le() ?? 0u16).to_i64()
+    let y = (r.u16_le() ?? 0u16).to_i64()
+    let wide = (r.u16_le() ?? 0u16).to_i64()
+    let .Some(tall) = r.u16_le() else { fail BadFile { why: SHORT } }
+    let area = Rect { x0: x, y0: y, x1: x + wide, y1: y + tall.to_i64() }
+    if area == (Rect {}) { return Cel {} }
+    if area.is_empty() || area.clip(w, h) != area { fail BadFile { why: "A picture in the project is damaged." } }
+    let count = (area.w() * area.h()).to_u64()
+    if count * 4u64 > room { fail BadFile { why: "The project's pictures are too large." } }
+    let .Some(length) = r.u32_le() else { fail BadFile { why: SHORT } }
+    let .Some(packed) = r.take(length.to_u64()) else { fail BadFile { why: SHORT } }
+    let .Some(px) = unpack_pixels(packed, count) else { fail BadFile { why: "A picture in the project is damaged." } }
+    let m = Image { w: area.w(), h: area.h(), px: move px }
+    // The box has to be as small as it can be.
+    if m.filled() != m.bounds() { fail BadFile { why: "A picture in the project is damaged." } }
+    let Image { w: _, h: _, px: inside } = move m
+    Cel { area, px: move inside }
 }
 
 /// The document as it looks, as a PNG file.

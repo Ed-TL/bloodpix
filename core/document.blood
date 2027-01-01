@@ -12,6 +12,8 @@ pub struct Layer {
     opacity: u8 = 255u8
     /// A locked layer refuses painting. It can still be renamed, moved, hidden or deleted.
     locked: bool = false
+    /// Its pictures in the frames that aren't shown, by frame. The shown one's is empty here, as `image` has it.
+    cels: Vec<Cel> = []
 }
 
 pub fn Layer.props(l: Layer) -> LayerProps {
@@ -46,6 +48,10 @@ pub struct Document {
     /// Bottom to top. Never empty.
     layers: Vec<Layer>
     active: u64 = 0u64
+    /// How long each frame shows, in milliseconds. Never empty.
+    times: Vec<u32> = [FRAME_MS]
+    /// The shown frame.
+    frame: u64 = 0u64
     palette: Vec<Color>
     history: History = History {}
     /// What edits are limited to, unless it's empty. It isn't saved, and changing it is no undo step.
@@ -88,7 +94,7 @@ pub fn Document.from_image(move image: Image) -> Document {
     Document.from_layers([move l], 0u64, default_palette())
 }
 
-/// A saved-looking document of `layers`, which must share one size. Ids are given out again from 1.
+/// A saved-looking document of `layers`, which must share one size, with one frame. Ids are given out again from 1.
 pub fn Document.from_layers(move layers: Vec<Layer>, active: u64, move palette: Vec<Color>) -> Document
     requires !layers.is_empty() && active < layers.len()
 {
@@ -98,6 +104,7 @@ pub fn Document.from_layers(move layers: Vec<Layer>, active: u64, move palette: 
     for l in mut layers {
         l.id = id
         if l.name.is_empty() { l.name = "Layer $id" }
+        l.cels = [Cel {}]
         id += 1u64
     }
     Document { w, h, active, palette: move palette, next_id: id, next_number: id, layers: move layers }
@@ -552,6 +559,8 @@ fn Document.insert_layer(mut d: Document, move layer: Layer, move label: str) {
 }
 
 fn Document.put_layer(mut d: Document, at: u64, move layer: Layer) {
+    // A new one has nothing in the other frames.
+    while layer.cels.len() < d.times.len() { layer.cels.push(Cel {}) }
     d.layers.insert(at, move layer) ?? ()
     d.changed(.All)
 }
@@ -561,6 +570,15 @@ pub fn Document.no_room(d: Document, n: u64) -> Option<str> {
     if d.layers.len() + n > MAX_LAYERS { return .Some("A document can have $MAX_LAYERS layers.") }
     if !fits_file(d.w, d.h, d.layers.len() + n) { return .Some("With more layers the project would be too large to save.") }
     .None
+}
+
+/// The same for copies of these layers, which have pictures in every frame.
+pub fn Document.no_copy_room(d: Document, ids: [u64], room: u64 = ROOM_BYTES) -> Option<str> {
+    let places = d.places_of(ids)
+    let next = d.picture_bytes()
+    for p in places { next += (d.w * d.h * 4).to_u64() + cel_bytes(d.layers[p].cels) }
+    if !d.may_take(next, room) { return .Some("With more layers the project would be too large to save.") }
+    d.no_room(places.len())
 }
 
 /// Adds an empty layer above the active one and makes it active. Without a name it gets the next number. False if there's no
@@ -604,7 +622,7 @@ pub fn Document.duplicate_layers(mut d: Document, ids: [u64]) -> Vec<u64> {
     let places = d.places_of(ids)
     let n = places.len()
     let made: Vec<u64> = []
-    if d.drawing || n == 0u64 || d.no_room(n) is .Some(_) { return made }
+    if d.drawing || n == 0u64 || d.no_copy_room(ids) is .Some(_) { return made }
     d.end_edit()
     let before = d.active
     let first = places[n - 1u64] + 1u64
@@ -658,11 +676,11 @@ pub fn Document.delete_layers(mut d: Document, ids: [u64]) -> bool {
 pub fn Document.delete_layer(mut d: Document) -> bool { d.delete_layers([d.layers[d.active].id]) }
 
 /// Makes one layer of these, where the topmost was and with the name of the lowest, as one undo step. It looks like they did,
-/// so nothing comes from hidden ones. False for fewer than two.
+/// so nothing comes from hidden ones. False for fewer than two, or if there's no room.
 pub fn Document.merge_layers(mut d: Document, ids: [u64], move label: str = "Merge layers") -> bool {
     let places = d.places_of(ids)
     let n = places.len()
-    if d.drawing || n < 2u64 { return false }
+    if d.drawing || n < 2u64 || d.no_merge_room(ids) is .Some(_) { return false }
     d.end_edit()
     let image = Image.new(d.w, d.h)
     for p in places {
@@ -671,7 +689,9 @@ pub fn Document.merge_layers(mut d: Document, ids: [u64], move label: str = "Mer
         let opacity = l.opacity.to_u32()
         for i in 0u64..image.px.len() { image.px[i] = blend_over(image.px[i], l.image.px[i], opacity) }
     }
-    let l = Layer { id: d.next_id, name: d.layers[places[0]].name.clone(), image: move image }
+    let cels: Vec<Cel> = []
+    for at in 0u64..d.times.len() { cels.push(if at == d.frame { Cel {} } else { d.merged_cel(places, at) }) }
+    let l = Layer { id: d.next_id, name: d.layers[places[0]].name.clone(), image: move image, cels: move cels }
     d.next_id += 1u64
     let before = d.active
     let at = places[n - 1u64] + 1u64 - n
@@ -837,13 +857,34 @@ fn Document.apply(mut d: Document, move action: Action, undo: bool) -> Action {
             .Flip { layer, across }
         }
         .Resize { w, h, how, selection, held } => {
-            let kept: Vec<Image> = []
+            let kept: Vec<HeldImages> = []
             if undo { d.put_back(move held, how, selection) } else { kept = d.refit(w, h, how) }
             .Resize { w, h, how, selection: move selection, held: move kept }
         }
         .Trade { layer, area, held } => {
             d.trade_pixels(layer, area, mut held)
             .Trade { layer, area, held: move held }
+        }
+        .FramePresence { at, adds, before, after, held } => {
+            let kept: Option<HeldFrame> = .None
+            let _ = d.park()
+            if adds == undo {
+                kept = .Some(d.cut_frame(at))
+            } else if move held is .Some(f) {
+                d.put_frame(at, move f)
+            }
+            let _ = d.unpark(if undo { before } else { after })
+            d.changed(.All)
+            .FramePresence { at, adds, before, after, held: move kept }
+        }
+        .FrameMove { from, to } => {
+            if undo { d.shift_frame(to, from) } else { d.shift_frame(from, to) }
+            .FrameMove { from, to }
+        }
+        .Times { before, after } => {
+            d.times = if undo { before.clone() } else { after.clone() }
+            d.revision += 1u64
+            .Times { before: move before, after: move after }
         }
         .Many { parts } => {
             let done = Vec.with_capacity<Action>(parts.len())
@@ -855,7 +896,8 @@ fn Document.apply(mut d: Document, move action: Action, undo: bool) -> Action {
     }
 }
 
-/// Steps back. During a stroke that takes back the stroke, and nothing before it. False if there's nothing to undo.
+/// Steps back, and shows the frame where something changed. During a stroke that takes back the stroke, and nothing before it.
+/// False if there's nothing to undo.
 pub fn Document.undo(mut d: Document) -> bool {
     if d.drawing {
         d.cancel_stroke()
@@ -870,10 +912,11 @@ pub fn Document.undo(mut d: Document) -> bool {
 }
 
 fn Document.run_step(mut d: Document, move step: Step, undo: bool) -> Step {
-    let Step { id, label, action, bytes: _ } = move step
+    let Step { id, label, action, bytes: _, frame } = move step
+    if action.on_frame() { d.turn_to(frame) }
     let done = d.apply(move action, undo)
     let bytes = done.bytes()
-    Step { id, label: move label, action: move done, bytes }
+    Step { id, label: move label, action: move done, bytes, frame }
 }
 
 /// Steps forward again. Does nothing during a stroke.

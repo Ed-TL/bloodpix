@@ -22,6 +22,9 @@ pub enum Icon {
     LockAlpha
     Close, Fit
     Next { back: bool }
+    /// To the first or the last one.
+    End { back: bool }
+    Play, Halt, Even, Film
 }
 
 const ICON_WIDTH: f32 = 1.5
@@ -257,6 +260,23 @@ fn draw_icon(mut v: ui.View<Msg>, icon: Icon, ink: ui.Color) {
             .Next { back } => {
                 let (x0, x1): (f32, f32) = if back { (12.0, 8.0) } else { (8.0, 12.0) }
                 p.path(mut c, [(x0, 5.5), (x1, 10.0), (x0, 14.5)], false)
+            }
+            .End { back } => {
+                let side: f32 = if back { -1.0 } else { 1.0 }
+                p.path(mut c, [(10.0 - side * 3.0, 5.5), (10.0 + side * 1.0, 10.0), (10.0 - side * 3.0, 14.5)], false)
+                p.path(mut c, [(10.0 + side * 4.0, 5.5), (10.0 + side * 4.0, 14.5)], false)
+            }
+            .Play => p.path(mut c, [(7.0, 4.8), (15.0, 10.0), (7.0, 15.2)], true)
+            .Halt => p.path(mut c, [(5.5, 5.5), (14.5, 5.5), (14.5, 14.5), (5.5, 14.5)], true)
+            .Even => {
+                // Frames that are equally wide.
+                for k in 0u64..4u64 { p.path(mut c, [(4.0 + k.to_f32() * 4.0, 6.0), (4.0 + k.to_f32() * 4.0, 14.0)], false) }
+                p.path(mut c, [(4.0, 10.0), (16.0, 10.0)], false)
+            }
+            .Film => {
+                p.path(mut c, [(3.5, 5.0), (16.5, 5.0), (16.5, 15.0), (3.5, 15.0)], true)
+                for x in [7.0f32, 13.0f32] { p.path(mut c, [(x, 5.0), (x, 15.0)], false) }
+                for x in [3.5f32, 13.0f32] { p.path(mut c, [(x, 10.0), (x + 3.5, 10.0)], false) }
             }
         }
     }

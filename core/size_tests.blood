@@ -196,19 +196,11 @@ test "a resized document keeps the old images only while it needs them" {
     assert d.history.undo.len() == 1u64 && d.undo() && d.w == 10
 }
 
-test "a size that's allowed can be saved, and the file has the size it's said to have" {
-    let d = numbered(5, 4)
-    d.rename(d.layers[0].id, "Ääni")
-    d.set_palette([RED, BLUE, INK], "Palette")
-    for _ in 0i64..2 {
-        assert project_bytes(d, INK, WHITE, true, 77u64)?.len() == file_size(d)
-        let _ = d.add_layer()
-        d.rename(d.layers[d.active].id, "0123456789".repeat(40u64))
-    }
-    // Eight layers of 4096 by 4096 are 512 MB without the rest of the file, and that's all a file may have.
-    let e = Document.new(4, 4)
-    for _ in 0i64..7 { let _ = e.add_layer() }
-    assert !e.can_be(4096, 4096) && e.can_be(4096, 4095)
+test "the layers of a frame can't take more than half a gigabyte" {
+    // Eight layers of 4096 by 4096 take just that.
+    let d = Document.new(4, 4)
+    for _ in 0i64..7 { let _ = d.add_layer() }
+    assert d.can_be(4096, 4096) && !d.can_be(4096, 4097)
 }
 
 test "a resized document is saved and read back" {

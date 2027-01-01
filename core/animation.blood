@@ -1,0 +1,343 @@
+/// Animation: a document has one or more frames, and every layer has a picture of its own in each. One frame is shown at a time.
+/// A layer's `image` is its picture in that one, so everything that edits pixels works on the frame that's seen. The rest wait
+/// in the layer's `cels`. What's done to whole layers, and to the size of the document, is done in every frame.
+namespace pix
+
+pub const MOST_FRAMES: u64 = 1000u64
+/// How long a new document's only frame shows, and the longest that one can, in milliseconds.
+pub const FRAME_MS: u32 = 100u32
+pub const MAX_FRAME_MS: u32 = 65_535u32
+/// How much all pictures of a document may take, without packing.
+pub const MAX_PICTURE_BYTES: u64 = 2_147_483_648u64
+/// How much a step that adds or enlarges many of them may make of it. The rest is left for painting, which is never refused.
+const ROOM_BYTES: u64 = MAX_PICTURE_BYTES / 2u64
+
+/// Whether a step may leave the pictures taking `next`: no more than `room`, unless they take that much already.
+fn Document.may_take(d: Document, next: u64, room: u64) -> bool { next <= room || next <= d.picture_bytes() }
+
+/// A layer's picture in a frame that isn't shown: only the part that has something in it, so an empty one takes nothing.
+@derive(Eq)
+pub struct Cel { area: Rect = Rect {}, px: Vec<u32> = [] }
+
+/// What a frame is made of, in an undo step while the document doesn't have it: its time, and its picture in each layer.
+pub struct HeldFrame { ms: u32, cels: Vec<Cel> }
+
+/// A layer's pictures in all frames.
+pub struct HeldImages { image: Image, cels: Vec<Cel> }
+
+// ---- Pictures that wait
+
+/// The box around everything that isn't zero, which is more than what shows: a clear pixel can still have a colour.
+fn Image.filled(m: Image) -> Rect {
+    let w = m.w.to_u64()
+    let (left, right) = (w, 0u64)
+    let (top, bottom): (i64, i64) = (m.h, 0)
+    for y in 0i64..m.h {
+        let row = y.to_u64() * w
+        let any: u32 = 0
+        for i in row..row + w { any = any | m.px[i] }
+        if any == 0u32 { continue }
+        if top == m.h { top = y }
+        bottom = y + 1
+        let x: u64 = 0
+        while x < left && m.px[row + x] == 0u32 { x += 1u64 }
+        left = x
+        let end = w
+        while end > right && m.px[row + end - 1u64] == 0u32 { end -= 1u64 }
+        right = end
+    }
+    if bottom == 0 { Rect {} } else { Rect { x0: left.to_i64(), y0: top, x1: right.to_i64(), y1: bottom } }
+}
+
+fn Image.to_cel(m: Image) -> Cel {
+    let area = m.filled()
+    if area.is_empty() { Cel {} } else { Cel { area, px: m.part(area).px } }
+}
+
+/// Puts `c` on an image that's all zero.
+fn Image.put_cel(mut m: Image, c: Cel) {
+    let n = c.area.w().to_u64()
+    let from: u64 = 0
+    for y in c.area.y0..c.area.y1 {
+        let to = m.index(c.area.x0, y)
+        let _ = std.slice.copy_from(mut m.px.slice_mut(to, to + n), c.px[from..from + n])
+        from += n
+    }
+}
+
+/// Makes the part `r` of an image zero.
+fn Image.wipe(mut m: Image, r: Rect) {
+    for y in r.y0..r.y1 {
+        let at = m.index(r.x0, y)
+        for i in at..at + r.w().to_u64() { m.px[i] = 0u32 }
+    }
+}
+
+/// The same picture further right and down.
+fn Cel.moved(move c: Cel, x: i64, y: i64) -> Cel {
+    let Cel { area, px } = move c
+    Cel { area: if area.is_empty() { Rect {} } else { Rect { x0: area.x0 + x, y0: area.y0 + y, x1: area.x1 + x, y1: area.y1 + y } }, px: move px }
+}
+
+fn Cel.to_image(c: Cel, w: i64, h: i64) -> Image {
+    let m = Image.new(w, h)
+    m.put_cel(c)
+    m
+}
+
+/// The box around the pixels that aren't clear.
+fn Cel.used(c: Cel) -> Rect {
+    let r = Rect {}
+    let w = c.area.w()
+    for y in 0i64..c.area.h() { for x in 0i64..w {
+        if c.px[(y * w + x).to_u64()] >> 24u32 != 0u32 { r = r.join(Rect { x0: c.area.x0 + x, y0: c.area.y0 + y, x1: c.area.x0 + x + 1, y1: c.area.y0 + y + 1 }) }
+    } }
+    r
+}
+
+/// The box around what shows of a layer in any frame.
+fn Layer.used(l: Layer) -> Rect {
+    let r = l.image.used()
+    for c in l.cels { r = r.join(c.used()) }
+    r
+}
+
+/// Whether layer `l` has anything in frame `at`.
+pub fn Document.has_cel(d: Document, l: u64, at: u64) -> bool {
+    if at != d.frame { return !d.layers[l].cels[at].area.is_empty() }
+    let px = d.layers[l].image.px
+    let w = d.w.to_u64()
+    for y in 0u64..d.h.to_u64() {
+        let any: u32 = 0
+        for i in y * w..(y + 1u64) * w { any = any | px[i] }
+        if any != 0u32 { return true }
+    }
+    false
+}
+
+fn cel_bytes(cels: [Cel]) -> u64 {
+    let n: u64 = 0
+    for c in cels { n += c.px.len() * 4u64 }
+    n
+}
+
+/// How much the pictures take.
+pub fn Document.picture_bytes(d: Document) -> u64 {
+    let n: u64 = 0
+    for l in d.layers { n += l.image.px.len() * 4u64 + cel_bytes(l.cels) }
+    n
+}
+
+// ---- Showing a frame
+
+/// Puts the pictures of the shown frame away with the others. Gives the part where something was seen. `unpark` comes next.
+fn Document.park(mut d: Document) -> Rect {
+    let at = d.frame
+    let seen = Rect {}
+    for l in mut d.layers {
+        let c = l.image.to_cel()
+        l.image.wipe(c.area)
+        if l.visible { seen = seen.join(c.area) }
+        l.cels[at] = move c
+    }
+    seen
+}
+
+/// Shows frame `at`. Gives the part where something is seen.
+fn Document.unpark(mut d: Document, at: u64) -> Rect {
+    let seen = Rect {}
+    for l in mut d.layers {
+        let c = std.mem.replace(mut l.cels[at], Cel {})
+        l.image.put_cel(c)
+        if l.visible { seen = seen.join(c.area) }
+    }
+    d.frame = at
+    d.history.frame = at
+    seen
+}
+
+/// Shows another frame, which is no undo step. False during a stroke, or if there's no such frame.
+pub fn Document.show_frame(mut d: Document, at: u64) -> bool {
+    if d.drawing || at >= d.times.len() { return false }
+    if at == d.frame { return true }
+    d.end_edit()
+    d.turn_to(at)
+    true
+}
+
+fn Document.turn_to(mut d: Document, at: u64) {
+    if at == d.frame || at >= d.times.len() { return }
+    let was = d.park()
+    let seen = was.join(d.unpark(at))
+    d.changed(if seen.is_empty() { Damage.None } else { Damage.Region { rect: seen } })
+}
+
+// ---- Adding, deleting and moving frames
+
+/// Why another frame isn't possible, or none if it is. `copies` is for one with the pictures of the shown one.
+pub fn Document.no_frame_room(d: Document, copies: bool = false) -> Option<str> {
+    if d.times.len() >= MOST_FRAMES { return .Some("An animation can have $MOST_FRAMES frames.") }
+    let more = if copies { d.layers.len() * (d.w * d.h * 4).to_u64() } else { 0u64 }
+    if d.picture_bytes() + more > ROOM_BYTES { return .Some("With more frames the project would be too large to save.") }
+    .None
+}
+
+/// Adds a frame after the shown one, and shows it. It has the same time, and is empty or a copy. False if there's no room for
+/// it, or during a stroke.
+pub fn Document.add_frame(mut d: Document, copies: bool = false) -> bool {
+    if d.drawing || d.no_frame_room(copies) is .Some(_) { return false }
+    d.end_edit()
+    let before = d.frame
+    let after = before + 1u64
+    let cels: Vec<Cel> = []
+    for l in d.layers { cels.push(if copies { l.image.to_cel() } else { Cel {} }) }
+    let f = HeldFrame { ms: d.times[before], cels: move cels }
+    let _ = d.park()
+    d.put_frame(after, move f)
+    let _ = d.unpark(after)
+    d.changed(.All)
+    d.history.push(if copies { "Duplicate frame" } else { "Add frame" }, .FramePresence { at: after, adds: true, before, after, held: .None })
+    true
+}
+
+/// Deletes the shown frame. The next one is shown then, or the last. False for the only one.
+pub fn Document.delete_frame(mut d: Document) -> bool {
+    let at = d.frame
+    if d.drawing || d.times.len() < 2u64 { return false }
+    d.end_edit()
+    let after = std.num.min(at, d.times.len() - 2u64)
+    let _ = d.park()
+    let held = d.cut_frame(at)
+    let _ = d.unpark(after)
+    d.changed(.All)
+    d.history.push("Delete frame", .FramePresence { at, adds: false, before: at, after, held: .Some(move held) })
+    true
+}
+
+/// Moves the frame at `from` so that it ends up at `to`, and shows it.
+pub fn Document.move_frame(mut d: Document, from: u64, to: u64) -> bool {
+    if d.drawing || from == to || from >= d.times.len() || to >= d.times.len() { return false }
+    d.end_edit()
+    d.shift_frame(from, to)
+    d.history.push("Move frame", .FrameMove { from, to })
+    true
+}
+
+fn Document.shift_frame(mut d: Document, from: u64, to: u64) {
+    let _ = d.park()
+    let f = d.cut_frame(from)
+    d.put_frame(to, move f)
+    let _ = d.unpark(to)
+    d.changed(.All)
+}
+
+/// These two are for between `park` and `unpark`.
+fn Document.put_frame(mut d: Document, at: u64, move f: HeldFrame) {
+    let HeldFrame { ms, cels } = move f
+    d.times.insert(at, ms) ?? ()
+    let n: u64 = 0
+    for c in move cels {
+        d.layers[n].cels.insert(at, move c) ?? ()
+        n += 1u64
+    }
+}
+
+fn Document.cut_frame(mut d: Document, at: u64) -> HeldFrame {
+    let ms = d.times.remove(at) ?? FRAME_MS
+    let cels = Vec.with_capacity<Cel>(d.layers.len())
+    for l in mut d.layers { cels.push(l.cels.remove(at) ?? Cel {}) }
+    HeldFrame { ms, cels: move cels }
+}
+
+// ---- Times
+
+/// Gives the frames from `from` up to `to` another time, in milliseconds, as one undo step. False if that changes nothing.
+pub fn Document.set_times(mut d: Document, from: u64, to: u64, ms: u32) -> bool {
+    if d.drawing || ms == 0u32 || ms > MAX_FRAME_MS { return false }
+    let after = d.times.clone()
+    for i in from..std.num.min(to, after.len()) { after[i] = ms }
+    if after == d.times { return false }
+    d.end_edit()
+    let before = std.mem.replace(mut d.times, after.clone())
+    d.revision += 1u64
+    d.history.push("Frame time", .Times { before: move before, after: move after })
+    true
+}
+
+// ---- All frames of a layer
+
+/// What the pictures of these layers fill together in frame `at`, which isn't the shown one.
+fn Document.merged_area(d: Document, places: [u64], at: u64) -> Rect {
+    let area = Rect {}
+    for p in places { if d.layers[p].visible && d.layers[p].opacity != 0u8 { area = area.join(d.layers[p].cels[at].area) } }
+    area
+}
+
+/// Why these layers can't become one, or none if nothing prevents that. Small pictures far from one another make a large one.
+pub fn Document.no_merge_room(d: Document, ids: [u64], room: u64 = ROOM_BYTES) -> Option<str> {
+    let places = d.places_of(ids)
+    let (was, now): (u64, u64) = (0u64, 0u64)
+    for p in places { was += cel_bytes(d.layers[p].cels) }
+    // One image of the shown frame is left of theirs.
+    was += places.len().saturating_sub(1u64) * (d.w * d.h * 4).to_u64()
+    for at in 0u64..d.times.len() {
+        let r = d.merged_area(places, at)
+        now += (r.w() * r.h() * 4).to_u64()
+    }
+    if d.may_take(d.picture_bytes() - was + now, room) { .None } else { .Some("As one layer, these would be too large to save.") }
+}
+
+/// The pictures of these layers over one another in frame `at`, which isn't the shown one.
+fn Document.merged_cel(d: Document, places: [u64], at: u64) -> Cel {
+    let area = d.merged_area(places, at)
+    if area.is_empty() { return Cel {} }
+    let m = Image.new(area.w(), area.h())
+    for p in places {
+        let l = d.layers[p]
+        if !l.visible || l.opacity == 0u8 { continue }
+        let a = l.cels[at].area
+        let from: u64 = 0
+        for y in a.y0..a.y1 {
+            let to = m.index(a.x0 - area.x0, y - area.y0)
+            for k in 0u64..a.w().to_u64() { m.px[to + k] = blend_over(m.px[to + k], l.cels[at].px[from + k], l.opacity.to_u32()) }
+            from += a.w().to_u64()
+        }
+    }
+    m.to_cel().moved(area.x0, area.y0)
+}
+
+/// The picture on a document of another size, `w` by `h`. It was `was_w` by `was_h`.
+fn Cel.fitted(c: Cel, was_w: i64, was_h: i64, w: i64, h: i64, how: Fitting) -> Cel {
+    if c.area.is_empty() { return Cel {} }
+    match how {
+        .Place { x, y } => {
+            let a = Rect { x0: c.area.x0 + x, y0: c.area.y0 + y, x1: c.area.x1 + x, y1: c.area.y1 + y }
+            let r = a.clip(w, h)
+            if r == a { return Cel { area: a, px: c.px.clone() } }
+            if r.is_empty() { return Cel {} }
+            let m = Image { w: a.w(), h: a.h(), px: c.px.clone() }.part(Rect { x0: r.x0 - a.x0, y0: r.y0 - a.y0, x1: r.x1 - a.x0, y1: r.y1 - a.y0 })
+            m.to_cel().moved(r.x0, r.y0)
+        }
+        .Stretch => {
+            // Only what it fills is looked at, however large the document is.
+            let r = c.area.stretched(was_w, was_h, w, h)
+            if r.is_empty() { return Cel {} }
+            let cols = Vec.with_capacity<u64>(r.w().to_u64())
+            for x in r.x0..r.x1 { cols.push(nearest(x, was_w, w) - c.area.x0.to_u64()) }
+            let px = Vec.with_capacity<u32>((r.w() * r.h()).to_u64())
+            for y in r.y0..r.y1 {
+                let row = (nearest(y, was_h, h) - c.area.y0.to_u64()) * c.area.w().to_u64()
+                for col in cols { px.push(c.px[row + col]) }
+            }
+            Image { w: r.w(), h: r.h(), px: move px }.to_cel().moved(r.x0, r.y0)
+        }
+    }
+}
+
+/// Where the box comes when `was_w` by `was_h` pixels are stretched to `w` by `h`. Nothing may be left of it.
+fn Rect.stretched(r: Rect, was_w: i64, was_h: i64, w: i64, h: i64) -> Rect {
+    Rect { x0: reach(r.x0, was_w, w), y0: reach(r.y0, was_h, h), x1: reach(r.x1, was_w, w), y1: reach(r.y1, was_h, h) }
+}
+
+/// The first of `long` pixels for which `nearest` gives pixel `at` of `n`, or a later one.
+fn reach(at: i64, n: i64, long: i64) -> i64 { (2 * long * at + n - 1) / (2 * n) }

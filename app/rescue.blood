@@ -52,10 +52,11 @@ priv const COPY_BYTE_NS: u64 = 1_000u64
 /// What was left without a copy is cleared away once it's this old. A window that is just opening has a new lock.
 priv const OLD_NS: i64 = 60_000_000_000
 
-/// When the next copy is to be made, if there's something to copy. A gesture, or something being tried out, has to end first.
+/// When the next copy is to be made, if there's something to copy. A gesture, something being tried out or an animation that
+/// plays has to end first.
 pub fn App.copy_due(a: App) -> Option<u64> {
     let .Some(since) = a.rescue.since_ns else { return .None }
-    if a.tools.active() || a.doc.is_trying() { return .None }
+    if a.tools.active() || a.doc.is_trying() || a.playing is .Some(_) { return .None }
     let due = std.num.min(a.input_ns + COPY_PAUSE_NS, since + COPY_WAIT_NS)
     let free = if a.rescue.made_ns == 0u64 { 0u64 } else { a.rescue.made_ns + COPY_GAP_NS + a.rescue.bytes * COPY_BYTE_NS }
     .Some(std.num.max(due, free))

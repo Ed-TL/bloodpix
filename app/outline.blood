@@ -6,7 +6,7 @@ namespace bloodpix
 const LOW_FIELD_H: f32 = 84.0
 
 fn outline_card(mut v: ui.View<Msg>, a: App, how: pix.Outline) {
-    try_card(mut v, "outline", a.tr("Outline"), false, Msg.ApplyTune, { mut v =>
+    try_card(mut v, a, "outline", a.tr("Outline"), false, Msg.ApplyTune, { mut v =>
         let s = Scale { value: how.width, low: 1, high: pix.MAX_OUTLINE }
         number_row(mut v, "first", a.tr("Thickness"), s, a.numbers.first, .First, true, { value, done => Msg.SlideTune { part: .First, value, done } }, { by => Msg.StepTune { part: .First, by } })
         v.col("where", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>

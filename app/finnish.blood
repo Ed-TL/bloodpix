@@ -150,6 +150,23 @@ Lock layer | Lukitse taso
 Canvas | Piirtoalue
 Selected {} × {} | Valittu {} × {}
 
+# The timeline
+Timeline | Aikajana
+Hide the timeline | Piilota aikajana
+Play | Toista
+Stop | Pysäytä
+First frame | Ensimmäinen ruutu
+Previous frame | Edellinen ruutu
+Next frame | Seuraava ruutu
+Last frame | Viimeinen ruutu
+New frame like this one | Uusi samanlainen ruutu
+New empty frame | Uusi tyhjä ruutu
+Time | Kesto
+Time of the frame in milliseconds | Ruudun kesto millisekunteina
+Give every frame this time | Anna sama kesto joka ruudulle
+Frames | Ruudut
+Pictures in the frames | Ruutujen kuvat
+
 # Dialogs
 New image | Uusi kuva
 Pixels. Each side can be {} to {}. | Pikseleinä. Kumpikin sivu voi olla {}–{}.
@@ -174,6 +191,7 @@ Scales every layer from {} × {}. The pixels stay sharp. | Skaalaa kaikki tasot 
 Each side has to be a whole number from {} to {}. | Kummankin sivun on oltava kokonaisluku väliltä {}–{}.
 That's more than {} million pixels. | Se on yli {} miljoonaa pikseliä.
 With {} layers that's too large to save. | {} tason kanssa se on liian suuri tallennettavaksi.
+With {} layers in {} frames that's too large to save. | Kun tasoja on {} ja ruutuja {}, se on liian suuri tallennettavaksi.
 Save the changes to {}? | Tallennetaanko muutokset: {}?
 A new image takes its place. | Uusi kuva tulee sen tilalle.
 Opening another image takes its place. | Avattava kuva tulee sen tilalle.
@@ -332,6 +350,9 @@ The control pipe can't be started. Another window may have one with this name. |
 The settings can't be saved. | Asetuksia ei voi tallentaa.
 A document can have {} layers. | Kuvassa voi olla {} tasoa.
 With more layers the project would be too large to save. | Useammalla tasolla projekti olisi liian suuri tallennettavaksi.
+As one layer, these would be too large to save. | Yhtenä tasona nämä olisivat liian suuria tallennettaviksi.
+With more frames the project would be too large to save. | Useammalla ruudulla projekti olisi liian suuri tallennettavaksi.
+An animation can have {} frames. | Animaatiossa voi olla {} ruutua.
 The image is empty, so there's nothing to trim. | Kuva on tyhjä, joten rajattavaa ei ole.
 There are no empty edges to trim. | Tyhjiä reunoja ei ole.
 Trimmed to {} × {}. | Rajattiin kokoon {} × {}.
@@ -390,14 +411,18 @@ A palette image must have a single row of {} to {} pixels. | Palettikuvassa on o
 Exported {} | Vietiin {}
 Exported {} and {} | Vietiin {} ja {}
 Exported {} sprite sheets | Vietiin {} spritearkkia
-The layers are too large to save in one project. | Tasot ovat liian suuria yhteen projektiin.
+The pictures are too large to save in one project. | Kuvat ovat liian suuria yhteen projektiin.
 The project file is incomplete. | Projektitiedosto on vajaa.
-This file is not a vkpix project. | Tiedosto ei ole vkpix-projekti.
+This file is not a bloodpix project. | Tiedosto ei ole bloodpix-projekti.
 This project uses format version {}, which is not supported. | Projektin muotoversiota {} ei tueta.
 The project's canvas size is not supported. | Projektin piirtoalueen kokoa ei tueta.
 The project has an unsupported number of layers. | Projektin tasojen määrää ei tueta.
 The project's active layer does not exist. | Projektin aktiivista tasoa ei ole.
 The project's layers are too large. | Projektin tasot ovat liian suuria.
+The project's pictures are too large. | Projektin kuvat ovat liian suuria.
+The project has an unsupported number of frames. | Projektin ruutujen määrää ei tueta.
+A frame's time in the project is damaged. | Projektissa on vioittunut ruudun kesto.
+A picture in the project is damaged. | Projektissa on vioittunut kuva.
 The project's grid setting is damaged. | Projektin ruudukkoasetus on vioittunut.
 The project's palette is damaged. | Projektin paletti on vioittunut.
 A layer name in the project is damaged. | Projektissa on vioittunut tason nimi.
@@ -417,6 +442,11 @@ Merge layers | Yhdistä tasot
 Flip layer | Peilaa taso
 Flip layers | Peilaa tasot
 Move layer | Siirrä taso
+Add frame | Lisää ruutu
+Duplicate frame | Monista ruutu
+Delete frame | Poista ruutu
+Move frame | Siirrä ruutu
+Frame time | Ruudun kesto
 Layer visibility | Tason näkyvyys
 Rename layer | Nimeä taso uudelleen
 Delete selection | Poista valitut

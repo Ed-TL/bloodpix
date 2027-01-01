@@ -255,7 +255,8 @@ test "a document whose oldest steps were dropped isn't saved when all the rest a
 
 test "undone copies of layers stay within the memory limit" {
     let d = Document.new(16, 16)
-    let size: u64 = 16u64 * 16u64 * 4u64
+    // The pixels, and a little for the layer's place in its only frame.
+    let size: u64 = 16u64 * 16u64 * 4u64 + 64u64
     for _ in 0i64..4 {
         let ids: Vec<u64> = []
         for l in d.layers { ids.push(l.id) }

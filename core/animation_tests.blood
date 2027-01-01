@@ -1,0 +1,335 @@
+namespace pix
+
+/// What layer `layer` has in frame `frame`, shown or not.
+fn picture(d: Document, layer: u64, frame: u64) -> Image {
+    if frame == d.frame { d.layers[layer].image.clone() } else { d.layers[layer].cels[frame].to_image(d.w, d.h) }
+}
+
+/// The same document the simple way: every picture as it is, by frame and then by layer.
+struct Plain { w: i64, h: i64, times: Vec<u32>, frames: Vec<Vec<Image>> }
+
+fn Document.plain(d: Document) -> Plain {
+    let frames: Vec<Vec<Image>> = []
+    for f in 0u64..d.times.len() {
+        let images: Vec<Image> = []
+        for l in 0u64..d.layers.len() { images.push(picture(d, l, f)) }
+        frames.push(move images)
+    }
+    Plain { w: d.w, h: d.h, times: d.times.clone(), frames: move frames }
+}
+
+fn Plain.same(a: Plain, b: Plain) -> bool {
+    if a.w != b.w || a.h != b.h || a.times != b.times || a.frames.len() != b.frames.len() { return false }
+    for f in 0u64..a.frames.len() {
+        if a.frames[f].len() != b.frames[f].len() { return false }
+        for l in 0u64..a.frames[f].len() { if a.frames[f][l].w != b.w || a.frames[f][l].px != b.frames[f][l].px { return false } }
+    }
+    true
+}
+
+/// Everything waits packed as tightly as it can, and the shown frame has nothing waiting.
+fn Document.is_tidy(d: Document) -> bool {
+    for l in d.layers {
+        if l.cels.len() != d.times.len() || l.cels[d.frame] != (Cel {}) { return false }
+        for c in l.cels { if c.px.len() != (c.area.w() * c.area.h()).to_u64() || c.to_image(d.w, d.h).to_cel() != c { return false } }
+    }
+    d.frame < d.times.len() && d.history.frame == d.frame
+}
+
+test "a frame has its own picture, and adding, copying, deleting and moving frames are steps" {
+    let d = Document.new(4, 1)
+    dot(mut d, 0, 0, RED)
+    assert d.add_frame() && d.frame == 1u64 && d.times.len() == 2u64 && rows_of(d, 0u64) == "...."
+    dot(mut d, 1, 0, RED)
+    assert d.add_frame(true) && d.frame == 2u64 && rows_of(d, 0u64) == ".#.."
+    dot(mut d, 2, 0, RED)
+    let n = steps(d)
+    for (at, want) in [(0u64, "#..."), (1u64, ".#.."), (2u64, ".##.")] { assert d.show_frame(at) && rows_of(d, 0u64) == want }
+    assert !d.show_frame(3u64) && steps(d) == n
+    // The last one goes to the front.
+    assert d.move_frame(2u64, 0u64) && d.frame == 0u64 && rows_of(d, 0u64) == ".##." && d.show_frame(1u64) && rows_of(d, 0u64) == "#..."
+    assert d.delete_frame() && d.frame == 1u64 && rows_of(d, 0u64) == ".#.." && d.times.len() == 2u64
+    assert d.undo() && d.frame == 1u64 && rows_of(d, 0u64) == "#..."
+    assert d.undo() && d.frame == 2u64 && rows_of(d, 0u64) == ".##."
+    // Undoing something on another frame shows that one.
+    assert d.show_frame(0u64) && d.undo() && d.frame == 2u64 && rows_of(d, 0u64) == ".#.."
+    assert d.show_frame(1u64) && d.redo() && d.frame == 2u64 && rows_of(d, 0u64) == ".##."
+    while d.undo() {}
+    assert d.times.len() == 1u64 && painted(d) == 0u64 && !d.delete_frame() && !d.dirty()
+    while d.redo() {}
+    assert d.times.len() == 2u64 && rows_of(d, 0u64) == ".#.."
+}
+
+test "a frame can't be changed for another in the middle of a stroke" {
+    let d = Document.new(4, 1)
+    assert d.add_frame()
+    d.begin_stroke("Edit")
+    d.paint(Run { y: 0, x0: 0, x1: 2 }, RED)
+    assert !d.show_frame(0u64) && !d.add_frame() && !d.delete_frame() && !d.move_frame(1u64, 0u64) && !d.set_times(0u64, 1u64, 5u32)
+    d.end_stroke()
+    // A setting that's being dragged ends with the frame.
+    d.begin_edit(d.layers[0].id, "Layer opacity")
+    d.set_opacity(d.layers[0].id, 9u8)
+    let n = steps(d)
+    assert d.show_frame(0u64) && steps(d) == n + 1u64 && !d.is_editing()
+}
+
+test "only the part where the frames have something is drawn again when the frame changes" {
+    let d = Document.new(9, 9)
+    dot(mut d, 2, 3, RED)
+    assert d.add_frame()
+    dot(mut d, 5, 4, RED)
+    assert d.add_frame() && d.add_frame()
+    let _ = d.take_damage()
+    assert d.show_frame(2u64) && d.take_damage() == .None
+    assert d.show_frame(1u64) && d.take_damage() == .Region { rect: Rect { x0: 5, y0: 4, x1: 6, y1: 5 } }
+    assert d.show_frame(0u64) && d.take_damage() == .Region { rect: Rect { x0: 2, y0: 3, x1: 6, y1: 5 } }
+}
+
+test "times change in one step, and only for the frames that were meant" {
+    let d = Document.new(2, 2)
+    for _ in 0i64..3 { assert d.add_frame() }
+    let n = steps(d)
+    assert d.set_times(1u64, 3u64, 40u32) && d.times == [100u32, 40u32, 40u32, 100u32] && steps(d) == n + 1u64
+    assert d.set_times(0u64, 99u64, 65_535u32) && d.times == [65_535u32, 65_535u32, 65_535u32, 65_535u32]
+    for bad in [0u32, 65_536u32, 65_535u32] { assert !d.set_times(0u64, 4u64, bad) }
+    assert steps(d) == n + 2u64 && d.undo() && d.undo() && d.times == [100u32, 100u32, 100u32, 100u32]
+    // A new frame shows for as long as the one before it.
+    assert d.redo() && d.show_frame(2u64) && d.add_frame() && d.times == [100u32, 40u32, 40u32, 40u32, 100u32]
+}
+
+test "trimming goes by what shows in any frame" {
+    let d = Document.new(8, 8)
+    dot(mut d, 2, 2, RED)
+    assert d.add_frame()
+    dot(mut d, 5, 4, RED)
+    assert d.used() == Rect { x0: 2, y0: 2, x1: 6, y1: 5 } && d.trim(d.used())
+    assert d.w == 4 && d.h == 3 && d.pixel(3, 2) == RED && d.show_frame(0u64) && d.pixel(0, 0) == RED
+    assert d.undo() && d.frame == 1u64 && d.w == 8 && d.pixel(5, 4) == RED && d.show_frame(0u64) && d.pixel(2, 2) == RED
+    d.set_visible(d.layers[0].id, false)
+    assert d.hides_outside(Rect { x0: 0, y0: 0, x1: 5, y1: 5 }) && !d.hides_outside(Rect { x0: 2, y0: 2, x1: 6, y1: 5 })
+}
+
+test "there can't be too many frames" {
+    let d = Document.new(1, 1)
+    for _ in 1u64..MOST_FRAMES { assert d.add_frame() }
+    assert !d.add_frame() && d.no_frame_room() == .Some("An animation can have 1000 frames.") && d.times.len() == 1000u64
+}
+
+test "nothing makes the other frames' pictures too large to save" {
+    // A dot in each of many frames, which takes nothing until it's scaled.
+    let d = Document.new(2, 2)
+    dot(mut d, 0, 0, RED)
+    for _ in 0u64..200u64 { assert d.add_frame(true) }
+    let n = steps(d)
+    assert !d.can_be(8000, 8000) && !d.resize_sprite(8000, 8000) && steps(d) == n && d.can_be(8000, 8000, .Place { x: 0, y: 0 })
+    assert d.can_be(1000, 1000) && d.resize_sprite(20, 30) && d.show_frame(7u64) && painted(d) == 150u64
+    // Two dots far from one another make a large picture.
+    let far = Document.new(4000, 4000)
+    assert far.add_layer()
+    far.times = Vec.filled<u32>(40u64, FRAME_MS)
+    for l in 0u64..2u64 {
+        let at = l.to_i64() * 3999
+        for _ in 1u64..40u64 { far.layers[l].cels.push(Cel { area: Rect { x0: at, y0: at, x1: at + 1, y1: at + 1 }, px: [RED.bits] }) }
+    }
+    let ids = [far.layers[0].id, far.layers[1].id]
+    assert far.no_merge_room(ids) is .Some(_) && !far.merge_layers(ids) && !far.flatten_layers() && steps(far) == 1u64
+    far.layers[1].visible = false
+    assert far.no_merge_room(ids) is .None && far.no_copy_room(ids) is .None
+}
+
+test "what a step would make of the pictures is known to the byte" {
+    // Four frames that wait, with the lower row full in each. The shown one is empty.
+    let d = Document.new(16, 2)
+    d.times = Vec.filled<u32>(5u64, FRAME_MS)
+    for _ in 1u64..5u64 { d.layers[0].cels.push(Cel { area: Rect { x0: 0, y0: 1, x1: 16, y1: 2 }, px: Vec.filled<u32>(16u64, RED.bits) }) }
+    assert d.picture_bytes() == 384u64
+    // That row becomes two of the three, so this takes more, though the document gets smaller.
+    assert !d.can_be(10, 3, .Stretch, 439u64) && d.can_be(10, 3, .Stretch, 440u64)
+    assert d.can_be(8, 2, .Stretch, 0u64) && d.can_be(10, 2, .Place { x: 0, y: 0 }, 0u64) && !d.can_be(16, 3, .Place { x: 0, y: 0 }, 447u64)
+    assert d.resize_sprite(10, 3) && d.picture_bytes() == 440u64
+    // A copy counts with what it has in the shown frame, even if that's all.
+    let one = Document.new(10, 10)
+    fill_layer(mut one, RED)
+    let ids = [one.layers[0].id]
+    assert one.no_copy_room(ids, 799u64) is .Some(_) && one.no_copy_room(ids, 800u64) is .None
+    // Dots in opposite corners fill everything as one layer, but only one image is left for the shown frame.
+    assert one.add_layer()
+    one.times = Vec.filled<u32>(3u64, FRAME_MS)
+    for l in 0u64..2u64 {
+        let at = l.to_i64() * 9
+        for _ in 1u64..3u64 { one.layers[l].cels.push(Cel { area: Rect { x0: at, y0: at, x1: at + 1, y1: at + 1 }, px: [RED.bits] }) }
+    }
+    let both = [one.layers[0].id, one.layers[1].id]
+    assert one.picture_bytes() == 816u64 && one.no_merge_room(both, 1199u64) is .Some(_) && one.no_merge_room(both, 1200u64) is .None
+    assert one.merge_layers(both) && one.picture_bytes() == 1200u64
+}
+
+test "a picture in another frame is scaled as if it filled the whole image" {
+    let k = Dice { n: 77u64 }
+    for _ in 0u64..400u64 {
+        let m = Image.new(k.within(1, 40), k.within(1, 30))
+        for _ in 0i64..k.within(0, 5) { m.px[k.roll(m.px.len())] = k.roll(3u64).to_u32() * 0x7f00_0001u32 }
+        let (w, h) = (k.within(1, 90), k.within(1, 90))
+        let c = m.to_cel().fitted(m.w, m.h, w, h, .Stretch)
+        assert c == m.stretched(w, h).to_cel()
+    }
+}
+
+test "an undo step that holds a frame counts what the frame takes" {
+    let d = Document.new(10, 10)
+    fill_layer(mut d, RED)
+    assert d.add_frame(true)
+    let was = d.history.used
+    assert d.delete_frame() && d.history.used >= was + 400u64
+    assert d.undo() && d.history.used < was + 400u64
+    // Empty pictures take a little as well.
+    for _ in 0u64..50u64 { assert d.add_frame() }
+    let was = d.history.used
+    assert d.resize_canvas(11, 10, Pivot { x: 0, y: 0 }) && d.history.used >= was + 400u64 + 52u64 * 50u64
+    while d.times.len() > 2u64 { assert d.undo() }
+    d.delete_layer()
+    assert d.add_layer()
+    d.set_active(0u64)
+    let was = d.history.used
+    // The layer has both pictures.
+    assert d.delete_layer() && d.history.used >= was + 800u64
+}
+
+test "an animation stays the same as full pictures do through any edits, and through undo and redo" {
+    let k = Dice { n: 2027u64 }
+    let (most_frames, kinds): (u64, Vec<u64>) = (0u64, Vec.filled<u64>(18u64, 0u64))
+    for _ in 0u64..60u64 {
+        let d = k.patchy(k.within(1, 8), k.within(1, 7))
+        // The document after each step, and where it is now.
+        let past: Vec<Plain> = [d.plain()]
+        let at: u64 = 0
+        for _ in 0u64..90u64 {
+            let now = d.plain()
+            let (shown, active, state) = (d.frame, d.active, d.history.state())
+            let (frames, layers) = (d.times.len(), d.layers.len())
+            let kind = k.roll(18u64)
+            match kind {
+                0u64 | 1u64 | 2u64 => {
+                    let (x, y) = (k.within(0, d.w), k.within(0, d.h))
+                    let c = if k.roll(4u64) == 0u64 { CLEAR } else { Color { bits: k.roll(0x1_0000_0000u64).to_u32() } }
+                    dot(mut d, x, y, c)
+                    now.frames[shown][active].px[(y * d.w + x).to_u64()] = c.bits
+                }
+                3u64 | 4u64 => if frames < 7u64 {
+                    let copies = kind == 4u64
+                    assert d.add_frame(copies)
+                    let images: Vec<Image> = []
+                    for m in now.frames[shown] { images.push(if copies { m.clone() } else { Image.new(d.w, d.h) }) }
+                    now.frames.insert(shown + 1u64, move images) ?? ()
+                    now.times.insert(shown + 1u64, now.times[shown]) ?? ()
+                }
+                5u64 => if d.delete_frame() {
+                    let _ = now.frames.remove(shown)?
+                    let _ = now.times.remove(shown)?
+                }
+                6u64 => {
+                    let (from, to) = (k.roll(frames), k.roll(frames))
+                    if d.move_frame(from, to) {
+                        let f = now.frames.remove(from)?
+                        now.frames.insert(to, move f) ?? ()
+                        let ms = now.times.remove(from)?
+                        now.times.insert(to, ms) ?? ()
+                        assert d.frame == to
+                    }
+                }
+                7u64 => {
+                    let to = k.roll(frames)
+                    assert d.show_frame(to) && d.frame == to
+                }
+                8u64 => if layers < 5u64 {
+                    assert d.add_layer()
+                    for f in mut now.frames { f.insert(active + 1u64, Image.new(d.w, d.h)) ?? () }
+                }
+                9u64 => if d.delete_layer() { for f in mut now.frames { let _ = f.remove(active)? } }
+                10u64 => {
+                    let (from, to) = (k.roll(layers), k.roll(layers))
+                    if d.move_layer(from, to) { for f in mut now.frames {
+                        let m = f.remove(from)?
+                        f.insert(to, move m) ?? ()
+                    } }
+                }
+                11u64 => if layers >= 2u64 {
+                    // The two or three lowest ones become one.
+                    let n = std.num.min(layers, 2u64 + k.roll(2u64))
+                    let ids: Vec<u64> = []
+                    for i in 0u64..n { ids.push(d.layers[i].id) }
+                    for f in mut now.frames {
+                        let m = Image.new(d.w, d.h)
+                        for i in 0u64..n { if d.layers[i].visible { for p in 0u64..m.px.len() { m.px[p] = blend_over(m.px[p], f[i].px[p], d.layers[i].opacity.to_u32()) } } }
+                        for _ in 0u64..n { let _ = f.remove(0u64)? }
+                        f.insert(0u64, move m) ?? ()
+                    }
+                    assert d.merge_layers(ids)
+                }
+                12u64 | 13u64 => {
+                    let (w, h) = (k.within(1, 9), k.within(1, 9))
+                    let corner = Pivot { x: k.within(0, 3), y: k.within(0, 3) }
+                    let (x, y) = d.offset(w, h, corner)
+                    let done = if kind == 12u64 { d.resize_canvas(w, h, corner) } else { d.resize_sprite(w, h) }
+                    if done {
+                        for f in mut now.frames { for m in mut f { m = if kind == 12u64 { m.placed(w, h, x, y) } else { m.stretched(w, h) } } }
+                        now.w = w
+                        now.h = h
+                    }
+                }
+                14u64 => if d.flip_layers([d.layers[active].id], true) { now.frames[shown][active].flip(true) }
+                15u64 => {
+                    let (from, ms) = (k.roll(frames), k.within(1, 500).to_u32())
+                    let _ = d.set_times(from, from + 2u64, ms)
+                    for i in from..std.num.min(from + 2u64, frames) { now.times[i] = ms }
+                }
+                16u64 => if layers < 5u64 {
+                    assert d.duplicate_layer()
+                    for f in mut now.frames {
+                        let m = f[active].clone()
+                        f.insert(active + 1u64, move m) ?? ()
+                    }
+                }
+                _ => {
+                    d.set_active(k.roll(layers))
+                    let id = d.layers[k.roll(layers)].id
+                    if k.roll(2u64) == 0u64 { d.set_opacity(id, k.roll(256u64).to_u8()) } else { d.set_visible(id, k.roll(3u64) != 0u64) }
+                }
+            }
+            assert d.is_tidy() && d.plain().same(now)
+            if d.history.state() != state {
+                past.truncate(at + 1u64)
+                past.push(move now)
+                at += 1u64
+                kinds[kind] += 1u64
+            }
+            most_frames = std.num.max(most_frames, d.times.len())
+            // Some steps back and forth, often from another frame than where they were done.
+            if k.roll(5u64) == 0u64 { for _ in 0u64..k.roll(6u64) {
+                if k.roll(3u64) == 0u64 { let _ = d.show_frame(k.roll(d.times.len())) }
+                let back = k.roll(2u64) == 0u64
+                if (if back { d.undo() } else { d.redo() }) { if back { at -= 1u64 } else { at += 1u64 } }
+                assert d.is_tidy() && d.plain().same(past[at])
+            } }
+        }
+        while d.undo() { at -= 1u64; assert d.plain().same(past[at]) }
+        assert at == 0u64 && !d.dirty()
+        while d.redo() { at += 1u64; assert d.plain().same(past[at]) }
+        assert at == past.len() - 1u64
+    }
+    assert most_frames == 7u64
+    for i in 0u64..18u64 { assert i == 7u64 || kinds[i] > 20u64 }
+}
+
+test "scripts can make and change frames" {
+    let d = Document.new(4, 4)
+    for line in ["fill red", "frame duplicate", "frame add", "frame time 1 250", "frame move 2 0", "frame show 1"] { assert d.command(split_words(line)?)? == .Some("") }
+    assert d.times == [100u32, 100u32, 250u32] && d.frame == 1u64 && painted(d) == 16u64
+    assert d.command(["frame", "list"])? == .Some("[0] 100 ms\n[1] 100 ms *\n[2] 250 ms")
+    assert d.info_json(Facts {}).contains("\"frame\":1,\"frameCount\":3,\"frameTimesMs\":[100,100,250],")
+    assert d.command(["frame", "time", "all", "80"])? == .Some("") && d.times == [80u32, 80u32, 80u32]
+    assert refusal(mut d, "frame show 3") == refusal(mut d, "frame move 0 3") && refusal(mut d, "frame time 0 0") != "" && refusal(mut d, "frame jump") == "Unknown frame command: jump"
+    for _ in 0i64..2 { assert d.command(["frame", "delete"])? == .Some("") }
+    assert refusal(mut d, "frame delete") == "Could not delete the shown frame."
+}

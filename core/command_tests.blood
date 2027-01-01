@@ -100,9 +100,9 @@ test "sheet options give a sheet order" {
 }
 
 test "a document never gets layers that its file has no room for" {
-    // Seven layers of this size fit, as in vkpix.
+    // Eight layers of this size fit.
     let d = Document.new(4096, 4096)
-    assert d.no_room(6u64) is .None && d.no_room(7u64) is .Some(_) && Document.new(1, 1).no_room(63u64) is .None
+    assert d.no_room(7u64) is .None && d.no_room(8u64) is .Some(_) && Document.new(1, 1).no_room(63u64) is .None
     let e = Document.new(8000, 8000)
     assert script(mut e, "layer duplicate")? == "" && e.layers.len() == 2u64
     let why = "With more layers the project would be too large to save."

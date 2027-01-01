@@ -158,6 +158,7 @@ fn english_groups(a: App) -> Vec<Vec<MenuItem>> {
                 MenuItem { label: "Pixel grid", keys: "Ctrl+Shift+'", ticked: a.grid, msg: .ToggleGrid },
                 MenuItem { label: "Tile grid", keys: "Ctrl+'", ticked: a.show_tiles, msg: .ToggleTiles },
                 MenuItem { label: "Tile grid size…", msg: .OpenTiles },
+                MenuItem { label: "Timeline", ticked: a.strip.open, msg: .ToggleTimeline },
             ],
             [
                 MenuItem { label: "Tile horizontally", ticked: a.tools.tiling.across, msg: .ToggleTiling { across: true } },
@@ -205,7 +206,7 @@ fn menu_layer(mut v: ui.View<Msg>, a: App) {
 /// to the right, and higher if there's none below.
 fn App.menu_corner(a: App, x: f32, y: f32, groups: [Vec<MenuItem>]) -> (f32, f32) {
     let w = (a.view.w / a.scale).to_f32() + TOOLS_W + PANEL_W
-    let h = (a.view.h / a.scale).to_f32() + TOP_H + STATUS_H
+    let h = (a.view.h / a.scale).to_f32() + TOP_H + STATUS_H + a.strip_h()
     let tall: f32 = 1.0
     for g in groups { tall += g.len().to_f32() * MENU_ITEM_H + 9.0 }
     let left = if x + MENU_LIST_W + 6.0 <= w { x } else { x - MENU_LIST_W }

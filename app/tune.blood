@@ -2,7 +2,7 @@
 namespace bloodpix
 
 fn tune_card(mut v: ui.View<Msg>, a: App, tune: pix.Tune) {
-    try_card(mut v, "tune", a.tr(tune.label()), false, Msg.ApplyTune, { mut v =>
+    try_card(mut v, a, "tune", a.tr(tune.label()), false, Msg.ApplyTune, { mut v =>
         let (one, two) = tune.numbers()
         let (most, more) = tune.limits()
         let tint = tune is .Tint { .. }
