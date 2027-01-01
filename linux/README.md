@@ -1,6 +1,6 @@
 # bloodpix on Linux
 
-Made and tested on PikaOS (Debian) with the Zoolander desktop on Wayland, 31 December 2026.
+Made and tested on PikaOS (Debian) with the Zoolander desktop on Wayland, last on 1 January 2027 with Blood 0.0.30.
 
 ## Building
 
@@ -35,7 +35,7 @@ wgpu-native goes into the program, so `build/bloodpix` runs without it. It needs
 - `--control-pipe name` makes the socket `$XDG_RUNTIME_DIR/name.sock`.
 - `ui` doesn't tell when a key comes up on Linux in Blood 0.0.30. So Space turns panning on, and Space, Escape or choosing a tool
   turns it off.
-- `ui` has no external image slots and can't read a window back on Linux in Blood 0.0.28. So the canvas is an ordinary image, and
+- `ui` has no external image slots and can't read a window back on Linux in Blood 0.0.30. So the canvas is an ordinary image, and
   `screenshot` draws the window once more off the screen.
 
 `native/linux/ext-data-control-v1.*` come from `wayland-scanner` and wayland-protocols 1.50.
