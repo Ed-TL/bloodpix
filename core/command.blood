@@ -291,7 +291,11 @@ fn Document.frame_command(mut d: Document, sub: str, words: [str]) -> str fails 
             if d.no_frame_room(copies) is .Some(why) { fail Refused { why } }
             if !d.add_frame(copies) { fail Refused { why: "Could not add a frame." } }
         }
-        "delete" => if !d.delete_frame() { fail Refused { why: "Could not delete the shown frame." } }
+        "delete" => {
+            expect(n == 2u64 || n == 4u64, "frame delete [<first frame> <last frame>]")?
+            let (from, to) = if n == 4u64 { d.frames_in(words[2], words[3])? } else { (d.frame, d.frame) }
+            if !d.delete_frames(from, to) { fail Refused { why: if n == 4u64 { "At least one frame has to stay." } else { "Could not delete the shown frame." } } }
+        }
         "show" => {
             expect(n == 3u64, "frame show <index>")?
             if !d.show_frame(count_in(words[2], 0, last, "frame index")?.to_u64()) { fail Refused { why: "Could not show the frame." } }
@@ -301,13 +305,13 @@ fn Document.frame_command(mut d: Document, sub: str, words: [str]) -> str fails 
             if !d.move_frame(count_in(words[2], 0, last, "frame index")?.to_u64(), count_in(words[3], 0, last, "frame index")?.to_u64()) { fail Refused { why: "Could not move the frame." } }
         }
         "time" => {
-            expect(n == 4u64, "frame time <index|all> <milliseconds>")?
-            let ms = count_in(words[3], 1, MAX_FRAME_MS.to_i64(), "frame time")?.to_u32()
-            let (from, to) = if words[2].lower() == "all" { (0u64, d.times.len()) } else {
+            expect(n == 4u64 || n == 5u64, "frame time <index|all> <milliseconds> or frame time <first frame> <last frame> <milliseconds>")?
+            let ms = count_in(words[n - 1u64], 1, MAX_FRAME_MS.to_i64(), "frame time")?.to_u32()
+            let (from, to) = if n == 5u64 { d.frames_in(words[2], words[3])? } else if words[2].lower() == "all" { (0u64, d.times.len() - 1u64) } else {
                 let at = count_in(words[2], 0, last, "frame index")?.to_u64()
-                (at, at + 1u64)
+                (at, at)
             }
-            let _ = d.set_times(from, to, ms)
+            let _ = d.set_times(from, to + 1u64, ms)
         }
         _ => fail Refused { why: "Unknown frame command: ${words[1]}" }
     }

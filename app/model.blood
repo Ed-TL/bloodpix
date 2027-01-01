@@ -326,6 +326,8 @@ pub enum Msg {
     GrabFrame { frame: u64 }
     /// Selects the pictures of the timeline up to this one.
     StretchCels { frame: u64, layer: Option<u64> }
+    /// The same for a drag that began with `PressCel`.
+    SweepCels { frame: u64, layer: Option<u64> }
     /// Shows where a tag starts.
     PressTag { tag: u64 }
     /// The wheel over the tags, when there are more rows of them than show.
@@ -1050,6 +1052,10 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.stretch_cels(frame, layer)
             cmds.focus(canvas_id())
         }
+        .SweepCels { frame, layer } => {
+            a.sweep_cels(frame, layer)
+            cmds.focus(canvas_id())
+        }
         .PressTag { tag } => {
             a.press_tag(tag)
             cmds.focus(canvas_id())
@@ -1114,7 +1120,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             cmds.focus(canvas_id())
         }
         .CarryFrame { to, done } => a.carry_frame(to, done)
-        .TypeTime { text } => a.strip.time = .Some(move text)
+        .TypeTime { text } => a.type_time(move text)
         .TimeDone { leave } => {
             a.in_field = false
             a.finish_time()
@@ -1159,9 +1165,16 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Undo => {
             // What the last message told of may be what's taken back.
             if a.notice is .Some(n) && !n.bad { a.notice = .None }
-            if a.tools.active() { a.stop_gesture() } else if a.held is .None { let _ = a.doc.undo() }
+            if a.tools.active() { a.stop_gesture() } else if a.held is .None {
+                // A time that's being typed is for the frames that there are now.
+                a.finish_time()
+                let _ = a.doc.undo()
+            }
         }
-        .Redo => { if !a.tools.active() && a.held is .None { let _ = a.doc.redo() } }
+        .Redo => { if !a.tools.active() && a.held is .None {
+            a.finish_time()
+            let _ = a.doc.redo()
+        } }
         .Fit => {
             a.fitted = true
             let (w, h) = a.scene_size()

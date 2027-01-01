@@ -202,8 +202,12 @@ Last frame | Viimeinen ruutu
 New frame like this one | Uusi samanlainen ruutu
 New empty frame | Uusi tyhjä ruutu
 Time | Kesto
+Delete the selected frames | Poista valitut ruudut
+At least one frame has to stay. | Ainakin yhden ruudun täytyy jäädä.
 Time of the frame in milliseconds | Ruudun kesto millisekunteina
+Time of the selected frames in milliseconds | Valittujen ruutujen kesto millisekunteina
 Give every frame this time | Anna sama kesto joka ruudulle
+Give the selected frames this time | Anna sama kesto valituille ruuduille
 Frames | Ruudut
 Pictures in the frames | Ruutujen kuvat
 
@@ -538,6 +542,7 @@ Move layer | Siirrä taso
 Add frame | Lisää ruutu
 Duplicate frame | Monista ruutu
 Delete frame | Poista ruutu
+Delete frames | Poista ruudut
 Move frame | Siirrä ruutu
 Link frames | Linkitä ruudut
 Unlink frames | Poista ruutujen linkitys

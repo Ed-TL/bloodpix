@@ -441,23 +441,29 @@ pub fn Document.add_frame(mut d: Document, copies: bool = false) -> bool {
     d.put_frame(after, move f)
     d.unpark(after)
     d.changed(.All)
-    d.history.push(if copies { "Duplicate frame" } else { "Add frame" }, .FramePresence { at: after, adds: true, before, after, held: .None, tags: move tags })
+    d.history.push(if copies { "Duplicate frame" } else { "Add frame" }, .FramePresence { at: after, to: after, adds: true, before, after, held: [], tags: move tags })
     true
 }
 
 /// Deletes the shown frame. The next one is shown then, or the last. False for the only one.
-pub fn Document.delete_frame(mut d: Document) -> bool {
-    let at = d.frame
-    if d.drawing || d.times.len() < 2u64 { return false }
+pub fn Document.delete_frame(mut d: Document) -> bool { d.delete_frames(d.frame, d.frame) }
+
+/// Deletes frames `from` to `to`, that one too, as one undo step. If the shown one goes, the next one that's left is shown, or the
+/// last. False if none would be left.
+pub fn Document.delete_frames(mut d: Document, from: u64, to: u64) -> bool {
+    let n = d.times.len()
+    if d.drawing || from > to || to >= n || to + 1u64 - from == n { return false }
     d.end_edit()
-    let after = std.num.min(at, d.times.len() - 2u64)
+    let gone = to + 1u64 - from
+    let before = d.frame
+    let after = if before < from { before } else if before > to { before - gone } else { std.num.min(from, n - gone - 1u64) }
     let tags = d.tags.clone()
-    d.untag(at)
+    d.untag(from, to)
     d.park()
-    let held = d.cut_frame(at)
+    let held = d.cut_frames(from, to)
     d.unpark(after)
     d.changed(.All)
-    d.history.push("Delete frame", .FramePresence { at, adds: false, before: at, after, held: .Some(move held), tags: move tags })
+    d.history.push(if gone == 1u64 { "Delete frame" } else { "Delete frames" }, .FramePresence { at: from, to, adds: false, before, after, held: move held, tags: move tags })
     true
 }
 
@@ -480,7 +486,19 @@ fn Document.shift_frame(mut d: Document, from: u64, to: u64) {
     d.changed(.All)
 }
 
-/// These two are for between `park` and `unpark`.
+/// These four are for between `park` and `unpark`. Linked pictures go from frame to frame as those are cut, so that has to go
+/// backwards when they're put back.
+fn Document.put_frames(mut d: Document, at: u64, move frames: Vec<HeldFrame>) {
+    frames.reverse()
+    for f in move frames { d.put_frame(at, move f) }
+}
+
+fn Document.cut_frames(mut d: Document, from: u64, to: u64) -> Vec<HeldFrame> {
+    let out: Vec<HeldFrame> = []
+    for _ in from..to + 1u64 { out.push(d.cut_frame(from)) }
+    out
+}
+
 fn Document.put_frame(mut d: Document, at: u64, move f: HeldFrame) {
     let HeldFrame { ms, cels } = move f
     d.times.insert(at, ms) ?? ()

@@ -873,20 +873,16 @@ fn Document.apply(mut d: Document, move action: Action, undo: bool) -> Action {
             d.trade_pixels(layer, area, mut held)
             .Trade { layer, area, held: move held }
         }
-        .FramePresence { at, adds, before, after, held, tags } => {
-            let kept: Option<HeldFrame> = .None
-            // The tags that come or go with the frame are those that have nothing else.
-            let alone = lone_tags(if tags.len() > d.tags.len() { tags } else { d.tags }, at)
+        .FramePresence { at, to, adds, before, after, held, tags } => {
+            let kept: Vec<HeldFrame> = []
+            // The tags that come or go with the frames are those that have nothing else.
+            let alone = lone_tags(if tags.len() > d.tags.len() { tags } else { d.tags }, at, to)
             let other = d.trade_tags(move tags, alone)
             d.park()
-            if adds == undo {
-                kept = .Some(d.cut_frame(at))
-            } else if move held is .Some(f) {
-                d.put_frame(at, move f)
-            }
+            if adds == undo { kept = d.cut_frames(at, to) } else { d.put_frames(at, move held) }
             d.unpark(if undo { before } else { after })
             d.changed(.All)
-            .FramePresence { at, adds, before, after, held: move kept, tags: move other }
+            .FramePresence { at, to, adds, before, after, held: move kept, tags: move other }
         }
         .FrameMove { from, to, tags } => {
             let other = d.trade_tags(move tags, [])

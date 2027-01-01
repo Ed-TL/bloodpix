@@ -263,6 +263,48 @@ test "a picture in another frame is scaled as if it filled the whole image" {
     }
 }
 
+test "deleting several frames is the same as deleting them one by one, but only one step" {
+    let k = Dice { n: 31u64 }
+    for _ in 0u64..400u64 {
+        let n = 2u64 + k.roll(7u64)
+        let d = Document.new(4, 1)
+        assert d.add_layer()
+        for i in 1u64..n { assert d.add_frame(k.roll(3u64) == 0u64) }
+        for i in 0u64..n {
+            assert d.show_frame(i)
+            d.set_active(k.roll(2u64))
+            if k.roll(3u64) > 0u64 { dot(mut d, i.to_i64() % 4, 0, Color { bits: 0xff00_0000u32 + i.to_u32() }) }
+        }
+        for _ in 0u64..k.roll(3u64) {
+            let from = k.roll(n - 1u64)
+            let _ = d.link_frames([k.roll(2u64)], from, std.num.min(from + 1u64 + k.roll(3u64), n - 1u64))
+        }
+        for i in 0u64..k.roll(5u64) {
+            let from = k.roll(n)
+            assert d.add_tag(Tag { name: "$i", from, to: from + k.roll(n - from) })
+        }
+        if !d.tags.is_empty() { d.pick_tag(k.roll(d.tags.len())) }
+        let from = k.roll(n)
+        let to = from + k.roll(n - from)
+        assert d.show_frame(k.roll(n))
+        let (was, picked, shown, count) = (d.plain(), d.picked, d.frame, steps(d))
+        if to + 1u64 - from == n {
+            assert !d.delete_frames(from, to) && steps(d) == count && d.plain().same(was)
+            continue
+        }
+        let e = d.clone()
+        for _ in from..to + 1u64 { assert e.show_frame(from) && e.delete_frame() }
+        assert d.delete_frames(from, to) && steps(d) == count + 1u64
+        assert d.is_tidy() && d.plain().same(e.plain()) && d.picked == e.picked && d.history.undo_label() == .Some(if from == to { "Delete frame" } else { "Delete frames" })
+        for _ in 0u64..2u64 {
+            assert d.undo() && d.is_tidy() && d.plain().same(was) && d.frame == shown && (d.picked == picked || e.picked is .None)
+            assert d.redo() && d.is_tidy() && d.plain().same(e.plain()) && d.picked == e.picked
+        }
+    }
+    let d = Document.new(4, 1)
+    assert d.add_frame() && !d.delete_frames(1u64, 0u64) && !d.delete_frames(1u64, 2u64) && !d.delete_frames(0u64, 1u64) && d.times.len() == 2u64
+}
+
 test "an undo step that holds a frame counts what the frame takes" {
     let d = Document.new(10, 10)
     fill_layer(mut d, RED)
@@ -270,6 +312,7 @@ test "an undo step that holds a frame counts what the frame takes" {
     let was = d.history.used
     assert d.delete_frame() && d.history.used >= was + 400u64
     assert d.undo() && d.history.used < was + 400u64
+    assert d.add_frame(true) && d.delete_frames(0u64, 1u64) && d.history.used >= was + 800u64 && d.undo() && d.undo()
     // Empty pictures take a little as well.
     for _ in 0u64..50u64 { assert d.add_frame() }
     let was = d.history.used
@@ -320,10 +363,17 @@ test "an animation stays the same as full pictures do through any edits, and thr
                     now.frames.insert(shown + 1u64, move images) ?? ()
                     now.times.insert(shown + 1u64, now.times[shown]) ?? ()
                 }
-                5u64 => if d.delete_frame() {
-                    let _ = now.frames.remove(shown)?
-                    let _ = now.times.remove(shown)?
-                    let _ = now.links.remove(shown)?
+                5u64 => {
+                    let from = if k.roll(2u64) == 0u64 { shown } else { k.roll(frames) }
+                    let to = std.num.min(from + k.roll(3u64), frames - 1u64)
+                    if d.delete_frames(from, to) {
+                        for _ in from..to + 1u64 {
+                            let _ = now.frames.remove(from)?
+                            let _ = now.times.remove(from)?
+                            let _ = now.links.remove(from)?
+                        }
+                        assert d.frame == (if shown < from { shown } else if shown > to { shown - (to + 1u64 - from) } else { std.num.min(from, d.times.len() - 1u64) })
+                    } else { assert to + 1u64 - from == frames }
                 }
                 6u64 => {
                     let (from, to) = (k.roll(frames), k.roll(frames))
@@ -490,4 +540,14 @@ test "scripts can make and change frames" {
     assert refusal(mut d, "frame show 3") == refusal(mut d, "frame move 0 3") && refusal(mut d, "frame time 0 0") != "" && refusal(mut d, "frame jump") == "Unknown frame command: jump"
     for _ in 0i64..2 { assert d.command(["frame", "delete"])? == .Some("") }
     assert refusal(mut d, "frame delete") == "Could not delete the shown frame."
+    // Several at once.
+    for _ in 0i64..4 { assert d.add_frame() }
+    for (line, want) in [("frame time 1 3 70", "80 70 70 70 80"), ("frame time 4 9", "80 70 70 70 9"), ("frame delete 2 3", "80 70 9"), ("frame time all 5", "5 5 5"), ("frame delete", "5 5")] {
+        assert d.command(split_words(line)?)? == .Some("")
+        let now: Vec<str> = []
+        for t in d.times { now.push("$t") }
+        assert "$line: ${std.text.join(now, " ")}" == "$line: $want"
+    }
+    assert refusal(mut d, "frame delete 0 1") == "At least one frame has to stay." && refusal(mut d, "frame delete 1").contains("frame delete [<first frame> <last frame>]")
+    for line in ["frame delete 1 0", "frame delete 0 2", "frame time 1 0 50", "frame time 0 1 0", "frame time 0 1 50 1"] { assert refusal(mut d, line) != "" && d.times == [5u32, 5u32] }
 }

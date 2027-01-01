@@ -50,15 +50,19 @@ pub struct Strip {
     clicked: Option<(u64, pix.Tag, u64)> = .None
     /// The end of a tag that's being dragged.
     pull: Option<Pull> = .None
-    /// The selected pictures, if there are several.
+    /// The selected pictures, if there are several. Then the frame that the drag over them has come to, as long as nothing else
+    /// has happened to the frames.
     span: Option<Span> = .None
+    swept: Option<u64> = .None
     /// The frame whose number is being held, and its way to a new place once it has moved.
     grabbed: Option<u64> = .None
     carry: Option<Carry> = .None
     /// The document's revision when that frame was grabbed.
     grabbed_at: u64 = 0u64
-    /// The time of the shown frame while it's being typed.
+    /// The time of the selected frames while it's being typed, and the first and the last one that it's for.
     time: Option<str> = .None
+    time_from: u64 = 0u64
+    time_to: u64 = 0u64
     wheel: f32 = 0.0
 }
 
@@ -182,10 +186,12 @@ fn App.has_place(a: App, frame: u64, layer: Option<u64>) -> bool { frame < a.doc
 
 /// A press on the timeline: on a frame, and maybe where a layer has its picture in it.
 fn App.press_cel(mut a: App, frame: u64, layer: Option<u64>) {
+    a.strip.swept = .None
     if a.tools.active() || !a.has_place(frame, layer) { return }
     a.strip.span = .None
     a.finish_rename()
     a.go_to_frame(frame)
+    a.strip.swept = .Some(a.doc.frame)
     if layer is .Some(l) && l != a.doc.active {
         a.doc.set_active(l)
         a.chosen.clear()
@@ -203,7 +209,14 @@ fn App.stretch_cels(mut a: App, frame: u64, layer: Option<u64>) {
     a.strip.span = if s.frame == s.to_frame && s.layer == s.to_layer { .None } else { .Some(s) }
 }
 
-/// The frames and layers that the link button is about: the selected pictures, or else the shown one.
+/// A drag over the pictures goes on to this one. Once the frames aren't the same as when it began, it selects nothing more.
+fn App.sweep_cels(mut a: App, frame: u64, layer: Option<u64>) {
+    if a.strip.swept is .None { return }
+    a.stretch_cels(frame, layer)
+    a.strip.swept = .Some(a.doc.frame)
+}
+
+/// The frames and layers that the buttons are about: the selected pictures, or else the shown one.
 fn App.link_span(a: App) -> Span { a.strip.span ?? Span { frame: a.doc.frame, layer: a.doc.active, to_frame: a.doc.frame, to_layer: a.doc.active } }
 
 /// The layers that it's about, and how many more are hidden or locked. If all of them are, those count too: pictures of their own
@@ -253,11 +266,15 @@ fn App.add_frame(mut a: App, copies: bool) {
     let _ = a.doc.add_frame(copies)
 }
 
+/// Deletes the selected frames, or the shown one. They go from all layers, whichever of those are selected.
 fn App.delete_frame(mut a: App) {
-    if a.tools.active() { return }
-    // What was typed was for the frame that goes.
+    let n = a.doc.times.len()
+    if a.tools.active() || n < 2u64 { return }
+    let (from, to) = a.link_span().frames()
+    if to + 1u64 - from >= n { return a.say(a.tr("At least one frame has to stay."), true) }
+    // What was typed was for the frames that go.
     a.strip.time = .None
-    let _ = a.doc.delete_frame()
+    let _ = a.doc.delete_frames(from, to)
 }
 
 /// Only the frame that was grabbed moves. Once something else has happened to the frames, nothing is held any more.
@@ -294,18 +311,34 @@ fn App.time_typed(a: App) -> Option<u32> {
     if n < 1 { .None } else { .Some(std.num.min(n, pix.MAX_FRAME_MS.to_i64()).to_u32()) }
 }
 
-/// Gives the shown frame the time that was typed. Something that isn't a time is dropped.
+/// The time is for the frames that are selected when the typing starts, or for the shown one.
+fn App.type_time(mut a: App, move text: str) {
+    if a.strip.time is .None {
+        let (from, to) = a.link_span().frames()
+        a.strip.time_from = from
+        a.strip.time_to = to
+    }
+    a.strip.time = .Some(move text)
+}
+
+/// Gives its frames the time that was typed. Something that isn't a time is dropped.
 fn App.finish_time(mut a: App) {
     let typed = a.time_typed()
     if std.mem.take(mut a.strip.time) is .None { return }
-    if typed is .Some(ms) { let _ = a.doc.set_times(a.doc.frame, a.doc.frame + 1u64, ms) }
+    let (from, to) = (a.strip.time_from, a.strip.time_to)
+    if typed is .Some(ms) { let _ = a.doc.set_times(from, to + 1u64, ms) }
 }
 
-/// Gives every frame the time of the shown one, or what's typed there.
+/// Gives the selected frames the time of the shown one, or what's typed there. If only one is selected, all frames get it.
 fn App.same_times(mut a: App) {
     let typed = a.time_typed()
     a.strip.time = .None
-    if typed is .Some(ms) { let _ = a.doc.set_times(0u64, a.doc.times.len(), ms) }
+    let (from, to) = a.link_span().frames()
+    if from == to {
+        from = 0u64
+        to = a.doc.times.len() - 1u64
+    }
+    if typed is .Some(ms) { let _ = a.doc.set_times(from, to + 1u64, ms) }
 }
 
 // ---- What it shows
@@ -325,6 +358,7 @@ fn App.follow_strip(mut a: App) {
         a.strip.carry = .None
     }
     if a.strip.pull is .Some(p) && p.revision != a.doc.revision { a.strip.pull = .None }
+    if a.strip.swept is .Some(k) && (k != a.doc.frame || frames != a.strip.frames || layers != a.strip.layers) { a.strip.swept = .None }
     // What's selected goes when something else is shown, or when the pictures aren't where they were.
     if a.strip.span is .Some(s) && (!a.strip.open || s.to_frame != a.doc.frame || s.layer != a.doc.active || frames != a.strip.frames || layers != a.strip.layers) { a.strip.span = .None }
     a.strip.frame = a.doc.frame
@@ -441,6 +475,7 @@ fn strip_head(mut v: ui.View<Msg>, a: App) {
     let t = ink()
     let n = a.doc.times.len()
     let many = n > 1u64
+    let (from, to) = a.link_span().frames()
     let st = v.style(ui.Style { pad: ui.Insets { left: 8.0, top: 0.0, right: 6.0, bottom: 0.0 } })
     v.row("head", ui.Box { style: st, w: .Fill, h: .Fixed { pt: STRIP_HEAD_H - 1.0 }, align: .Center, gap: 14.0 }) { mut v =>
         v.row("play", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
@@ -455,9 +490,8 @@ fn strip_head(mut v: ui.View<Msg>, a: App) {
         v.row("edit", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
             icon_button(mut v, a, "copy", 26.0, .Copy, false, true, Hint { text: a.tr("New frame like this one"), keys: "Alt+N" }, Msg.AddFrame { copies: true })
             icon_button(mut v, a, "add", 26.0, .Plus, false, true, Hint { text: a.tr("New empty frame"), keys: "Alt+B" }, Msg.AddFrame { copies: false })
-            icon_button(mut v, a, "delete", 26.0, .Trash, false, many, Hint { text: a.tr("Delete frame"), keys: "Alt+C" }, Msg.DeleteFrame)
+            icon_button(mut v, a, "delete", 26.0, .Trash, false, many, Hint { text: a.tr(if from < to { "Delete the selected frames" } else { "Delete frame" }), keys: "Alt+C" }, Msg.DeleteFrame)
             let linked = a.is_linked()
-            let (from, to) = a.link_span().frames()
             let tip = if linked { "Linked: painting here changes the other linked frames too. Click to unlink." } else if from < to { "Link the selected frames" } else { "Link with the frame before. Drag over the dots to select several." }
             icon_button(mut v, a, "link", 26.0, .Link, linked, a.playing is .None && (linked || to > 0u64), Hint { text: a.tr(tip) }, Msg.ToggleLink)
             let of = if from < to { "Tag the selected frames" } else { "Tag this frame. Drag over the dots to select several." }
@@ -466,16 +500,16 @@ fn strip_head(mut v: ui.View<Msg>, a: App) {
         }
         v.row("time", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 5.0 }) { mut v =>
             v.text("label", a.tr("Time"), text_style(mut v, 12.0, ui.FACE_REGULAR, t.muted))
-            v.field("value", a.tr("Time of the frame in milliseconds"), a.time_text(), ui.FieldSpec { w: .Fixed { pt: 52.0 }, h: .Fixed { pt: 24.0 }, style: field_style(mut v, "value", 12.0, a.time_typed() is .Some(_)) }) { move text => Msg.TypeTime { text } }
+            v.field("value", a.tr(if from < to { "Time of the selected frames in milliseconds" } else { "Time of the frame in milliseconds" }), a.time_text(), ui.FieldSpec { w: .Fixed { pt: 52.0 }, h: .Fixed { pt: 24.0 }, style: field_style(mut v, "value", 12.0, a.time_typed() is .Some(_)) }) { move text => Msg.TypeTime { text } }
             field_use(mut v, Msg.TimeDone { leave: false })
             v.on_key(.Enter, ui.Mods {}, Msg.TimeDone { leave: true })
             v.on_key(.Escape, ui.Mods {}, Msg.TimeDrop)
             v.text("unit", "ms", text_style(mut v, 12.0, ui.FACE_REGULAR, t.muted))
-            icon_button(mut v, a, "same", 26.0, .Even, false, many, Hint { text: a.tr("Give every frame this time") }, Msg.SameTimes)
+            icon_button(mut v, a, "same", 26.0, .Even, false, many, Hint { text: a.tr(if from < to { "Give the selected frames this time" } else { "Give every frame this time" }) }, Msg.SameTimes)
         }
         v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
         v.row("end", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
-            v.text("count", "${a.doc.frame + 1u64} / $n", number_style(mut v, 11.5, t.muted, .Right))
+            v.text("count", if from < to { "${from + 1u64}–${to + 1u64} / $n" } else { "${a.doc.frame + 1u64} / $n" }, number_style(mut v, 11.5, if from < to { t.text } else { t.muted }, .Right))
             icon_button(mut v, a, "close", 24.0, .Close, false, true, Hint { text: a.tr("Hide the timeline") }, Msg.ToggleTimeline)
         }
     }
@@ -640,7 +674,7 @@ fn strip_frames(mut v: ui.View<Msg>, a: App) {
                     // The last place can be one that no move told about.
                     .Move | .End => {
                         let s = a.link_span()
-                        if frame == s.to_frame && (layer ?? s.to_layer) == s.to_layer { .None } else { .Some(Msg.StretchCels { frame, layer }) }
+                        if frame == s.to_frame && (layer ?? s.to_layer) == s.to_layer { .None } else { .Some(Msg.SweepCels { frame, layer }) }
                     }
                     _ => .None
                 }

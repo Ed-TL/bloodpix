@@ -103,10 +103,10 @@ fn Document.trade_tags(mut d: Document, move next: Vec<Tag>, only: [u64]) -> Vec
     held
 }
 
-/// The tags that have only frame `at`.
-fn lone_tags(tags: [Tag], at: u64) -> Vec<u64> {
+/// The tags that have nothing besides frames `from` to `to`, that one too.
+fn lone_tags(tags: [Tag], from: u64, to: u64) -> Vec<u64> {
     let out: Vec<u64> = []
-    for i in 0u64..tags.len { if tags[i].from == at && tags[i].to == at { out.push(i) } }
+    for i in 0u64..tags.len { if tags[i].from >= from && tags[i].to <= to { out.push(i) } }
     out
 }
 
@@ -120,17 +120,19 @@ fn Document.tag_new(mut d: Document, before: u64) {
     }
 }
 
-/// For a frame that goes. A tag that had nothing else goes too.
-fn Document.untag(mut d: Document, at: u64) {
+/// For frames `from` to `to`, that one too, that go. A tag that had nothing else goes too.
+fn Document.untag(mut d: Document, from: u64, to: u64) {
+    let gone = to + 1u64 - from
     let kept: Vec<Tag> = []
     let picked: Option<u64> = .None
     for i in 0u64..d.tags.len() {
         let t = d.tags[i]
-        if t.from == at && t.to == at { continue }
+        if t.from >= from && t.to <= to { continue }
         if d.picked == .Some(i) { picked = .Some(kept.len()) }
         let n = t.clone()
-        if n.from > at { n.from -= 1u64 }
-        if n.to >= at { n.to -= 1u64 }
+        n.from = if t.from > to { t.from - gone } else { std.num.min(t.from, from) }
+        // One that ends among them started before them.
+        if t.to > to { n.to -= gone } else if t.to >= from { n.to = from - 1u64 }
         kept.push(move n)
     }
     d.tags = move kept

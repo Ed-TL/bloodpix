@@ -31,9 +31,11 @@ Script commands (one per line; use quotes around paths with spaces; # starts a c
   layer move <index> <delta>
   layer merge <index> <index> [...]
   frame list|add|duplicate|delete|link|unlink|tags
+  frame delete <first frame> <last frame>
   frame show <index>
   frame move <from> <to>
   frame time <index|all> <milliseconds>
+  frame time <first frame> <last frame> <milliseconds>
   tag list
   tag add <first frame> <last frame> <name>
   tag delete <index>

@@ -674,6 +674,137 @@ test "a typed time counts for the frame where it was typed, or for all" {
     scene.close()
 }
 
+/// Which frames are there, by the pixel that each had when the image was made.
+fn marks(a: App) -> str {
+    let b = a.clone()
+    let out = ""
+    for i in 0u64..b.doc.times.len() {
+        let _ = b.doc.show_frame(i)
+        out.push("${frame_mark(b)}")
+    }
+    out
+}
+
+test "the selected frames are deleted at once, from all layers" {
+    for finnish in [false, true] {
+        let a = animated(3u64, 9u64)
+        if finnish { a = in_finnish(move a) }
+        a.doc.tags = [pix.Tag { name: "Run", from: 1u64, to: 6u64 }, pix.Tag { name: "Hit", from: 3u64, to: 4u64 }]
+        a.settle()
+        let sh = ui.FakeShell {}
+        let scene = open_scene(mut a, mut sh, 900.0, 640.0)
+        // Only one layer is selected, and the drag goes backwards.
+        drag_over(mut scene, mut a, mut sh, [cel_place(scene, 5u64, .Some(2u64)), cel_place(scene, 2u64, .Some(2u64))])
+        assert a.link_span().frames() == (2u64, 5u64) && a.doc.frame == 2u64
+        let bin = scene.rect_of(head_id("edit", "delete")) ?? ui.Rect.zero()
+        scene.input_with(mut a, .Move { x: bin.x + 5.0, y: bin.y + 5.0 }, paint, act)
+        assert a.tip is .Some(t) && t.text == (if finnish { "Poista valitut ruudut" } else { "Delete the selected frames" })
+        click(mut scene, mut a, mut sh, head_id("edit", "delete"))
+        assert marks(a) == "01678" && a.doc.frame == 2u64 && frame_mark(a) == 6 && a.strip.span is .None && a.doc.history.undo.len() == 1u64
+        assert a.doc.tags.len() == 1u64 && a.doc.tags[0].from == 1u64 && a.doc.tags[0].to == 2u64
+        send(mut a, .Undo)
+        assert marks(a) == "012345678" && a.doc.frame == 2u64 && a.doc.tags.len() == 2u64
+        // With the keyboard, and the last ones.
+        send(mut a, .PressCel { frame: 7u64, layer: .None })
+        send(mut a, .StretchCels { frame: 8u64, layer: .None })
+        scene.input_with(mut a, .Key { key: letter(99u32), mods: ui.Mods { opt: true } }, paint, act)
+        assert marks(a) == "0123456" && a.doc.frame == 6u64
+        // One has to stay.
+        send(mut a, .PressCel { frame: 0u64, layer: .None })
+        send(mut a, .StretchCels { frame: 6u64, layer: .None })
+        send(mut a, .DeleteFrame)
+        assert a.doc.times.len() == 7u64 && a.strip.span is .Some(_) && said(mut a) == (if finnish { "Ainakin yhden ruudun täytyy jäädä." } else { "At least one frame has to stay." })
+        // Without a selection it's the shown one, as before.
+        send(mut a, .PressCel { frame: 3u64, layer: .None })
+        send(mut a, .DeleteFrame)
+        assert marks(a) == "012456" && a.doc.frame == 3u64
+        scene.close()
+    }
+}
+
+test "a drag over the pictures selects nothing more once the frames have changed" {
+    for m in [Msg.DeleteFrame, Msg.AddFrame { copies: true }, Msg.Undo, Msg.StepFrame { by: 1 }] {
+        let a = animated(1u64, 10u64)
+        send(mut a, .AddFrame { copies: false })
+        let sh = ui.FakeShell {}
+        let scene = open_scene(mut a, mut sh, 900.0, 640.0)
+        let (from, to, on) = (cel_place(scene, 2u64, .Some(0u64)), cel_place(scene, 5u64, .Some(0u64)), cel_place(scene, 7u64, .Some(0u64)))
+        scene.input_with(mut a, .Move { x: from.0, y: from.1 }, paint, act)
+        scene.input_with(mut a, .Down { x: from.0, y: from.1 }, paint, act)
+        scene.input_with(mut a, .Move { x: to.0, y: to.1 }, paint, act)
+        assert a.link_span().frames() == (2u64, 5u64)
+        ui.dispatch_with(mut scene, mut a, m.clone(), paint, act)
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+        let (shown, n) = (a.doc.frame, a.doc.times.len())
+        assert a.strip.span is .None
+        scene.input_with(mut a, .Move { x: on.0, y: on.1 }, paint, act)
+        scene.input_with(mut a, .Up { x: to.0, y: to.1 }, paint, act)
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+        assert a.strip.span is .None && a.doc.frame == shown && a.doc.times.len() == n
+        // The next one works again.
+        drag_over(mut scene, mut a, mut sh, [from, to])
+        assert a.link_span().frames() == (2u64, 5u64)
+        scene.close()
+    }
+}
+
+test "a time goes to all selected frames, however the typing ends" {
+    let old: Vec<u32> = [100u32, 100u32, 100u32, 100u32, 100u32, 100u32]
+    let new: Vec<u32> = [100u32, 70u32, 70u32, 70u32, 100u32, 100u32]
+    for m in [Msg.TimeDone { leave: true }, Msg.PressCel { frame: 5u64, layer: .None }, Msg.PressCel { frame: 2u64, layer: .Some(1u64) }, Msg.StretchCels { frame: 5u64, layer: .None }, Msg.StepFrame { by: 1 }, Msg.GrabFrame { frame: 0u64 }, Msg.SameTimes, Msg.Save, Msg.NewTag, Msg.ToggleTimeline, Msg.SelectLayer { index: 1u64 }, Msg.Undo] {
+        let a = animated(2u64, 6u64)
+        send(mut a, .PressCel { frame: 1u64, layer: .None })
+        send(mut a, .StretchCels { frame: 3u64, layer: .None })
+        send(mut a, .TypeTime { text: "7" })
+        send(mut a, .TypeTime { text: "70" })
+        send(mut a, m.clone())
+        // Undo takes back what was typed just before.
+        if m is .Undo {
+            assert a.doc.times == old && a.strip.time is .None && a.doc.history.can_redo()
+            continue
+        }
+        send(mut a, .TimeDone { leave: false })
+        assert a.doc.times == new && a.strip.time is .None && a.doc.history.undo.len() == 1u64
+        a.dialog = .Closed
+        a.job = .None
+        send(mut a, .Undo)
+        assert a.doc.times == old
+    }
+    // They stay selected, so that another time can be tried. Esc, and what isn't a time, change nothing.
+    let a = animated(2u64, 6u64)
+    send(mut a, .PressCel { frame: 3u64, layer: .None })
+    send(mut a, .StretchCels { frame: 1u64, layer: .Some(1u64) })
+    for (text, want) in [("50", 50u32), ("x", 50u32), ("0", 50u32), ("70", 70u32)] {
+        send(mut a, .TypeTime { text: text.clone() })
+        send(mut a, .TimeDone { leave: true })
+        assert a.doc.times == [100u32, want, want, want, 100u32, 100u32] && a.link_span().frames() == (1u64, 3u64)
+    }
+    send(mut a, .TypeTime { text: "9" })
+    send(mut a, .TimeDrop)
+    assert a.doc.times == new
+    // The button gives them the time of the shown one. With a single frame it's for all of them, as before.
+    a.doc.times = [10u32, 20u32, 30u32, 40u32, 50u32, 60u32]
+    send(mut a, .SameTimes)
+    assert a.doc.times == [10u32, 20u32, 20u32, 20u32, 50u32, 60u32]
+    send(mut a, .PressCel { frame: 1u64, layer: .None })
+    send(mut a, .StretchCels { frame: 1u64, layer: .Some(1u64) })
+    assert a.strip.span is .Some(_)
+    send(mut a, .SameTimes)
+    assert a.doc.times == [20u32, 20u32, 20u32, 20u32, 20u32, 20u32]
+    // In the window, a press on another layer ends the typing too. The count at the right tells what's selected.
+    let sh = ui.FakeShell {}
+    let scene = open_scene(mut a, mut sh, 900.0, 640.0)
+    drag_over(mut scene, mut a, mut sh, [cel_place(scene, 2u64, .Some(1u64)), cel_place(scene, 4u64, .Some(1u64))])
+    click(mut scene, mut a, mut sh, strip_id().child("head").child("time").child("value"))
+    scene.input_with(mut a, .Commit { text: "5" }, paint, act)
+    let typed = a.time_typed() ?? 0u32
+    assert typed != 20u32 && a.link_span().frames() == (2u64, 4u64)
+    let names = scene.rect_of(strip_id().child("grid").child("names").child("hit")) ?? ui.Rect.zero()
+    drag_over(mut scene, mut a, mut sh, [(names.x + 30.0, names.y + NUMBERS_H + 0.5 * CEL_H)])
+    assert a.doc.times == [20u32, 20u32, typed, typed, typed, 20u32] && a.doc.active == 1u64
+    scene.close()
+}
+
 test "a long animation follows the shown frame, and the wheel goes through it" {
     let a = animated(7u64, 60u64)
     let fit = a.strip_columns()

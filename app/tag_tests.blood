@@ -550,6 +550,8 @@ test "the timeline's buttons fit in the smallest window" {
         let sh = ui.FakeShell {}
         let scene = open_scene(mut a, mut sh, 900.0, 640.0)
         ui.dispatch_with(mut scene, mut a, .EndFrame { last: true }, paint, act)
+        // As many digits as there can be.
+        ui.dispatch_with(mut scene, mut a, .StretchCels { frame: 998u64, layer: .None }, paint, act)
         let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
         let same = scene.rect_of(head_id("time", "same")) ?? ui.Rect.zero()
         let count = scene.rect_of(strip_id().child("head").child("end").child("count")) ?? ui.Rect.zero()
