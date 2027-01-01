@@ -132,7 +132,7 @@ test "every text in the code has a Finnish one, and there are no others" {
         }
         let english: Vec<str> = ["control.blood", "command.blood", "paths.blood"]
         // Keys, the names of the languages, of Aseprite and of layers, and the beginnings of what's joined above.
-        let kept: Vec<str> = ["Alt", "Del", "Home", "End", "Enter", "English", "Suomi", "Aseprite", "Layer", "Layer {}", "The picture stays {} the {}.", "Changes {}.", "Changes the selected pixels of {}.", "{} × {} {}. A sprite sheet cuts its frames with the same grid.", "A palette must have from {} to {} colors.", "A palette image must have a single row of {} to {} pixels."]
+        let kept: Vec<str> = ["Alt", "Del", "Home", "End", "Enter", "English", "Suomi", "Aseprite", "Layer", "Layer {}", "Tag {}", "The picture stays {} the {}.", "Changes {}.", "Changes the selected pixels of {}.", "{} × {} {}. A sprite sheet cuts its frames with the same grid.", "A palette must have from {} to {} colors.", "A palette image must have a single row of {} to {} pixels."]
         let missing: Vec<str> = []
         let files: u64 = 0
         for dir in ["app", "core"] {

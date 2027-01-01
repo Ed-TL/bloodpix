@@ -204,7 +204,7 @@ fn App.answer(mut a: App, line: str, win: Seen) -> str needs { native.Windows, n
 
 /// Whether the user is in the middle of something that a command would get mixed up with.
 fn App.is_engaged(a: App) -> bool {
-    !(a.dialog is .Closed) || a.tools.active() || a.doc.is_drawing() || a.doc.is_editing() || a.job is .Some(_) || a.rename is .Some(_) || a.typed is .Some(_) || a.strip.time is .Some(_) || a.strip.grabbed is .Some(_) || a.layer_carry is .Some(_) || a.swatch_carry is .Some(_)
+    !(a.dialog is .Closed) || a.tools.active() || a.doc.is_drawing() || a.doc.is_editing() || a.job is .Some(_) || a.rename is .Some(_) || a.typed is .Some(_) || a.strip.time is .Some(_) || a.strip.grabbed is .Some(_) || a.strip.pull is .Some(_) || a.layer_carry is .Some(_) || a.swatch_carry is .Some(_)
 }
 
 fn App.obey(mut a: App, line: str, win: Seen) -> str needs { native.Windows, native.Paths, std.sys.Fs } fails { pix.Refused } {

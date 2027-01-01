@@ -143,6 +143,7 @@ pub fn Document.command(mut d: Document, words: [str]) -> Option<str> fails { Re
     match words[0].lower() {
         "layer" => .Some(d.layer_command(sub, words)?)
         "frame" => .Some(d.frame_command(sub, words)?)
+        "tag" => .Some(d.tag_command(sub, words)?)
         "select" => {
             if sub == "load" || sub == "save" { return .None }
             d.select_command(sub, words)?
@@ -311,6 +312,69 @@ fn Document.frame_command(mut d: Document, sub: str, words: [str]) -> str fails 
         _ => fail Refused { why: "Unknown frame command: ${words[1]}" }
     }
     ""
+}
+
+fn Document.tag_command(mut d: Document, sub: str, words: [str]) -> str fails { Refused } {
+    let n = words.len
+    match sub {
+        "" => fail Refused { why: "Usage: tag <list|add|delete|rename|frames|direction|repeat|color>" }
+        "list" => {
+            let out: Vec<str> = []
+            for i in 0u64..d.tags.len() {
+                let t = d.tags[i]
+                out.push("[$i] ${t.name} ${t.from}-${t.to} ${t.way.word()}${if t.times == 0u16 { "" } else { " repeat=${t.times}" }}${if t.color == BLACK { "" } else { " #${t.color.to_hex()}" }}")
+            }
+            return std.text.join(out, "\n")
+        }
+        "add" => {
+            expect(n >= 5u64, "tag add <first frame> <last frame> <name>")?
+            let (from, to) = d.frames_in(words[2], words[3])?
+            if d.no_tag_room() is .Some(why) { fail Refused { why } }
+            let _ = d.add_tag(Tag { name: tag_name_in(words, 4u64)?, from, to })
+            return ""
+        }
+        "delete" | "rename" | "frames" | "direction" | "repeat" | "color" => ()
+        _ => fail Refused { why: "Unknown tag command: ${words[1]}" }
+    }
+    let rest = match sub { "delete" => "", "rename" => " <name>", "frames" => " <first frame> <last frame>", "direction" => " <forward|backward|pingpong|pingpong_backward>", "repeat" => " <0-65535>", _ => " <color|none>" }
+    expect(if sub == "rename" { n >= 4u64 } else { n == (if sub == "delete" { 3u64 } else if sub == "frames" { 5u64 } else { 4u64 }) }, "tag $sub <index>$rest")?
+    let at = count_in(words[2], 0, d.tags.len().to_i64() - 1, "tag index")?.to_u64()
+    if sub == "delete" {
+        let _ = d.delete_tag(at)
+        return ""
+    }
+    let t = d.tags[at].clone()
+    match sub {
+        "rename" => t.name = tag_name_in(words, 3u64)?
+        "frames" => {
+            let (from, to) = d.frames_in(words[3], words[4])?
+            t.from = from
+            t.to = to
+        }
+        "direction" => t.way = way_in(words[3])?
+        "repeat" => t.times = count_in(words[3], 0, 65535, "repeat")?.to_u16()
+        _ => t.color = if words[3].lower() == "none" { BLACK } else { color_in(words[3])? }
+    }
+    let _ = d.change_tag(at, t)
+    ""
+}
+
+/// The first and the last frame of a tag.
+fn Document.frames_in(d: Document, one: str, two: str) -> (u64, u64) fails { Refused } {
+    let last = d.times.len().to_i64() - 1
+    let from = count_in(one, 0, last, "first frame")?
+    (from.to_u64(), count_in(two, from, last, "last frame")?.to_u64())
+}
+
+fn tag_name_in(words: [str], from: u64) -> str fails { Refused } {
+    let name = words_from(words, from)
+    if name.trim() == "" { fail Refused { why: "A tag needs a name." } }
+    name
+}
+
+fn way_in(text: str) -> Way fails { Refused } {
+    for w in [Way.Forward, Way.Backward, Way.PingPong, Way.PingPongBackward] { if w.word() == text.lower() { return w } }
+    fail invalid("direction", text)
 }
 
 fn Document.select_command(mut d: Document, sub: str, words: [str]) fails { Refused } {

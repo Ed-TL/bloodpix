@@ -65,7 +65,8 @@ blood build cli -o build/bloodpix_cli.exe
 | M, Shift+M | Select a rectangle, an ellipse | A | Lock transparency |
 | Q | Lasso | Enter | Play the animation |
 | W | Magic wand | Alt+N, Alt+B | New frame: a copy, an empty one |
-| T | Transform | F3 | Onion skin |
+| T | Transform | Alt+T | Name the selected frames with a tag |
+| | | F3 | Onion skin |
 
 The menus and tooltips show the rest.
 

@@ -1,6 +1,7 @@
 /// The timeline under the canvas: the frames of the animation from left to right and the layers below one another, with a dot
 /// where a layer has something in a frame, and a line between dots that are one picture. The tags are above the frames that
-/// have them. Several pictures can be selected and linked at once. Also playing the animation.
+/// have them, and `tag.blood` has what's done to them. Several pictures can be selected and linked at once. Also playing the
+/// animation.
 namespace bloodpix
 
 /// The height of the timeline with the line above it, in points: the buttons, the numbers of the frames, the rows of some
@@ -18,7 +19,7 @@ const NAMES_W: f32 = 120.0
 const STRIP_EDGE: f32 = 8.0
 /// A row of tags, which makes the timeline that much higher, and how many there can be. Tags of the same frame need their own.
 const TAG_H: f32 = 17.0
-const TAG_ROWS: u64 = 3u64
+const TAG_ROWS: u64 = 5u64
 
 /// What the timeline shows and what's going on there.
 pub struct Strip {
@@ -36,8 +37,13 @@ pub struct Strip {
     revision: Option<u64> = .None
     /// Which tags are in each row, from the left.
     tags: Vec<Vec<u64>> = []
-    /// The tag that the open hint is about, and the first frame that showed then.
+    /// The tag that the open hint is about, and the first frame that showed then. Then whether the pointer is over an end of it.
     told: Option<(u64, u64)> = .None
+    on_end: bool = false
+    /// The tag that was pressed last, what it was like, and when.
+    clicked: Option<(u64, pix.Tag, u64)> = .None
+    /// The end of a tag that's being dragged.
+    pull: Option<Pull> = .None
     /// The selected pictures, if there are several.
     span: Option<Span> = .None
     /// The frame whose number is being held, and its way to a new place once it has moved.
@@ -80,7 +86,7 @@ fn App.strip_columns(a: App) -> u64 {
 /// Plays the frames that have the same tag as the shown one, or `all`.
 fn App.toggle_play(mut a: App, all: bool = false) {
     if a.playing is .Some(_) { return a.stop_playing(true) }
-    if a.doc.times.len() < 2u64 || a.tools.active() || a.held is .Some(_) || a.strip.grabbed is .Some(_) || a.layer_carry is .Some(_) || a.swatch_carry is .Some(_) || a.is_busy() { return }
+    if a.doc.times.len() < 2u64 || a.tools.active() || a.held is .Some(_) || a.strip.grabbed is .Some(_) || a.strip.pull is .Some(_) || a.layer_carry is .Some(_) || a.swatch_carry is .Some(_) || a.is_busy() { return }
     let course = a.doc.course(a.doc.frame, all)
     if course.from == course.to { return a.say(a.fill("{} has only one frame. Shift+Enter plays all of them.", [a.tag_name(a.doc.frame)]), false) }
     a.doc.end_edit()
@@ -135,7 +141,7 @@ fn App.plays_through(a: App, m: Msg) -> bool {
 
 /// Whether this goes on from the frame that's playing, and not from where it started.
 fn App.takes_frame(a: App, m: Msg) -> bool {
-    m is .StepFrame { .. } | .EndFrame { .. } | .PressCel { .. } | .GrabFrame { .. } | .PressTag { .. } | .StretchCels { .. } || (m is .Nudge { dx, dy } && a.steps_frame(dx, dy))
+    m is .StepFrame { .. } | .EndFrame { .. } | .PressCel { .. } | .GrabFrame { .. } | .PressTag { .. } | .GrabTag { .. } | .StretchCels { .. } || (m is .Nudge { dx, dy } && a.steps_frame(dx, dy))
 }
 
 // ---- Frames
@@ -179,11 +185,6 @@ fn App.stretch_cels(mut a: App, frame: u64, layer: Option<u64>) {
     a.go_to_frame(frame)
     s = Span { to_frame: a.doc.frame, to_layer: layer ?? s.to_layer, ..s }
     a.strip.span = if s.frame == s.to_frame && s.layer == s.to_layer { .None } else { .Some(s) }
-}
-
-/// Shows the first frame of a tag, so that it can be played.
-fn App.press_tag(mut a: App, tag: u64) {
-    if tag < a.doc.tags.len() { a.press_cel(a.doc.tags[tag].from, .None) }
 }
 
 /// The frames and layers that the link button is about: the selected pictures, or else the shown one.
@@ -247,14 +248,21 @@ fn App.delete_frame(mut a: App) {
 fn App.carry_frame(mut a: App, to: u64, done: bool) {
     let .Some(from) = a.strip.grabbed else { return }
     if done {
-        let moved = std.mem.take(mut a.strip.carry) is .Some(_)
+        let k = std.mem.take(mut a.strip.carry)
         a.strip.grabbed = .None
-        if moved && from != to { let _ = a.doc.move_frame(from, to) }
+        if k is .Some(c) {
+            let end = a.let_go(to, c.to)
+            if from != end { let _ = a.doc.move_frame(from, end) }
+        }
     } else if a.strip.carry is .Some(_) || to != from {
         a.strip.carry = .Some(Carry { from, to })
         a.bring_frame(to)
     }
 }
+
+/// Where a drag along the frames ends. Past the edges each move brings more frames into view, and letting go there isn't a move:
+/// then it's the place that was `shown` last.
+fn App.let_go(a: App, to: u64, shown: u64) -> u64 { if to >= a.strip.first && to < a.strip.first + a.strip_columns() { to } else { shown } }
 
 /// The frame that shows at place `at` while one is being carried.
 fn carried_to(at: u64, carry: Option<Carry>) -> u64 {
@@ -300,18 +308,20 @@ fn App.follow_strip(mut a: App) {
         a.strip.grabbed = .None
         a.strip.carry = .None
     }
+    if a.strip.pull is .Some(p) && p.revision != a.doc.revision { a.strip.pull = .None }
     // What's selected goes when something else is shown, or when the pictures aren't where they were.
     if a.strip.span is .Some(s) && (!a.strip.open || s.to_frame != a.doc.frame || s.layer != a.doc.active || frames != a.strip.frames || layers != a.strip.layers) { a.strip.span = .None }
     a.strip.frame = a.doc.frame
     a.strip.layer = a.doc.active
     a.strip.frames = frames
     a.strip.layers = layers
-    a.strip.tags = tag_rows(a.doc.tags)
+    a.strip.tags = if a.draft_tag() is .None { tag_rows(a.doc.tags) } else { tag_rows(a.tags_now()) }
     a.keep_strip()
     // Once the frames under the pointer have changed, a hint about a tag can be wrong.
-    if a.strip.told is .Some(k) && (k.1 != a.strip.first || k.0 >= a.doc.tags.len() || (a.tip is .Some(t) && t.text != a.tag_text(k.0))) {
+    if a.strip.told is .Some(k) && (k.1 != a.strip.first || k.0 >= a.tag_count() || (a.tip is .Some(t) && t.text != a.tag_text(k.0))) {
         a.tip = .None
         a.strip.told = .None
+        a.strip.on_end = false
     }
     if !a.strip.open || a.tools.active() || a.doc.is_trying() || a.strip.revision == .Some(a.doc.revision) { return }
     a.strip.revision = .Some(a.doc.revision)
@@ -405,6 +415,8 @@ fn strip_head(mut v: ui.View<Msg>, a: App) {
             let (from, to) = a.link_span().frames()
             let tip = if linked { "Linked: painting here changes the other linked frames too. Click to unlink." } else if from < to { "Link the selected frames" } else { "Link with the frame before. Drag over the dots to select several." }
             icon_button(mut v, a, "link", 26.0, .Link, linked, a.playing is .None && (linked || to > 0u64), Hint { text: a.tr(tip) }, Msg.ToggleLink)
+            let of = if from < to { "Tag the selected frames" } else { "Tag this frame. Drag over the dots to select several." }
+            icon_button(mut v, a, "tag", 26.0, .Tag, false, a.playing is .None, Hint { text: a.tr(of), keys: "Alt+T" }, Msg.NewTag)
             icon_button(mut v, a, "onion", 26.0, .Onion, a.show_onion, true, Hint { text: a.tr("Onion skin: the frames before and after show faintly"), keys: "F3" }, Msg.ToggleOnion)
         }
         v.row("time", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 5.0 }) { mut v =>
@@ -424,24 +436,11 @@ fn strip_head(mut v: ui.View<Msg>, a: App) {
     }
 }
 
-/// The tag at `x`, `y` in the rows of them.
-fn App.tag_under(a: App, x: f32, y: f32) -> Option<u64> {
-    let row = std.num.max(y / TAG_H, 0.0f32).floor().to_u64()
-    if row >= a.strip.tags.len() || x < 0.0 || x >= a.strip_columns().to_f32() * CEL_W { return .None }
-    let frame = a.strip.first + (x / CEL_W).floor().to_u64()
-    for i in a.strip.tags[row] { if i < a.doc.tags.len() && a.doc.tags[i].has(frame) { return .Some(i) } }
-    .None
-}
-
-fn App.tag_text(a: App, i: u64) -> str {
-    let t = a.doc.tags[i]
-    if t.from == t.to { a.fill("{}: frame {}", [t.name.clone(), "${t.from + 1u64}"]) } else { a.fill("{}: frames {} to {}", [t.name.clone(), "${t.from + 1u64}", "${t.to + 1u64}"]) }
-}
-
+/// The tags over their frames. The one that the shown frame plays is brighter, or the one that's being made or changed.
 fn strip_tags(mut v: ui.View<Msg>, a: App) {
     let t = ink()
     let (first, end) = (a.strip.first, std.num.min(a.strip.first + a.strip_columns(), a.doc.times.len()))
-    let plays = a.doc.tag_at(a.doc.frame)
+    let plays = if a.draft_tag() is .Some((i, _)) { Option<u64>.Some(i) } else { a.doc.tag_at(a.doc.frame) }
     v.row("tags", ui.Box { w: .Fill, h: .Fixed { pt: a.strip.tags.len().to_f32() * TAG_H } }) { mut v =>
         v.spacer("names", .Fixed { pt: NAMES_W }, .Fill)
         v.stack("all", ui.Box { w: .Fill, h: .Fill }) { mut v =>
@@ -451,8 +450,8 @@ fn strip_tags(mut v: ui.View<Msg>, a: App) {
                     v.decorative()
                     let at = first
                     for i in a.strip.tags[k] {
-                        if i >= a.doc.tags.len() { continue }
-                        let tag = a.doc.tags[i]
+                        if i >= a.tag_count() { continue }
+                        let tag = a.tag_now(i)
                         let (from, to) = (std.num.max(tag.from, first), std.num.min(tag.to + 1u64, end))
                         if from >= to { continue }
                         let wide = (to - from).to_f32() * CEL_W - 2.0
@@ -475,16 +474,32 @@ fn strip_tags(mut v: ui.View<Msg>, a: App) {
             v.rect("hit", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
             v.describe_label(a.tr("Tags"))
             let tip: Option<str> = if a.tip is .Some(t) { .Some(t.text.clone()) } else { .None }
-            let quiet = !(a.menu is .Closed) || !(a.dialog is .Closed) || a.held is .Some(_)
+            let quiet = !(a.menu is .Closed) || !(a.dialog is .Closed) || a.held is .Some(_) || a.strip.pull is .Some(_)
+            v.on_drag { e =>
+                let to = a.place_at(e.x - e.rect.x)
+                match e.kind {
+                    .Start => if a.tag_end_under(e.x - e.rect.x, e.y - e.rect.y) is .Some((tag, last)) { .Some(Msg.GrabTag { tag, last }) } else { .None }
+                    .Move => .Some(Msg.PullTag { to, done: false })
+                    .End => .Some(Msg.PullTag { to, done: true })
+                    .Cancel => .Some(Msg.CarryStop)
+                }
+            }
+            // A press on an end goes on to the drag above.
             v.on_input_masked(ui.InputMask.of(.Down).union(ui.InputMask.of(.Wheel)).union(ui.InputMask.of(.Move)).union(ui.InputMask.of(.Leave))) { move e =>
                 match move e.kind {
-                    .Down { button: _, clicks: _ } => if a.tag_under(e.x, e.y) is .Some(tag) { .Send(Msg.PressTag { tag }) } else { .Take }
+                    .Down { button: .Right, clicks: _ } => if a.tag_under(e.x, e.y) is .Some(i) { .Send(Msg.OpenTag { tag: .Some(i) }) } else { .Take }
+                    .Down { button, clicks } => {
+                        if button == .Left && clicks == 2u32 { return .Send(Msg.OpenTag { tag: .None }) }
+                        let .Some(tag) = a.tag_under(e.x, e.y) else { return .Take }
+                        if button == .Left && a.tag_end_under(e.x, e.y) is .Some(_) { .Pass } else { .Send(Msg.PressTag { tag }) }
+                    }
                     .Move => {
                         let tag = a.tag_under(e.x, e.y)
+                        let end = a.tag_end_under(e.x, e.y) is .Some(_)
                         let text: Option<str> = if tag is .Some(i) { .Some(a.tag_text(i)) } else { .None }
-                        if quiet || text == tip { .Pass } else if tag is .Some(i) { .Send(Msg.HoverTag { tag: i, x: e.rect.x + e.x, y: e.rect.y + e.rect.h + 6.0 }) } else { .Send(Msg.Unhover) }
+                        if quiet || (text == tip && end == a.strip.on_end) { .Pass } else if tag is .Some(i) { .Send(Msg.HoverTag { tag: i, end, x: e.rect.x + e.x, y: e.rect.y + e.rect.h + 6.0 }) } else { .Send(Msg.Unhover) }
                     }
-                    .Leave => if tip is .Some(_) { .Send(Msg.Unhover) } else { .Pass }
+                    .Leave => if tip is .Some(_) || a.strip.on_end { .Send(Msg.Unhover) } else { .Pass }
                     .Wheel { dx, dy, precise } => .Send(Msg.TurnStrip { steps: wheel_steps(if dx.abs() > dy.abs() { dx } else { dy }, precise), names: false })
                     _ => .Pass
                 }

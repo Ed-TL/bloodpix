@@ -176,7 +176,9 @@ test "tags are in rows above the frames that have them" {
         pix.Tag { name: "in", from: 2u64, to: 3u64 }, pix.Tag { name: "start", from: 0u64, to: 1u64 }, pix.Tag { name: "all", from: 0u64, to: 9u64 }, pix.Tag { name: "deep", from: 3u64, to: 3u64 },
         pix.Tag { name: "deeper", from: 3u64, to: 3u64 }, pix.Tag { name: "end", from: 4u64, to: 9u64 },
     ])
-    assert rows == [[2u64], [1u64, 0u64, 5u64], [3u64]] && tag_rows([]).is_empty()
+    assert rows == [[2u64], [1u64, 0u64, 5u64], [3u64], [4u64]] && tag_rows([]).is_empty()
+    // There's room for only so many of one frame.
+    assert tag_rows(Vec.filled<pix.Tag>(9u64, pix.Tag { name: "a", from: 0u64, to: 0u64 })).len() == TAG_ROWS
 
     let a = animated(2u64, 40u64)
     a.doc.tags = [pix.Tag { name: "Idle", from: 0u64, to: 4u64, color: pix.Color { bits: 0xff3366ccu32 } }, pix.Tag { name: "A long name for only one frame", from: 5u64, to: 5u64 }, pix.Tag { name: "Run", from: 6u64, to: 39u64 }, pix.Tag { name: "Step", from: 8u64, to: 9u64 }]
@@ -256,7 +258,7 @@ test "the hint of a tag tells its frames, fits into the window, and goes once th
         }
         // That of a button isn't about the frames, even right after one of a tag.
         a.doc.tags = [pix.Tag { name: "Run", from: 6u64, to: 49u64 }]
-        send(mut a, .HoverTag { tag: 0u64, x: 5.0, y: 5.0 })
+        send(mut a, .HoverTag { tag: 0u64, end: false, x: 5.0, y: 5.0 })
         send(mut a, .Hover { text: "Play", keys: "", x: 5.0, y: 5.0, below: true })
         send(mut a, .TurnStrip { steps: -1.0, names: false })
         assert a.tip is .Some(_)
@@ -264,7 +266,7 @@ test "the hint of a tag tells its frames, fits into the window, and goes once th
         assert a.tip is .Some(_)
         // A long name is cut.
         a.doc.tags = [pix.Tag { name: long.clone(), from: 0u64, to: 0u64 }]
-        ui.dispatch_with(mut scene, mut a, .HoverTag { tag: 0u64, x: 400.0, y: 400.0 }, paint, act)
+        ui.dispatch_with(mut scene, mut a, .HoverTag { tag: 0u64, end: false, x: 400.0, y: 400.0 }, paint, act)
         ui.dispatch_with(mut scene, mut a, .TipDue, paint, act)
         let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
         let card = scene.rect_of(ui.key("window").child("tip").child("card")) ?? ui.Rect.zero()

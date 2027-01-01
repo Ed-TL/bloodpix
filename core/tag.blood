@@ -1,4 +1,5 @@
-/// Tags: names for parts of an animation, such as "Run". They follow their frames when some come, go or move.
+/// Tags: names for parts of an animation, such as "Run". They follow their frames when some come, go or move, and each change of
+/// one is an undo step.
 namespace pix
 
 pub const MOST_TAGS: u64 = 1000u64
@@ -12,7 +13,7 @@ pub fn Way.word(w: Way) -> str { match w { .Forward => "forward", .Backward => "
 
 /// The frames from `from` to `to`, that one too. `times` tells a game how many times they play, or 0 if nothing says that. Black
 /// stands for no colour.
-@derive(Eq)
+@derive(Eq, Show)
 pub struct Tag { name: str, from: u64, to: u64, way: Way = .Forward, times: u16 = 0u16, color: Color = BLACK }
 
 pub fn Tag.has(t: Tag, at: u64) -> bool { at >= t.from && at <= t.to }
@@ -28,6 +29,55 @@ pub fn Document.tag_at(d: Document, at: u64) -> Option<u64> {
     }
     found
 }
+
+// ---- Changing them
+
+/// Why there can't be one more tag, if that's so.
+pub fn Document.no_tag_room(d: Document) -> Option<str> { if d.tags.len() < MOST_TAGS { .None } else { .Some("An image can have at most $MOST_TAGS tags.") } }
+
+/// A name that no tag has yet.
+pub fn Document.new_tag_name(d: Document) -> str {
+    let n = d.tags.len() + 1u64
+    while (d.tags.any { t => t.name == "Tag $n" }) { n += 1u64 }
+    "Tag $n"
+}
+
+/// Adds a tag after the others. False if it can't be there.
+pub fn Document.add_tag(mut d: Document, t: Tag) -> bool {
+    if d.tags.len() >= MOST_TAGS { return false }
+    d.place_tag(d.tags.len(), t, "Add tag")
+}
+
+/// Gives the tag `at` another name, other frames or other settings. False if nothing changes.
+pub fn Document.change_tag(mut d: Document, at: u64, t: Tag) -> bool { at < d.tags.len() && d.place_tag(at, t, "Change tag") }
+
+pub fn Document.delete_tag(mut d: Document, at: u64) -> bool {
+    if at >= d.tags.len() { return false }
+    let next: Vec<Tag> = []
+    for i in 0u64..d.tags.len() { if i != at { next.push(d.tags[i].clone()) } }
+    d.set_tags(move next, "Delete tag")
+}
+
+/// Puts `t` in place of the tag `at`, or after the last one.
+fn Document.place_tag(mut d: Document, at: u64, t: Tag, move label: str) -> bool {
+    if t.from > t.to || t.to >= d.times.len() { return false }
+    let next = d.tags.clone()
+    let fits = Tag { name: short_name(t.name, MAX_NAME), ..t.clone() }
+    if at == next.len() { next.push(move fits) } else { next[at] = move fits }
+    d.set_tags(move next, move label)
+}
+
+/// Gives the document other tags, as one step.
+fn Document.set_tags(mut d: Document, move next: Vec<Tag>, move label: str) -> bool {
+    if d.drawing || d.tags == next { return false }
+    d.end_edit()
+    let held = std.mem.replace(mut d.tags, move next)
+    d.revision += 1u64
+    d.history.push(move label, .Tags { held: move held })
+    true
+}
+
+// ---- Following their frames
 
 /// For a new frame right after `before`. It gets the same tags.
 fn Document.tag_new(mut d: Document, before: u64) {

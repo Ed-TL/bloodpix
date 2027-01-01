@@ -37,6 +37,8 @@ pub enum Action {
     Cels { layer: u64, held: Vec<HeldCel>, links: Vec<HeldLink> }
     /// How long the frames show.
     Times { before: Vec<u32>, after: Vec<u32> }
+    /// Trades all tags for the held ones. Doing it again undoes it.
+    Tags { held: Vec<Tag> }
     /// Several actions as one step, in the order they're done.
     Many { parts: Vec<Action> }
 }
@@ -97,6 +99,7 @@ pub fn Action.bytes(a: Action) -> u64 {
             n
         }
         .Times { before, after } => (before.len() + after.len()) * 4u64
+        .Tags { held } => tag_bytes(held)
         .Many { parts } => all_bytes(parts)
     }
 }

@@ -34,7 +34,7 @@ pub const MAX_LAYER_BYTES: u64 = 536_870_912u64
 fn fits_file(w: i64, h: i64, layers: u64) -> bool { (w * h * 4).to_u64() * layers <= MAX_LAYER_BYTES }
 
 /// The first `max` bytes of `name`, or a few less rather than half a character.
-fn short_name(name: str, max: u64) -> str {
+pub fn short_name(name: str, max: u64 = MAX_NAME) -> str {
     if name.len() <= max { return name.clone() }
     let end = max
     while end > 0u64 && (name.byte(end) & 0xc0u8) == 0x80u8 { end -= 1u64 }

@@ -34,6 +34,14 @@ Script commands (one per line; use quotes around paths with spaces; # starts a c
   frame show <index>
   frame move <from> <to>
   frame time <index|all> <milliseconds>
+  tag list
+  tag add <first frame> <last frame> <name>
+  tag delete <index>
+  tag rename <index> <name>
+  tag frames <index> <first frame> <last frame>
+  tag direction <index> <forward|backward|pingpong|pingpong_backward>
+  tag repeat <index> <times>    (for games; 0 = forever)
+  tag color <index> <color|none>
   select all|none|invert
   select rect <x> <y> <width> <height>
   select load <mask.png>
@@ -100,8 +108,8 @@ Controlling an open window:
   On Linux it's the socket $$XDG_RUNTIME_DIR/<name>.sock.
   Each line sent there is a command, and gets one line of JSON back:
     state | screenshot <path.png> | open <path> | save [path.bpix] | export <path.png> | quit | ping | help
-  and the script commands layer, frame, select, transform, resize, trim, crop, flip, fill, draw, palette, undo and redo,
-  apart from the ones with files. The edits show in the window, and the user can undo them.
+  and the script commands layer, frame, tag, select, transform, resize, trim, crop, flip, fill, draw, palette, undo and
+  redo, apart from the ones with files. The edits show in the window, and the user can undo them.
 """
 
 fn run(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { pix.Refused } {

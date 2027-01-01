@@ -160,6 +160,23 @@ Play the tag. Shift+Enter plays everything. | Toista tämä osa. Shift+Enter toi
 Tags | Animaation osat
 {}: frame {} | {}: ruutu {}
 {}: frames {} to {} | {}: ruudut {}–{}
+Double-click to change | Muuta kaksoisnapsauttamalla
+Tag this frame. Drag over the dots to select several. | Nimeä ruutu animaation osaksi. Valitse useita vetämällä pisteiden yli.
+Tag the selected frames | Nimeä valitut ruudut animaation osaksi
+New tag | Uusi animaation osa
+Tag | Animaation osa
+Name | Nimi
+From | Ruudusta
+To | Ruutuun
+Repeats | Toistoja
+Direction | Suunta
+Forward | Eteenpäin
+Backward | Taaksepäin
+Back and forth | Edestakaisin
+Games can read how many times it repeats. {} means forever. | Pelit voivat lukea, montako kertaa osa toistuu. {} tarkoittaa jatkuvaa toistoa.
+These frames have so many tags that the timeline has no room for this one. | Näillä ruuduilla on niin monta osaa, ettei tämä mahdu aikajanalle.
+Add | Lisää
+An image can have at most {} tags. | Kuvassa voi olla enintään {} animaation osaa.
 Link with the frame before. Drag over the dots to select several. | Linkitä edelliseen ruutuun. Valitse useita vetämällä pisteiden yli.
 Link the selected frames | Linkitä valitut ruudut
 Onion skin | Sipulinkuori
@@ -526,6 +543,9 @@ Move frame | Siirrä ruutu
 Link frames | Linkitä ruudut
 Unlink frames | Poista ruutujen linkitys
 Frame time | Ruudun kesto
+Add tag | Lisää animaation osa
+Change tag | Muuta animaation osaa
+Delete tag | Poista animaation osa
 Layer visibility | Tason näkyvyys
 Rename layer | Nimeä taso uudelleen
 Delete selection | Poista valitut

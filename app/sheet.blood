@@ -4,7 +4,7 @@ namespace bloodpix
 
 /// A number of these cards. The first four are the tile grid's, and the last two the onion skin's.
 @derive(Copy, Eq, Show)
-pub enum CountPart { TileW, TileH, TileX, TileY, Columns, Rows, Padding, Margin, Inner, Extrusion, MostW, MostH, Before, After }
+pub enum CountPart { TileW, TileH, TileX, TileY, Columns, Rows, Padding, Margin, Inner, Extrusion, MostW, MostH, Before, After, TagFrom, TagTo, TagTimes }
 
 /// The sheets while their card is open.
 pub struct SheetWork {
@@ -258,7 +258,7 @@ fn App.tiles_note(a: App) -> str {
 // ---- Numbers
 
 /// The lowest that a number can be.
-fn CountPart.least(p: CountPart) -> i64 { match p { .TileW | .TileH | .Columns | .Rows | .MostW | .MostH => 1, _ => 0 } }
+fn CountPart.least(p: CountPart) -> i64 { match p { .TileW | .TileH | .Columns | .Rows | .MostW | .MostH | .TagFrom | .TagTo => 1, _ => 0 } }
 
 fn App.count(a: App, part: CountPart) -> i64 {
     let s = a.sheeting
@@ -277,11 +277,13 @@ fn App.count(a: App, part: CountPart) -> i64 {
         .MostH => s.max_h
         .Before => a.onion.before
         .After => a.onion.after
+        .TagFrom | .TagTo | .TagTimes => a.tag_number(part)
     }
 }
 
 /// Changes a number, or takes the nearest that it can be.
 fn App.set_count(mut a: App, part: CountPart, n: i64) {
+    if part == .TagFrom || part == .TagTo || part == .TagTimes { return a.set_tag_number(part, n) }
     if part == .Before || part == .After {
         a.onion = (if part == .Before { pix.Onion { before: n, ..a.onion } } else { pix.Onion { after: n, ..a.onion } }).limited()
         return

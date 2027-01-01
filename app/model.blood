@@ -35,6 +35,8 @@ pub enum Dialog {
     Tiles
     /// Which frames show through, and how.
     Onion
+    /// A tag, and which one it is unless it's new. The first frame can be after the last one while they're typed.
+    Tag { at: Option<u64>, tag: pix.Tag }
     Unsaved { next: Next }
     /// A copy of unsaved work that was left behind.
     Rescue { found: Found }
@@ -188,10 +190,16 @@ pub struct App {
     /// The copy of the unsaved work, and those that were left behind and haven't been asked about.
     rescue: Rescue = Rescue {}
     left_copies: Vec<Found> = []
-    /// How GIFs are made. Then where this image's GIF went last, and which tag of it that was.
+    /// How GIFs are made, and what its tag was like when it was chosen, as tags can change places. Then where this image's GIF went
+    /// last, and the tag that it was of.
     giffing: pix.Giffing = pix.Giffing {}
+    gif_last: Option<pix.Tag> = .None
     gif_path: Option<str> = .None
-    gif_tag: Option<u64> = .None
+    gif_tag: Option<pix.Tag> = .None
+    /// The name of a tag on its card, and the document's tags and number of frames when that was opened.
+    tag_field: ui.TextField = ui.TextField {}
+    tags_then: Vec<pix.Tag> = []
+    frames_then: u64 = 0u64
     /// How sprite sheets are made, apart from the grid of their frames, and whether a JSON file goes with each.
     sheeting: pix.Sheeting = pix.Sheeting {}
     /// Whether this image's sheet is made of the frames of its animation, if it has one, and not of what `sheeting` says.
@@ -320,6 +328,18 @@ pub enum Msg {
     StretchCels { frame: u64, layer: Option<u64> }
     /// Shows where a tag starts.
     PressTag { tag: u64 }
+    /// Takes hold of an end of a tag: the first one, or the `last`.
+    GrabTag { tag: u64, last: bool }
+    PullTag { to: u64, done: bool }
+    /// Opens the card for a new tag.
+    NewTag
+    /// The same for a tag that's there, or for the one that was pressed just now.
+    OpenTag { tag: Option<u64> }
+    EditTagName { change: ui.FieldChange }
+    /// What the open card's tag is like after a choice.
+    SetTag { tag: pix.Tag }
+    ApplyTag
+    DeleteTag
     /// Links the selected frames, or the shown one with the one before, or unlinks them.
     ToggleLink
     /// Adds a frame after the shown one: a copy of it, or an empty one.
@@ -444,8 +464,8 @@ pub enum Msg {
     OpenMenu { menu: Menu }
     Pick { group: u64, item: u64 }
     Hover { text: str, keys: str, x: f32, y: f32, below: bool }
-    /// The pointer is over a tag of the timeline.
-    HoverTag { tag: u64, x: f32, y: f32 }
+    /// The pointer is over a tag of the timeline, and maybe over an `end` that can be dragged.
+    HoverTag { tag: u64, end: bool, x: f32, y: f32 }
     Unhover
     TipDue
     NoticeOver
@@ -574,6 +594,7 @@ pub fn App.hot_axis(a: App) -> Option<bool> {
 
 /// The shape of the pointer over the canvas.
 pub fn App.pointer_shape(a: App) -> ui.PointerCursor {
+    if a.strip.pull is .Some(_) || a.strip.on_end { return .ResizeEW }
     if a.hot_axis() is .Some(across) { return if across { .ResizeEW } else { .ResizeNS } }
     match a.grip() {
         .Some(.Scale { x: _, y: 0 }) => .ResizeEW
@@ -813,7 +834,11 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.keys = on
             if on { a.in_field = false } else { a.space = false }
         }
-        .Escape => { if a.held is .Some(_) { a.stop_gesture() } else if a.space && !key_ups() { a.space = false } else if !a.is_typing() {
+        .Escape => { if a.held is .Some(_) { a.stop_gesture() } else if a.strip.pull is .Some(_) || a.strip.grabbed is .Some(_) {
+            a.strip.pull = .None
+            a.strip.grabbed = .None
+            a.strip.carry = .None
+        } else if a.space && !key_ups() { a.space = false } else if !a.is_typing() {
             a.strip.span = .None
             a.doc.select(pix.Selection {})
         } }
@@ -1009,6 +1034,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.swatch_carry = .None
             a.strip.carry = .None
             a.strip.grabbed = .None
+            a.strip.pull = .None
         }
         .TogglePlay => {
             a.toggle_play()
@@ -1024,6 +1050,31 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .PressTag { tag } => {
             a.press_tag(tag)
+            cmds.focus(canvas_id())
+        }
+        .GrabTag { tag, last } => {
+            a.grab_tag(tag, last)
+            cmds.focus(canvas_id())
+        }
+        .PullTag { to, done } => a.pull_tag(to, done)
+        .NewTag => {
+            a.new_tag()
+            if a.dialog is .Tag { .. } { cmds.focus(tag_start_id()) }
+        }
+        .OpenTag { tag } => {
+            a.open_tag(tag)
+            if a.dialog is .Tag { .. } { cmds.focus(tag_start_id()) }
+        }
+        .EditTagName { change } => a.edit_tag_name(change)
+        .SetTag { tag } => {
+            if a.dialog is .Tag { at, .. } { a.dialog = .Tag { at, tag } }
+        }
+        .ApplyTag => {
+            a.apply_tag()
+            cmds.focus(canvas_id())
+        }
+        .DeleteTag => {
+            a.delete_tag()
             cmds.focus(canvas_id())
         }
         .ToggleLink => {
@@ -1166,7 +1217,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .AtNumber { part } => a.numbers_at = part
         .BackToNumber => a.numbers_ready = false
         .GoRound { back } => {
-            if back { cmds.focus(a.card_end_id()) } else if a.dialog is .Sheet { cmds.focus(sheet_start_id()) } else if a.dialog is .Tiles { cmds.focus(tiles_start_id()) } else if a.dialog is .Onion { cmds.focus(onion_start_id()) } else if a.dialog is .Gif { cmds.focus(a.gif_start_id()) } else if a.is_recoloring() { cmds.focus(recolor_start_id()) } else {
+            if back { cmds.focus(a.card_end_id()) } else if a.dialog is .Sheet { cmds.focus(sheet_start_id()) } else if a.dialog is .Tiles { cmds.focus(tiles_start_id()) } else if a.dialog is .Onion { cmds.focus(onion_start_id()) } else if a.dialog is .Gif { cmds.focus(a.gif_start_id()) } else if a.dialog is .Tag { .. } { cmds.focus(tag_start_id()) } else if a.is_recoloring() { cmds.focus(recolor_start_id()) } else {
                 a.numbers_at = .First
                 a.numbers_ready = false
             }
@@ -1186,7 +1237,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .OpenGif => {
             if !a.tools.active() && !a.is_typing() {
                 a.dialog = .Gif
-                let how = a.giffing
+                let how = pix.Giffing { tag: a.same_gif_tag(), ..a.giffing }
                 a.set_gif(how)
                 cmds.focus(a.card_end_id())
             }
@@ -1335,13 +1386,18 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Hover { text, keys, x, y, below } => {
             a.strip.told = .None
+            a.strip.on_end = false
             a.open_tip(move text, move keys, x, y, below)
         }
-        .HoverTag { tag, x, y } => if tag < a.doc.tags.len() {
+        .HoverTag { tag, end, x, y } => if tag < a.doc.tags.len() {
             a.strip.told = .Some((tag, a.strip.first))
-            a.open_tip(a.tag_text(tag), "", x, y, true)
+            a.strip.on_end = end
+            a.open_tip(a.tag_text(tag), a.tr("Double-click to change"), x, y, true)
         }
-        .Unhover => a.tip = .None
+        .Unhover => {
+            a.tip = .None
+            a.strip.on_end = false
+        }
         .TipDue => { if a.tip is .Some(t) { a.tip = .Some(Tip { open: true, ..t.clone() }) } }
         .NoticeOver => a.notice = .None
         .Sized => a.sized_ns = 0u64
@@ -1354,6 +1410,11 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     }
     // And if that was taken back by something else, the card goes with it.
     if a.is_trying() && !a.doc.is_trying() {
+        a.dialog = .Closed
+        cmds.focus(canvas_id())
+    }
+    // The card for a tag is only about the tags that there were.
+    if a.dialog is .Tag { .. } && (a.doc.tags != a.tags_then || a.doc.times.len() != a.frames_then) {
         a.dialog = .Closed
         cmds.focus(canvas_id())
     }

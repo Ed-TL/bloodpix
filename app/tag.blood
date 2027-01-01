@@ -1,0 +1,288 @@
+/// Making and changing tags in the window: the card for that, and dragging the ends of a tag in the timeline. The timeline shows the
+/// tag as it would be all the while, and the document gets it once that's done, as one undo step.
+namespace bloodpix
+
+/// What tags can be coloured with, besides nothing. A new one gets the first of those that the fewest have.
+const TAG_COLORS: [pix.Color; 8] = [
+    pix.Color { bits: 0xffff9d5cu32 }, pix.Color { bits: 0xff6bcb5fu32 }, pix.Color { bits: 0xff3fc8f5u32 }, pix.Color { bits: 0xff5a5af0u32 },
+    pix.Color { bits: 0xfff07ab0u32 }, pix.Color { bits: 0xff3c94f7u32 }, pix.Color { bits: 0xffc4c840u32 }, pix.Color { bits: 0xffb478f0u32 },
+]
+/// They're squares in a row, one of these from the next.
+const TAG_COLOR_STEP: f32 = 20.0
+/// The ways to play, the backward one of each pair after the forward one. The second pair goes back and forth.
+const WAYS: [pix.Way; 4] = [.Forward, .Backward, .PingPong, .PingPongBackward]
+/// How near to the end of a tag a press takes hold of it, in points. A single frame still has room between its ends.
+const TAG_END_W: f32 = 6.0
+/// How long after a press on a tag another one can open it.
+priv const DOUBLE_NS: u64 = 1_000_000_000u64
+
+/// An end of a tag that's being dragged: the first one or the `last`, the frame where it's now, and the document's revision when it
+/// was grabbed.
+@derive(Copy, Eq, Show)
+pub struct Pull { tag: u64, last: bool, frame: u64, revision: u64 }
+
+// ---- The tags as they show
+
+/// The tag that isn't yet in the document as it shows: its number, which is one past the others for a new one, and what it's like.
+fn App.draft_tag(a: App) -> Option<(u64, pix.Tag)> {
+    if a.dialog is .Tag { at, tag } {
+        // Its ends are typed one after the other, so they can be the wrong way round.
+        return .Some((at ?? a.doc.tags.len(), pix.Tag { from: std.num.min(tag.from, tag.to), to: std.num.max(tag.from, tag.to), ..tag.clone() }))
+    }
+    a.pulled_tag()
+}
+
+/// The tag whose end is being dragged, and how it would be.
+fn App.pulled_tag(a: App) -> Option<(u64, pix.Tag)> {
+    let .Some(p) = a.strip.pull else { return .None }
+    if p.revision != a.doc.revision || p.tag >= a.doc.tags.len() { return .None }
+    let t = a.doc.tags[p.tag].clone()
+    if p.last { t.to = std.num.max(p.frame, t.from) } else { t.from = std.num.min(p.frame, t.to) }
+    .Some((p.tag, move t))
+}
+
+fn App.tag_count(a: App) -> u64 {
+    let n = a.doc.tags.len()
+    if a.dialog is .Tag { at: .None, .. } { n + 1u64 } else { n }
+}
+
+fn App.tag_now(a: App, i: u64) -> pix.Tag {
+    if a.draft_tag() is .Some((k, t)) && k == i { return t.clone() }
+    a.doc.tags[i].clone()
+}
+
+fn App.tags_now(a: App) -> Vec<pix.Tag> {
+    let out = a.doc.tags.clone()
+    let .Some((i, t)) = a.draft_tag() else { return out }
+    if i == out.len() { out.push(t.clone()) } else { out[i] = t.clone() }
+    out
+}
+
+/// The tag at `x`, `y` in the rows of them.
+fn App.tag_under(a: App, x: f32, y: f32) -> Option<u64> {
+    let row = std.num.max(y / TAG_H, 0.0f32).floor().to_u64()
+    if row >= a.strip.tags.len() || x < 0.0 || x >= a.strip_columns().to_f32() * CEL_W { return .None }
+    let frame = a.strip.first + (x / CEL_W).floor().to_u64()
+    for i in a.strip.tags[row] { if i < a.tag_count() && a.tag_now(i).has(frame) { return .Some(i) } }
+    .None
+}
+
+/// The tag whose end is there, and whether it's the last one. An end that's out of view isn't anywhere.
+fn App.tag_end_under(a: App, x: f32, y: f32) -> Option<(u64, bool)> {
+    let .Some(i) = a.tag_under(x, y) else { return .None }
+    let t = a.tag_now(i)
+    let first = a.strip.first
+    if t.to < first + a.strip_columns() && (t.to + 1u64 - first).to_f32() * CEL_W - x <= TAG_END_W { return .Some((i, true)) }
+    if t.from >= first && x - (t.from - first).to_f32() * CEL_W <= TAG_END_W { .Some((i, false)) } else { .None }
+}
+
+fn App.tag_text(a: App, i: u64) -> str {
+    let t = a.tag_now(i)
+    if t.from == t.to { a.fill("{}: frame {}", [t.name.clone(), "${t.from + 1u64}"]) } else { a.fill("{}: frames {} to {}", [t.name.clone(), "${t.from + 1u64}", "${t.to + 1u64}"]) }
+}
+
+// ---- Dragging an end
+
+/// A press on a tag shows its first frame, so that it can be played.
+fn App.press_tag(mut a: App, tag: u64) {
+    if tag >= a.doc.tags.len() { return }
+    a.strip.clicked = .Some((tag, a.doc.tags[tag].clone(), a.now_ns))
+    a.press_cel(a.doc.tags[tag].from, .None)
+}
+
+fn App.grab_tag(mut a: App, tag: u64, last: bool) {
+    if a.tools.active() || tag >= a.doc.tags.len() { return }
+    a.finish_rename()
+    a.finish_time()
+    let t = a.doc.tags[tag]
+    a.strip.pull = .Some(Pull { tag, last, frame: if last { t.to } else { t.from }, revision: a.doc.revision })
+}
+
+/// The end goes to this frame, or as near as the other end lets it. If it was let go where it was, that was only a press.
+fn App.pull_tag(mut a: App, to: u64, done: bool) {
+    let .Some(p) = a.strip.pull else { return }
+    a.strip.pull = .Some(Pull { frame: if done { a.let_go(to, p.frame) } else { to }, ..p })
+    if !done { return a.bring_frame(to) }
+    let pulled = a.pulled_tag()
+    a.strip.pull = .None
+    if pulled is .Some((i, t)) && !a.change_tag(i, t) { a.press_tag(i) }
+}
+
+/// Changes a tag of the document. The card for GIFs goes on with the same one.
+fn App.change_tag(mut a: App, i: u64, t: pix.Tag) -> bool {
+    let gifs = a.same_gif_tag() == .Some(i)
+    if !a.doc.change_tag(i, t) { return false }
+    if gifs {
+        a.giffing.tag = .Some(i)
+        a.gif_last = a.gif_tag_now()
+    }
+    true
+}
+
+// ---- The card
+
+/// Opens the card for a new tag, which has the selected frames or the shown one.
+fn App.new_tag(mut a: App) {
+    if a.doc.no_tag_room() is .Some(why) { return a.say(a.tr(why), true) }
+    let (from, to) = a.link_span().frames()
+    a.show_tag(.None, pix.Tag { name: a.doc.new_tag_name(), from, to, color: a.next_tag_color() })
+}
+
+/// Opens the card for a tag, or for the one that was pressed just now. That can have brought others under the pointer.
+fn App.open_tag(mut a: App, tag: Option<u64>) {
+    let at = tag
+    if at is .None && a.strip.clicked is .Some((i, was, when)) && a.now_ns - when < DOUBLE_NS && i < a.doc.tags.len() && a.doc.tags[i] == was { at = .Some(i) }
+    if at is .Some(i) && i < a.doc.tags.len() { a.show_tag(at, a.doc.tags[i].clone()) }
+}
+
+fn App.show_tag(mut a: App, at: Option<u64>, tag: pix.Tag) {
+    if a.tools.active() || !(a.dialog is .Closed) { return }
+    a.finish_rename()
+    a.finish_time()
+    a.tag_field.set(tag.name)
+    a.tag_field.select_all()
+    a.count_at = .None
+    a.tip = .None
+    a.strip.told = .None
+    a.strip.on_end = false
+    a.strip.pull = .None
+    a.strip.open = true
+    a.tags_then = a.doc.tags.clone()
+    a.frames_then = a.doc.times.len()
+    a.dialog = .Tag { at, tag: tag.clone() }
+}
+
+fn App.next_tag_color(a: App) -> pix.Color {
+    let (best, least) = (TAG_COLORS[0], a.doc.tags.len() + 1u64)
+    for c in TAG_COLORS {
+        let n: u64 = 0
+        for t in a.doc.tags { if t.color == c { n += 1u64 } }
+        if n < least {
+            best = c
+            least = n
+        }
+    }
+    best
+}
+
+/// The colours to choose from. Black stands for none, and one that the tag had from elsewhere comes last.
+fn App.tag_colors(a: App, at: Option<u64>) -> Vec<pix.Color> {
+    let out: Vec<pix.Color> = [pix.BLACK]
+    for c in TAG_COLORS { out.push(c) }
+    if at is .Some(i) && !out.contains(a.doc.tags[i].color) { out.push(a.doc.tags[i].color) }
+    out
+}
+
+/// Without a name the tag keeps the one that it had.
+fn App.edit_tag_name(mut a: App, change: ui.FieldChange) {
+    let .Tag { at, tag } = a.dialog.clone() else { return }
+    let .Some(text) = edited(mut a.tag_field, change, .Any) else { return }
+    let name = if text.trim() != "" { pix.short_name(text) } else if at is .Some(i) { a.doc.tags[i].name.clone() } else { a.doc.new_tag_name() }
+    a.dialog = .Tag { at, tag: pix.Tag { name, ..tag } }
+}
+
+/// A frame or the count of its repeats, as it's shown. The timeline counts frames from 1.
+fn App.tag_number(a: App, part: CountPart) -> i64 {
+    let .Tag { tag, .. } = a.dialog else { return 1 }
+    match part { .TagFrom => tag.from.to_i64() + 1, .TagTo => tag.to.to_i64() + 1, _ => tag.times.to_i64() }
+}
+
+fn App.set_tag_number(mut a: App, part: CountPart, n: i64) {
+    let .Tag { at, tag } = a.dialog.clone() else { return }
+    let frame = (std.num.clamp(n, 1i64, a.doc.times.len().to_i64()) - 1).to_u64()
+    a.dialog = .Tag { at, tag: match part {
+        .TagFrom => pix.Tag { from: frame, ..tag }
+        .TagTo => pix.Tag { to: frame, ..tag }
+        _ => pix.Tag { times: std.num.clamp(n, 0i64, 65_535i64).to_u16(), ..tag }
+    } }
+}
+
+/// Puts the tag into the document and closes the card.
+fn App.apply_tag(mut a: App) {
+    if !(a.dialog is .Tag { .. }) { return }
+    let .Some((i, t)) = a.draft_tag() else { return }
+    a.dialog = .Closed
+    if i >= a.doc.tags.len() {
+        let _ = a.doc.add_tag(t)
+        return
+    }
+    let _ = a.change_tag(i, t)
+}
+
+fn App.delete_tag(mut a: App) {
+    let .Tag { at: .Some(i), .. } = a.dialog else { return }
+    a.dialog = .Closed
+    let _ = a.doc.delete_tag(i)
+}
+
+/// The card's first control, for giving it the keyboard.
+fn tag_start_id() -> ui.Id { card_id("tag").child("name").child("value") }
+
+fn tag_card(mut v: ui.View<Msg>, a: App, at: Option<u64>, tag: pix.Tag) {
+    let now: u64 = 0
+    for i in 0u64..4u64 { if WAYS[i] == tag.way { now = i } }
+    let pair = now / 2u64 * 2u64
+    try_card(mut v, a, "tag", a.tr(if at is .None { "New tag" } else { "Tag" }), false, Msg.ApplyTag, { mut v =>
+        view_keys(mut v)
+        v.col("name", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            let label = a.tr("Name")
+            v.text("label", label, text_style(mut v, 12.0, ui.FACE_REGULAR, ink().muted))
+            v.text_field("value", label, a.tag_field, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: field_style(mut v, "value", 12.5, true) }) { move change => Msg.EditTagName { change } }
+            v.on_key(.Tab, ui.Mods { shift: true }, Msg.GoRound { back: true })
+        }
+        v.row("numbers", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            count_box(mut v, a, "from", "From", .TagFrom)
+            count_box(mut v, a, "to", "To", .TagTo)
+            count_box(mut v, a, "times", "Repeats", .TagTimes)
+        }
+        choice_row(mut v, a, "way", "Direction", [
+            Choice { label: "Forward", on: now == pair, msg: .SetTag { tag: pix.Tag { way: WAYS[pair], ..tag.clone() } } }
+            Choice { label: "Backward", on: now != pair, msg: .SetTag { tag: pix.Tag { way: WAYS[pair + 1u64], ..tag.clone() } } }
+        ])
+        ui.kit.checkbox(mut v, "turns", a.tr("Back and forth"), if pair == 2u64 { .Checked } else { .Unchecked }, Msg.SetTag { tag: pix.Tag { way: WAYS[(now + 2u64) % 4u64], ..tag.clone() } }, DARK)
+        tag_color_row(mut v, a, at, tag)
+        let hidden = !(a.strip.tags.any { row => row.contains(at ?? a.doc.tags.len()) })
+        card_note(mut v, a.tr(if hidden { "These frames have so many tags that the timeline has no room for this one." } else { "Games can read how many times it repeats. 0 means forever." }))
+    }) { mut v =>
+        if at is .Some(_) { icon_button(mut v, a, "delete", 28.0, .Trash, false, true, Hint { text: a.tr("Delete tag") }, Msg.DeleteTag) }
+        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+        dialog_button(mut v, "cancel", a.tr("Cancel"), .Secondary, false, Msg.CloseDialog)
+        dialog_button(mut v, "apply", a.tr(if at is .None { "Add" } else { "Apply" }), .Primary, false, Msg.ApplyTag)
+    }
+}
+
+/// The choice of colour `i`, or of the nearest there is.
+fn color_choice(tag: pix.Tag, all: [pix.Color], i: i64) -> Msg { .SetTag { tag: pix.Tag { color: all[std.num.clamp(i, 0i64, all.len.to_i64() - 1).to_u64()], ..tag.clone() } } }
+
+/// The colours side by side, drawn as one picture. The arrow keys go from one to the next.
+fn tag_color_row(mut v: ui.View<Msg>, a: App, at: Option<u64>, tag: pix.Tag) {
+    let all = a.tag_colors(at)
+    let last = all.len().to_i64() - 1
+    let now: i64 = 0
+    for i in 0u64..all.len() { if all[i] == tag.color { now = i.to_i64() } }
+    v.col("color", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+        let label = a.tr("Colour")
+        v.text("label", label, text_style(mut v, 12.0, ui.FACE_REGULAR, ink().muted))
+        let size = ui.Size { w: all.len().to_f32() * TAG_COLOR_STEP, h: TAG_COLOR_STEP }
+        v.stack("row", ui.Box { style: v.style(ui.Style { radius: 4.0, focus_for: v.scope_id().child("row").child("hit") }), w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h } }) { mut v =>
+            v.canvas_static("drawn", size) { mut c =>
+                for i in 0u64..all.len() {
+                    let x = i.to_f32() * TAG_COLOR_STEP
+                    let on = i.to_i64() == now
+                    if on { fill_box(mut c, x, 0.0, TAG_COLOR_STEP, TAG_COLOR_STEP, ink().text) }
+                    let edge: f32 = if on { 2.0 } else { 1.0 }
+                    let side = TAG_COLOR_STEP - 2.0 * edge
+                    fill_box(mut c, x + edge, edge, side, side, if all[i] == pix.BLACK { raised_ink() } else { shown(all[i]) })
+                    if all[i] == pix.BLACK { c.line(at_side(x + 6.0, 14.0, true), at_side(x + 14.0, 6.0, true), ui.canvas.StrokeStyle { width: 1.5, ink: ink().muted }) }
+                }
+            }
+            v.decorative()
+            v.rect("hit", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
+            v.describe_label(label)
+            v.describe_range(now.to_f32(), 0.0, last.to_f32(), false, true)
+            v.on_input_masked(ui.InputMask.of(.Down)) { move e => .Send(color_choice(tag, all, (e.x / TAG_COLOR_STEP).floor().to_i64())) }
+            step_keys(mut v, .Right, .Left, { by => color_choice(tag, all, now + by) })
+            step_keys(mut v, .Down, .Up, { by => color_choice(tag, all, now + by) })
+        }
+    }
+}

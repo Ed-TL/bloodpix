@@ -82,3 +82,112 @@ test "the shortest tag of a frame is the one that plays, and each way goes as it
     let one = Course { from: 2u64, to: 2u64, way: .PingPong }
     assert one.next(2u64) == 2u64
 }
+
+/// A document with so many empty frames.
+fn of_frames(n: u64) -> Document {
+    let d = Document.new(4, 4)
+    for _ in 1u64..n { assert d.add_frame() }
+    d.history = History {}
+    d
+}
+
+test "each change of a tag is an undo step, and one that changes nothing isn't" {
+    let d = of_frames(6u64)
+    let run = Tag { name: "Run", from: 1u64, to: 3u64 }
+    let hit = Tag { name: "Hit", from: 2u64, to: 2u64, way: .PingPong, times: 3u16, color: RED }
+    assert d.add_tag(run) && d.add_tag(hit) && d.tags == [run.clone(), hit.clone()] && d.dirty()
+    let walk = Tag { name: "Walk", to: 4u64, ..run.clone() }
+    assert d.change_tag(0u64, walk) && d.tags == [walk.clone(), hit.clone()]
+    assert !d.change_tag(0u64, walk) && !d.change_tag(2u64, walk) && !d.delete_tag(2u64) && d.history.undo.len() == 3u64
+    assert d.delete_tag(0u64) && d.tags == [hit.clone()]
+    for (label, want) in [("Delete tag", [walk.clone(), hit.clone()]), ("Change tag", [run.clone(), hit.clone()])] {
+        assert d.history.undo_label() == .Some(label.clone()) && d.undo() && d.tags == want
+    }
+    assert d.history.undo_label() == .Some("Add tag") && d.undo() && d.tags == [run.clone()] && d.undo() && d.tags.is_empty() && !d.dirty() && !d.undo()
+    while d.redo() {}
+    assert d.tags == [hit.clone()]
+}
+
+test "a tag has to have frames that are there, and a stroke isn't disturbed" {
+    let d = of_frames(3u64)
+    for (from, to, ok) in [(0u64, 0u64, true), (0u64, 2u64, true), (2u64, 1u64, false), (1u64, 3u64, false), (3u64, 3u64, false)] {
+        assert d.add_tag(Tag { name: "a", from, to }) == ok
+        assert d.change_tag(0u64, Tag { name: "b$from$to", from, to }) == ok
+    }
+    assert d.tags.len() == 2u64
+    d.begin_stroke("Edit")
+    assert !d.add_tag(Tag { name: "c", from: 0u64, to: 0u64 }) && !d.delete_tag(0u64) && d.drawing
+    d.cancel_stroke()
+    // As long as the name of a layer can be.
+    let long = ""
+    for _ in 0i64..200 { long.push("ä") }
+    assert d.add_tag(Tag { name: long.clone(), from: 0u64, to: 0u64 }) && d.tags[2].name.len() == 254u64 && long.starts_with(d.tags[2].name)
+    d.tags = Vec.filled<Tag>(MOST_TAGS - 1u64, Tag { name: "a", from: 0u64, to: 0u64 })
+    assert d.no_tag_room() is .None && d.add_tag(Tag { name: "b", from: 0u64, to: 0u64 })
+    assert d.no_tag_room() is .Some(_) && !d.add_tag(Tag { name: "c", from: 0u64, to: 0u64 }) && d.tags.len() == MOST_TAGS
+}
+
+test "a new tag gets a name that no other one has" {
+    let d = of_frames(1u64)
+    assert d.new_tag_name() == "Tag 1"
+    for name in ["Tag 1", "Tag 3", "Run"] { assert d.add_tag(Tag { name: name.clone(), from: 0u64, to: 0u64 }) }
+    assert d.new_tag_name() == "Tag 4"
+    assert d.delete_tag(0u64) && d.new_tag_name() == "Tag 4"
+    assert d.delete_tag(1u64) && d.new_tag_name() == "Tag 2"
+}
+
+test "tags that are made and changed between steps of frames come back with undo and redo" {
+    let k = Dice { n: 905u64 }
+    for _ in 0u64..60u64 {
+        let d = of_frames(k.roll(5u64) + 1u64)
+        // The tags and how many frames there are after each step, and where it is now.
+        let past: Vec<(Vec<Tag>, u64)> = [(d.tags.clone(), d.times.len())]
+        let at: u64 = 0
+        for n in 0u64..80u64 {
+            let state = d.history.state()
+            let frames = d.times.len()
+            let from = k.roll(frames)
+            let t = Tag { name: "$n", from, to: from + k.roll(frames - from), times: k.roll(3u64).to_u16() }
+            match k.roll(8u64) {
+                0u64 | 1u64 => assert d.add_tag(t)
+                2u64 => assert d.change_tag(k.roll(4u64), t) == (d.history.state() != state)
+                3u64 => assert d.delete_tag(k.roll(5u64)) == (d.history.state() != state)
+                4u64 => { let _ = d.add_frame() }
+                5u64 => { let _ = d.delete_frame() }
+                6u64 => { let _ = d.move_frame(from, k.roll(frames)) }
+                _ => { let _ = d.show_frame(from) }
+            }
+            for t in d.tags { assert t.from <= t.to && t.to < d.times.len() }
+            if d.history.state() != state {
+                past.truncate(at + 1u64)
+                past.push((d.tags.clone(), d.times.len()))
+                at += 1u64
+            }
+            while k.roll(3u64) == 0u64 {
+                let back = k.roll(2u64) == 0u64
+                if (if back { d.undo() } else { d.redo() }) { if back { at -= 1u64 } else { at += 1u64 } }
+                assert d.tags == past[at].0 && d.times.len() == past[at].1
+            }
+        }
+        while d.undo() { at -= 1u64; assert d.tags == past[at].0 }
+        assert at == 0u64 && !d.dirty()
+    }
+}
+
+test "scripts can make and change tags" {
+    let d = of_frames(4u64)
+    for line in ["tag add 0 3 All of it", "tag add 1 1 \"Hit  2\"", "tag add 2 3 c", "tag delete 2", "tag rename 0 Run", "tag frames 0 1 2", "tag direction 0 PingPong", "tag repeat 1 12", "tag color 1 #ff8000"] { assert d.command(split_words(line)?)? == .Some("") }
+    assert d.tags == [Tag { name: "Run", from: 1u64, to: 2u64, way: .PingPong }, Tag { name: "Hit  2", from: 1u64, to: 1u64, times: 12u16, color: Color.rgba(255u8, 128u8, 0u8, 255u8) }]
+    assert d.command(["tag", "list"])? == .Some("[0] Run 1-2 pingpong\n[1] Hit  2 1-1 forward repeat=12 #ff8000") && d.history.undo.len() == 9u64
+    assert d.command(["tag", "color", "1", "none"])? == .Some("") && d.tags[1].color == BLACK
+    for (line, why) in [
+        ("tag", "Usage: tag <list|add|delete|rename|frames|direction|repeat|color>"), ("tag jump", "Unknown tag command: jump"), ("tag add 0 3", "Usage: tag add <first frame> <last frame> <name>"),
+        ("tag add 0 4 a", "Invalid last frame: 4"), ("tag add 2 1 a", "Invalid last frame: 1"), ("tag add 4 4 a", "Invalid first frame: 4"), ("tag add 0 0 \" \"", "A tag needs a name."),
+        ("tag delete", "Usage: tag delete <index>"), ("tag delete 2", "Invalid tag index: 2"), ("tag rename 0", "Usage: tag rename <index> <name>"), ("tag rename 0 \"\"", "A tag needs a name."),
+        ("tag frames 0 1", "Usage: tag frames <index> <first frame> <last frame>"), ("tag direction 0 up", "Invalid direction: up"), ("tag repeat 0 65536", "Invalid repeat: 65536"), ("tag color 0 pinkish", "Invalid color component: pinkish"),
+    ] { assert refusal(mut d, line) == why }
+    assert d.history.undo.len() == 10u64
+    // With no tags there's none to change.
+    while d.undo() {}
+    assert refusal(mut d, "tag delete 0") == "Invalid tag index: 0"
+}

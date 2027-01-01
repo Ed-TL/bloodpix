@@ -1,0 +1,454 @@
+/// Making and changing tags with the mouse and the keyboard, in a window that's only in memory.
+namespace bloodpix
+
+fn tag_hits() -> ui.Id { strip_id().child("tags").child("all").child("hit") }
+
+/// The place `x` frames from the first one that shows, in a row of tags.
+fn tag_place(scene: ui.Scene<Msg>, x: f32, row: u64) -> (f32, f32) {
+    let r = scene.rect_of(tag_hits()) ?? ui.Rect.zero()
+    (r.x + x * CEL_W, r.y + (row.to_f32() + 0.5) * TAG_H)
+}
+
+fn press_at(mut scene: ui.Scene<Msg>, mut a: App, mut sh: ui.FakeShell, p: (f32, f32)) {
+    scene.input_with(mut a, .Move { x: p.0, y: p.1 }, paint, act)
+    scene.input_with(mut a, .Down { x: p.0, y: p.1 }, paint, act)
+    scene.input_with(mut a, .Up { x: p.0, y: p.1 }, paint, act)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+}
+
+/// The tags in short: their names and frames.
+fn tag_list(a: App) -> str {
+    let out: Vec<str> = []
+    for t in a.doc.tags { out.push("${t.name}${t.from}-${t.to}") }
+    std.text.join(out, " ")
+}
+
+test "the selected frames become a tag with a button, a name and Enter" {
+    for finnish in [false, true] {
+        let a = animated(2u64, 8u64)
+        if finnish { a = in_finnish(move a) }
+        let sh = ui.FakeShell {}
+        let scene = open_scene(mut a, mut sh, 900.0, 640.0)
+        drag_over(mut scene, mut a, mut sh, [cel_place(scene, 5u64, .Some(0u64)), cel_place(scene, 2u64, .Some(0u64))])
+        let button = head_id("edit", "tag")
+        click(mut scene, mut a, mut sh, button)
+        wait(mut scene, mut a, mut sh, 2u64)
+        assert a.dialog == .Tag { at: .None, tag: pix.Tag { name: "Tag 1", from: 2u64, to: 5u64, color: TAG_COLORS[0] } } && scene.focused() == tag_start_id()
+        // The timeline shows it already, and the document doesn't have it.
+        assert a.strip.tags == [[0u64]] && a.tag_text(0u64) == (if finnish { "Tag 1: ruudut 3–6" } else { "Tag 1: frames 3 to 6" }) && a.doc.tags.is_empty()
+        let box = scene.rect_of(strip_id().child("tags").child("all").child("rows").index(0u64).index(0u64).child("box")) ?? ui.Rect.zero()
+        assert (box.w - 4.0 * CEL_W + 2.0).abs() < 0.01
+        let r = scene.rect_of(card_id("tag")) ?? ui.Rect.zero()
+        assert r.w == CARD_W && r.x + r.w <= 900.0 && r.y + r.h <= 640.0
+        // Typing replaces the name that was given.
+        type_in(mut scene, mut a, mut sh, "Run 1")
+        press_key(mut scene, mut a, mut sh, .Enter)
+        assert a.dialog is .Closed && tag_list(a) == "Run 12-5" && a.doc.history.undo.len() == 1u64 && a.words.tr(a.doc.history.undo_label() ?? "") == (if finnish { "Lisää animaation osa" } else { "Add tag" })
+        send(mut a, .Undo)
+        assert a.doc.tags.is_empty() && a.strip.tags.is_empty()
+        send(mut a, .Redo)
+        assert tag_list(a) == "Run 12-5"
+        scene.close()
+    }
+}
+
+test "the shown frame becomes a tag with Alt+T, also when the timeline is hidden" {
+    let a = editor(1.0)
+    let sh = ui.FakeShell {}
+    let scene = open_scene(mut a, mut sh, 900.0, 640.0)
+    ui.dispatch_with(mut scene, mut a, .Fit, paint, act)
+    scene.input_with(mut a, .Focus { id: canvas_id() }, paint, act)
+    assert !a.strip.open
+    scene.input_with(mut a, .Key { key: letter(116u32), mods: ui.Mods { opt: true } }, paint, act)
+    wait(mut scene, mut a, mut sh, 2u64)
+    assert a.strip.open && a.dialog is .Tag { tag, .. } && tag.from == 0u64 && tag.to == 0u64 && scene.focused() == tag_start_id()
+    // Nothing is left of it if it's cancelled.
+    press_key(mut scene, mut a, mut sh, .Escape)
+    assert a.dialog is .Closed && a.doc.tags.is_empty() && a.strip.tags.is_empty() && !a.doc.dirty()
+    // An empty name is the one that it was given.
+    ui.dispatch_with(mut scene, mut a, .NewTag, paint, act)
+    wait(mut scene, mut a, mut sh, 3u64)
+    press_key(mut scene, mut a, mut sh, .Delete)
+    assert a.tag_field.value == ""
+    press_key(mut scene, mut a, mut sh, .Enter)
+    assert tag_list(a) == "Tag 10-0"
+    scene.close()
+}
+
+test "the card changes everything about a tag, and only once it's applied" {
+    for finnish in [false, true] {
+        let a = animated(1u64, 20u64)
+        if finnish { a = in_finnish(move a) }
+        let own = pix.Color { bits: 0xff123456u32 }
+        a.doc.tags = [pix.Tag { name: "Run", from: 2u64, to: 7u64, color: own }, pix.Tag { name: "Hit", from: 9u64, to: 9u64 }]
+        let was = a.doc.tags.clone()
+        let sh = ui.FakeShell {}
+        let scene = open_scene(mut a, mut sh, 900.0, 640.0)
+        ui.dispatch_with(mut scene, mut a, .OpenTag { tag: .Some(0u64) }, paint, act)
+        wait(mut scene, mut a, mut sh, 2u64)
+        let card = card_id("tag")
+        assert scene.focused() == tag_start_id() && a.tag_field.value == "Run"
+        // Tab goes through all of it and around.
+        let seen: Vec<ui.Id> = []
+        for _ in 0u64..20u64 {
+            tab(mut scene, mut a, mut sh)
+            if scene.focused() == tag_start_id() { break }
+            seen.push(scene.focused())
+        }
+        let last = card.child("buttons").child("apply")
+        assert scene.focused() == tag_start_id() && seen[seen.len() - 1u64] == last && seen.contains(card.child("color").child("row").child("hit")) && seen.contains(card.child("buttons").child("delete").child("hit"))
+        scene.input_with(mut a, .Key { key: .Tab, mods: ui.Mods { shift: true } }, paint, act)
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+        assert scene.focused() == last
+        // The ends are typed one after the other. In between, the tag is from the lower to the higher one.
+        scene.input_with(mut a, .Focus { id: card.child("numbers").child("from").child("value") }, paint, act)
+        type_in(mut scene, mut a, mut sh, "12")
+        assert a.draft_tag() is .Some((0u64, t)) && t.from == 7u64 && t.to == 11u64
+        tab(mut scene, mut a, mut sh)
+        type_in(mut scene, mut a, mut sh, "1")
+        assert a.draft_tag() is .Some((0u64, t)) && t.from == 0u64 && t.to == 11u64
+        type_in(mut scene, mut a, mut sh, "5")
+        assert a.draft_tag() is .Some((0u64, t)) && t.from == 11u64 && t.to == 14u64
+        // No frame is after the last one.
+        type_in(mut scene, mut a, mut sh, "0")
+        assert a.draft_tag() is .Some((0u64, t)) && t.to == 19u64 && a.count_field.value == "20"
+        press_key(mut scene, mut a, mut sh, .Down)
+        tab(mut scene, mut a, mut sh)
+        type_in(mut scene, mut a, mut sh, "3")
+        for (i, way) in [(1u64, pix.Way.Backward), (0u64, pix.Way.Forward), (1u64, pix.Way.Backward)] {
+            click(mut scene, mut a, mut sh, card.child("way").child("choices").index(i).child("hit"))
+            assert a.draft_tag() is .Some((0u64, t)) && t.way == way
+        }
+        for way in [pix.Way.PingPongBackward, .Backward, .PingPongBackward] {
+            click(mut scene, mut a, mut sh, card.child("turns"))
+            assert a.draft_tag() is .Some((0u64, t)) && t.way == way
+        }
+        for (i, way) in [(0u64, pix.Way.PingPong), (1u64, pix.Way.PingPongBackward)] {
+            click(mut scene, mut a, mut sh, card.child("way").child("choices").index(i).child("hit"))
+            assert a.draft_tag() is .Some((0u64, t)) && t.way == way
+        }
+        // Its own colour is the last one, and the first is none.
+        let row = scene.rect_of(card.child("color").child("row").child("hit")) ?? ui.Rect.zero()
+        assert row.w == 10.0 * TAG_COLOR_STEP && row.w <= CARD_ROOM && a.tag_colors(.Some(0u64))[9] == own
+        for (k, want) in [(0u64, pix.BLACK), (9u64, own), (3u64, TAG_COLORS[2])] {
+            press_at(mut scene, mut a, mut sh, (row.x + (k.to_f32() + 0.5) * TAG_COLOR_STEP, row.y + 9.0))
+            assert a.draft_tag() is .Some((0u64, t)) && t.color == want
+        }
+        press_key(mut scene, mut a, mut sh, .Right)
+        assert a.draft_tag() is .Some((0u64, t)) && t.color == TAG_COLORS[3] && a.doc.tags == was
+        press_key(mut scene, mut a, mut sh, .Enter)
+        let now = pix.Tag { name: "Run", from: 11u64, to: 18u64, way: .PingPongBackward, times: 3u16, color: TAG_COLORS[3] }
+        assert a.dialog is .Closed && a.doc.tags == [now, was[1].clone()] && a.doc.history.undo.len() == 1u64
+        // The numbers of another tag aren't those that were typed.
+        ui.dispatch_with(mut scene, mut a, .OpenTag { tag: .Some(1u64) }, paint, act)
+        wait(mut scene, mut a, mut sh, 4u64)
+        assert a.count(.TagFrom) == 10 && a.count(.TagTo) == 10 && a.count(.TagTimes) == 0 && a.count_at is .None
+        // Applying the same is no step.
+        press_key(mut scene, mut a, mut sh, .Enter)
+        assert a.dialog is .Closed && a.doc.history.undo.len() == 1u64
+        ui.dispatch_with(mut scene, mut a, .OpenTag { tag: .Some(0u64) }, paint, act)
+        wait(mut scene, mut a, mut sh, 5u64)
+        click(mut scene, mut a, mut sh, card.child("buttons").child("delete").child("hit"))
+        assert a.dialog is .Closed && tag_list(a) == "Hit9-9" && a.doc.history.undo_label() == .Some("Delete tag")
+        scene.close()
+    }
+}
+
+test "a double click opens the card of a tag, also if the first click brought others under the pointer" {
+    let a = animated(1u64, 80u64)
+    a.doc.tags = [pix.Tag { name: "a", from: 0u64, to: 30u64 }, pix.Tag { name: "b", from: 31u64, to: 79u64 }]
+    a.settle()
+    let sh = ui.FakeShell {}
+    let scene = open_scene(mut a, mut sh, 900.0, 640.0)
+    ui.dispatch_with(mut scene, mut a, .EndFrame { last: true }, paint, act)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    assert a.strip.first > 31u64
+    let p = tag_place(scene, 3.5, 0u64)
+    press_at(mut scene, mut a, mut sh, p)
+    assert a.doc.frame == 31u64 && a.strip.first == 31u64 && a.dialog is .Closed
+    press_at(mut scene, mut a, mut sh, p)
+    assert a.dialog is .Tag { at: .Some(1u64), .. }
+    press_key(mut scene, mut a, mut sh, .Escape)
+    // From there, going to the first one moves the second one under it.
+    ui.dispatch_with(mut scene, mut a, .StepFrame { by: -1 }, paint, act)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    wait(mut scene, mut a, mut sh, 9u64)
+    let p = tag_place(scene, 0.5, 0u64)
+    assert a.strip.first == 30u64 && a.tag_under(0.5 * CEL_W, 1.0) == .Some(0u64)
+    press_at(mut scene, mut a, mut sh, p)
+    press_at(mut scene, mut a, mut sh, p)
+    assert a.strip.first == 0u64 && a.dialog is .Tag { at: .Some(0u64), .. }
+    press_key(mut scene, mut a, mut sh, .Escape)
+    // Only right after the press, and only a tag that's still there.
+    a.now_ns += 5_000_000_000u64
+    send(mut a, .OpenTag { tag: .None })
+    assert a.dialog is .Closed
+    send(mut a, .PressTag { tag: 1u64 })
+    a.doc.tags.truncate(1u64)
+    send(mut a, .OpenTag { tag: .None })
+    send(mut a, .OpenTag { tag: .Some(7u64) })
+    assert a.dialog is .Closed
+    scene.close()
+}
+
+test "the ends of a tag can be dragged, also past the edge" {
+    let a = animated(1u64, 60u64)
+    a.doc.tags = [pix.Tag { name: "a", from: 3u64, to: 5u64 }, pix.Tag { name: "b", from: 8u64, to: 8u64 }]
+    a.settle()
+    let sh = ui.FakeShell {}
+    let scene = open_scene(mut a, mut sh, 900.0, 640.0)
+    let low = 2.0 / CEL_W
+    for (from, over, to, want, first) in [
+        (6.0f32 - low, 9.5f32, 7.5f32, "a3-7 b8-8", 0u64), (3.0f32 + low, 5.5f32, 1.5f32, "a1-7 b8-8", 0u64),
+        // No further than to the other end, and a tag of one frame grows either way.
+        (1.0f32 + low, 4.0f32, 12.5f32, "a7-7 b8-8", 0u64), (8.0f32 + low, 7.0f32, 6.5f32, "a7-7 b6-8", 0u64), (9.0f32 - low, 9.5f32, 10.5f32, "a7-7 b6-10", 0u64),
+    ] {
+        let steps = a.doc.history.undo.len()
+        let row = if a.strip.tags[0][0] == (if want.starts_with("a7-7 b6") { 1u64 } else { 0u64 }) { 0u64 } else { a.strip.tags.len() - 1u64 }
+        let (a0, b0, c0) = (tag_place(scene, from, row), tag_place(scene, over, row), tag_place(scene, to, row))
+        scene.input_with(mut a, .Move { x: a0.0, y: a0.1 }, paint, act)
+        assert a.strip.on_end && a.pointer_shape() is .ResizeEW
+        scene.input_with(mut a, .Down { x: a0.0, y: a0.1 }, paint, act)
+        scene.input_with(mut a, .Move { x: b0.0, y: b0.1 }, paint, act)
+        scene.input_with(mut a, .Move { x: c0.0, y: c0.1 }, paint, act)
+        // Until it's let go, only the timeline has it.
+        assert a.strip.pull is .Some(_) && a.pointer_shape() is .ResizeEW && a.doc.history.undo.len() == steps
+        scene.input_with(mut a, .Up { x: c0.0, y: c0.1 }, paint, act)
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+        assert a.strip.pull is .None && tag_list(a) == want && a.doc.history.undo.len() == steps + 1u64 && a.strip.first == first
+    }
+    // Past the right edge the timeline goes along.
+    a.doc.tags = [pix.Tag { name: "a", from: 0u64, to: 2u64 }]
+    ui.dispatch_with(mut scene, mut a, .StepFrame { by: 1 }, paint, act)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    let n = a.strip_columns()
+    drag_over(mut scene, mut a, mut sh, [tag_place(scene, 3.0 - low, 0u64), tag_place(scene, n.to_f32() + 0.5, 0u64), tag_place(scene, n.to_f32() + 0.6, 0u64), tag_place(scene, n.to_f32() + 0.5, 0u64)])
+    // It ends at the last frame that came into view.
+    assert a.strip.first >= 3u64 && a.doc.tags[0].to == a.strip.first + n - 1u64
+    // The number of a frame goes the same way.
+    let at = a.strip.first
+    drag_over(mut scene, mut a, mut sh, [cel_place(scene, 4u64, .None), cel_place(scene, n, .None), cel_place(scene, n, .None)])
+    assert a.strip.first > at && a.doc.frame == a.strip.first + n - 1u64
+    scene.close()
+}
+
+test "a press on an end that isn't dragged is a press on the tag, and what goes wrong in between drops the drag" {
+    let a = animated(1u64, 10u64)
+    a.doc.tags = [pix.Tag { name: "a", from: 3u64, to: 5u64 }]
+    a.settle()
+    let sh = ui.FakeShell {}
+    let scene = open_scene(mut a, mut sh, 900.0, 640.0)
+    let end = tag_place(scene, 5.9, 0u64)
+    press_at(mut scene, mut a, mut sh, end)
+    assert a.doc.frame == 3u64 && a.doc.history.undo.is_empty() && a.strip.pull is .None
+    press_at(mut scene, mut a, mut sh, end)
+    assert a.dialog is .Tag { at: .Some(0u64), .. }
+    press_key(mut scene, mut a, mut sh, .Escape)
+    for i in 0u64..3u64 {
+        send(mut a, .GrabTag { tag: 0u64, last: true })
+        send(mut a, .PullTag { to: 8u64, done: false })
+        assert a.tag_now(0u64).to == 8u64 && a.doc.tags[0].to == 5u64
+        // Nothing plays meanwhile.
+        send(mut a, .TogglePlay)
+        assert a.playing is .None
+        match i { 0u64 => send(mut a, .CarryStop), 1u64 => dot_at(mut a, 20), _ => a.show(a.doc.clone(), .None) }
+        send(mut a, .PullTag { to: 8u64, done: true })
+        assert a.strip.pull is .None && a.doc.tags[0].to == 5u64
+    }
+    send(mut a, .GrabTag { tag: 1u64, last: true })
+    assert a.strip.pull is .None
+    // While it plays, dragging an end stops that at the frame that shows.
+    a.now_ns = 1u64
+    send(mut a, .TogglePlay)
+    assert a.playing is .Some(_)
+    send(mut a, .GrabTag { tag: 0u64, last: false })
+    assert a.playing is .None && a.strip.pull is .Some(_)
+    scene.close()
+}
+
+test "Esc stops a drag in the timeline, and keeps what's selected" {
+    let a = animated(1u64, 10u64)
+    a.doc.tags = [pix.Tag { name: "a", from: 3u64, to: 5u64 }]
+    a.doc.select(pix.Selection.whole(3, 3))
+    a.settle()
+    let steps = a.doc.history.undo.len()
+    let sh = ui.FakeShell {}
+    let scene = open_scene(mut a, mut sh, 900.0, 640.0)
+    for (from, to) in [(tag_place(scene, 5.9, 0u64), tag_place(scene, 8.5, 0u64)), (cel_place(scene, 2u64, .None), cel_place(scene, 6u64, .None))] {
+        scene.input_with(mut a, .Move { x: from.0, y: from.1 }, paint, act)
+        scene.input_with(mut a, .Down { x: from.0, y: from.1 }, paint, act)
+        scene.input_with(mut a, .Move { x: to.0, y: to.1 }, paint, act)
+        assert a.strip.pull is .Some(_) || a.strip.carry is .Some(_)
+        press_key(mut scene, mut a, mut sh, .Escape)
+        assert a.strip.pull is .None && a.strip.carry is .None && a.strip.grabbed is .None
+        scene.input_with(mut a, .Move { x: to.0 + 2.0, y: to.1 }, paint, act)
+        scene.input_with(mut a, .Up { x: to.0, y: to.1 }, paint, act)
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+        assert tag_list(a) == "a3-5" && a.doc.history.undo.len() == steps && a.doc.selection.count == 9u64
+    }
+    scene.close()
+}
+
+test "messages that come late don't change another tag" {
+    let a = animated(1u64, 10u64)
+    for t in [pix.Tag { name: "a", from: 0u64, to: 1u64 }, pix.Tag { name: "b", from: 2u64, to: 3u64 }] { assert a.doc.add_tag(t) }
+    a.settle()
+    // The card opens during a drag, which then lets go.
+    send(mut a, .GrabTag { tag: 0u64, last: true })
+    send(mut a, .PullTag { to: 7u64, done: false })
+    send(mut a, .OpenTag { tag: .Some(1u64) })
+    send(mut a, .SetTag { tag: pix.Tag { name: "other", from: 2u64, to: 9u64 } })
+    send(mut a, .PullTag { to: 7u64, done: true })
+    assert tag_list(a) == "a0-1 b2-3" && a.dialog is .Tag { .. }
+    // Its tag goes, and so does the card. A new one goes as well.
+    send(mut a, .Undo)
+    assert tag_list(a) == "a0-1" && a.dialog is .Closed
+    send(mut a, .ApplyTag)
+    send(mut a, .DeleteTag)
+    send(mut a, .NewTag)
+    assert a.dialog is .Tag { .. }
+    send(mut a, .Redo)
+    assert tag_list(a) == "a0-1 b2-3" && a.dialog is .Closed
+    // Another tag has the number of the one that was clicked.
+    assert a.doc.delete_tag(0u64) && a.doc.undo()
+    send(mut a, .PressTag { tag: 0u64 })
+    send(mut a, .Redo)
+    send(mut a, .OpenTag { tag: .None })
+    assert tag_list(a) == "b2-3" && a.dialog is .Closed
+}
+
+test "the pointer shows where a tag can be dragged, and no longer once it has left" {
+    let a = animated(1u64, 10u64)
+    a.doc.tags = [pix.Tag { name: "a", from: 3u64, to: 5u64 }]
+    a.settle()
+    let sh = ui.FakeShell {}
+    let scene = open_scene(mut a, mut sh, 900.0, 640.0)
+    for (x, shape) in [(3.1f32, ui.PointerCursor.ResizeEW), (4.5f32, .Default), (5.9f32, .ResizeEW), (6.5f32, .Default), (5.9f32, .ResizeEW)] {
+        let p = tag_place(scene, x, 0u64)
+        scene.input_with(mut a, .Move { x: p.0, y: p.1 }, paint, act)
+        assert a.pointer_shape() == shape
+    }
+    assert a.tip is .Some(t) && t.text == "a: frames 4 to 6" && t.keys == "Double-click to change"
+    scene.input_with(mut a, .Move { x: 450.0, y: 300.0 }, paint, act)
+    assert a.pointer_shape() == .Default && a.tip is .None
+    // Also if the tag goes from under it.
+    let p = tag_place(scene, 5.9, 0u64)
+    scene.input_with(mut a, .Move { x: p.0, y: p.1 }, paint, act)
+    a.doc.tags.clear()
+    send(mut a, .NoticeOver)
+    assert a.pointer_shape() == .Default
+    scene.close()
+}
+
+test "the GIF card keeps its tag when others come, go and get names" {
+    let a = tagged()
+    send(mut a, .OpenGif)
+    send(mut a, .SetGif { how: pix.Giffing { tag: .Some(1u64) }, done: true })
+    a.gif_path = .Some("C:\\x\\hit.gif")
+    a.gif_tag = a.gif_tag_now()
+    send(mut a, .CloseDialog)
+    assert a.doc.delete_tag(0u64)
+    send(mut a, .OpenGif)
+    assert a.giffing.tag == .Some(0u64) && a.gif_place().1 == "hit.gif"
+    send(mut a, .CloseDialog)
+    // With another name it's still the same tag, but not the same file.
+    send(mut a, .OpenTag { tag: .Some(0u64) })
+    send(mut a, .SetTag { tag: pix.Tag { name: "Punch", ..a.doc.tags[0].clone() } })
+    send(mut a, .ApplyTag)
+    send(mut a, .OpenGif)
+    assert tag_list(a) == "Punch3-3" && a.giffing.tag == .Some(0u64) && a.gif_place().1 == "animation_Punch.gif"
+    send(mut a, .CloseDialog)
+    // Also if it gets another number and another name before the card is opened again.
+    assert a.doc.add_tag(pix.Tag { name: "Run", from: 0u64, to: 1u64 }) && a.doc.change_tag(1u64, pix.Tag { name: "Punch", from: 3u64, to: 3u64 }) && a.doc.change_tag(0u64, pix.Tag { name: "Run", from: 0u64, to: 1u64 })
+    send(mut a, .OpenTag { tag: .Some(1u64) })
+    send(mut a, .SetTag { tag: pix.Tag { name: "Kick", ..a.doc.tags[1].clone() } })
+    send(mut a, .ApplyTag)
+    send(mut a, .OpenGif)
+    assert a.giffing.tag == .Some(1u64) && a.gif_place().1 == "animation_Kick.gif"
+    send(mut a, .CloseDialog)
+    // Once it's gone, the whole animation is next.
+    assert a.doc.delete_tag(1u64) && a.doc.delete_tag(0u64) && a.doc.add_tag(pix.Tag { name: "New", from: 0u64, to: 0u64 })
+    send(mut a, .OpenGif)
+    assert a.giffing.tag is .None && a.gif_place().1 == "animation.gif"
+}
+
+test "tags with the same name have files of their own, and a tag keeps its file when its frames change" {
+    let a = animated(1u64, 8u64)
+    a.doc.tags = [pix.Tag { name: "Run", from: 0u64, to: 1u64 }, pix.Tag { name: "Run", from: 2u64, to: 3u64 }, pix.Tag { name: "Run", from: 4u64, to: 5u64 }]
+    send(mut a, .OpenGif)
+    send(mut a, .SetGif { how: pix.Giffing { tag: .Some(1u64) }, done: true })
+    a.gif_path = .Some("C:\\x\\left.gif")
+    a.gif_tag = a.gif_tag_now()
+    for (i, name) in [(0u64, "animation_Run.gif"), (1u64, "left.gif"), (2u64, "animation_Run.gif")] {
+        send(mut a, .SetGif { how: pix.Giffing { tag: .Some(i) }, done: true })
+        assert a.is_last_gif() == (i == 1u64) && a.gif_place().1 == name
+    }
+    // The right one of them is found again.
+    send(mut a, .SetGif { how: pix.Giffing { tag: .Some(1u64) }, done: true })
+    send(mut a, .CloseDialog)
+    assert a.doc.delete_tag(0u64)
+    send(mut a, .OpenGif)
+    assert a.giffing.tag == .Some(0u64) && a.gif_place().1 == "left.gif"
+    send(mut a, .CloseDialog)
+    assert a.doc.delete_tag(1u64)
+    a.settle()
+    send(mut a, .GrabTag { tag: 0u64, last: true })
+    send(mut a, .PullTag { to: 6u64, done: true })
+    send(mut a, .OpenGif)
+    assert tag_list(a) == "Run2-6" && a.giffing.tag == .Some(0u64) && a.gif_place().1 == "left.gif"
+}
+
+test "a name that's too long is shortened in the card as in the document" {
+    let a = tagged()
+    send(mut a, .OpenGif)
+    send(mut a, .SetGif { how: pix.Giffing { tag: .Some(0u64) }, done: true })
+    send(mut a, .CloseDialog)
+    let sh = ui.FakeShell {}
+    let scene = open_scene(mut a, mut sh, 900.0, 640.0)
+    ui.dispatch_with(mut scene, mut a, .OpenTag { tag: .Some(0u64) }, paint, act)
+    wait(mut scene, mut a, mut sh, 2u64)
+    let long = ""
+    for _ in 0i64..200 { long.push("ö") }
+    scene.input_with(mut a, .Commit { text: long.clone() }, paint, act)
+    let shown = a.tag_now(0u64).name
+    assert shown.len() == 254u64 && long.starts_with(shown)
+    press_key(mut scene, mut a, mut sh, .Enter)
+    assert a.doc.tags[0].name == shown
+    send(mut a, .OpenGif)
+    assert a.giffing.tag == .Some(0u64)
+    scene.close()
+}
+
+test "new tags get names and colours that differ, as long as there's room for more" {
+    let a = animated(1u64, 3u64)
+    for i in 0u64..10u64 {
+        send(mut a, .NewTag)
+        send(mut a, .ApplyTag)
+        assert a.doc.tags[i].name == "Tag ${i + 1u64}" && a.doc.tags[i].color == TAG_COLORS[i % 8u64]
+    }
+    // More than there are rows for can't be seen, and the card says so.
+    assert a.strip.tags.len() == TAG_ROWS
+    a.doc.tags = Vec.filled<pix.Tag>(pix.MOST_TAGS, pix.Tag { name: "a", from: 0u64, to: 0u64 })
+    send(mut a, .NewTag)
+    assert a.dialog is .Closed && said(mut a) == "An image can have at most 1000 tags."
+}
+
+test "the timeline's buttons fit in the smallest window" {
+    for finnish in [false, true] {
+        let a = animated(1u64, 3u64)
+        // The widest that they can be.
+        a.doc.times = Vec.filled<u32>(1000u64, pix.MAX_FRAME_MS)
+        let l = a.doc.layers[0].cels.len()
+        for _ in l..1000u64 { a.doc.layers[0].cels.push(pix.Cel {}) }
+        if finnish { a = in_finnish(move a) }
+        let sh = ui.FakeShell {}
+        let scene = open_scene(mut a, mut sh, 900.0, 640.0)
+        ui.dispatch_with(mut scene, mut a, .EndFrame { last: true }, paint, act)
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+        let same = scene.rect_of(head_id("time", "same")) ?? ui.Rect.zero()
+        let count = scene.rect_of(strip_id().child("head").child("end").child("count")) ?? ui.Rect.zero()
+        let close = scene.rect_of(head_id("end", "close")) ?? ui.Rect.zero()
+        assert same.w > 0.0 && same.x + same.w < count.x && count.x + count.w < close.x && close.x + close.w <= 900.0 - PANEL_W
+        scene.close()
+    }
+}

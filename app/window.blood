@@ -114,7 +114,7 @@ fn shortcuts(mut v: ui.View<Msg>) {
     v.key(.Enter, shift, Msg.PlayAll)
     v.key(.Home, none, Msg.EndFrame { last: false })
     v.key(.End, none, Msg.EndFrame { last: true })
-    for (low, msg) in [(110u32, Msg.AddFrame { copies: true }), (98u32, Msg.AddFrame { copies: false }), (99u32, Msg.DeleteFrame)] {
+    for (low, msg) in [(110u32, Msg.AddFrame { copies: true }), (98u32, Msg.AddFrame { copies: false }), (99u32, Msg.DeleteFrame), (116u32, Msg.NewTag)] {
         v.key(letter(low), ui.Mods { opt: true }, msg.clone())
         v.key(letter(low - 32u32), ui.Mods { opt: true }, msg.clone())
     }

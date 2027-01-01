@@ -174,7 +174,7 @@ fn Session.run(mut s: Session, words: [str]) needs { std.sys.Fs, std.sys.Stdio }
         }
         _ => ()
     }
-    let known: Vec<str> = ["save", "export", "gif", "sheet", "info", "layer", "frame", "select", "transform", "resize", "trim", "crop", "flip", "fill", "draw", "palette", "undo", "redo"]
+    let known: Vec<str> = ["save", "export", "gif", "sheet", "info", "layer", "frame", "tag", "select", "transform", "resize", "trim", "crop", "flip", "fill", "draw", "palette", "undo", "redo"]
     if !known.contains(name) { fail pix.Refused { why: "Unknown command: ${words[0]}" } }
     s.must_be_loaded()?
     match name {

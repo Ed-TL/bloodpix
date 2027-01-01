@@ -898,6 +898,11 @@ fn Document.apply(mut d: Document, move action: Action, undo: bool) -> Action {
             d.revision += 1u64
             .Times { before: move before, after: move after }
         }
+        .Tags { held } => {
+            let other = std.mem.replace(mut d.tags, move held)
+            d.revision += 1u64
+            .Tags { held: move other }
+        }
         .Many { parts } => {
             let done = Vec.with_capacity<Action>(parts.len())
             if undo { parts.reverse() }

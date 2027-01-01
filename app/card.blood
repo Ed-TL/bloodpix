@@ -1,5 +1,5 @@
 /// The card over the side panel where something is tried out on the image: an adjustment of the colours or a new palette, or
-/// what a GIF, a sprite sheet, the tile grid or the onion skin is like. The canvas shows the result all the while, if it can.
+/// what a GIF, a sprite sheet, the tile grid, the onion skin or a tag is like. The canvas shows the result all the while, if it can.
 namespace bloodpix
 
 /// It covers the side panel from edge to edge, but nothing of the canvas.
@@ -27,6 +27,7 @@ fn App.card_key(a: App) -> str {
         .Gif => "gif"
         .Tiles => "tiles"
         .Onion => "onion"
+        .Tag { .. } => "tag"
         _ => "tune"
     }
 }
@@ -38,7 +39,7 @@ fn App.card_end_id(a: App) -> ui.Id { card_id(a.card_key()).child("buttons").chi
 pub fn App.is_trying(a: App) -> bool { a.dialog is .Tune { .. } | .Reduce { .. } }
 
 /// Whether any card is open. The pointer only moves the view then.
-pub fn App.has_card(a: App) -> bool { a.is_trying() || a.dialog is .Sheet | .Replace { .. } | .Tiles | .Onion | .Gif }
+pub fn App.has_card(a: App) -> bool { a.is_trying() || a.dialog is .Sheet | .Replace { .. } | .Tiles | .Onion | .Gif | .Tag { .. } }
 
 /// The card itself, as high as the window if it's `tall`. `buttons` go at its end, and the last of them has to be "apply".
 /// Enter does what `apply` says.
@@ -46,14 +47,18 @@ fn try_card(mut v: ui.View<Msg>, a: App, key: str, title: str, tall: bool, move 
     v.stack(key, ui.Box { style: v.style(ui.Style { overlay: true, blocks_input: true }), w: .Fill, h: .Fill }) { mut v =>
         v.key(.Escape, ui.Mods {}, Msg.CloseDialog)
         v.key(.Enter, ui.Mods {}, apply.clone())
-        // Everything is dimmed but the canvas, whose colours have to be seen as they are.
+        // Everything is dimmed but the canvas, whose colours have to be seen as they are, and the frames if the card is about them.
         v.col("rest", ui.Box { style: v.style(ui.Style { fade_enter: true, fade_exit: true }), w: .Fill, h: .Fill }) { mut v =>
             shade(mut v, "top", .Fill, .Fixed { pt: TOP_H })
             v.row("middle", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 shade(mut v, "tools", .Fixed { pt: TOOLS_W }, .Fill)
                 v.col("work", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                     try_canvas(mut v)
-                    if a.strip.open { shade(mut v, "timeline", .Fill, .Fixed { pt: a.strip_h() }) }
+                    if a.strip.open {
+                        let dim = if a.dialog is .Tag { .. } { STRIP_HEAD_H } else { a.strip_h() }
+                        shade(mut v, "timeline", .Fill, .Fixed { pt: dim })
+                        v.spacer("frames", .Fill, .Fixed { pt: a.strip_h() - dim })
+                    }
                 }
                 shade(mut v, "panel", .Fixed { pt: PANEL_W }, .Fill)
             }

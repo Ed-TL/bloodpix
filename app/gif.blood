@@ -70,13 +70,41 @@ fn App.gif_size_text(a: App) -> str {
 fn App.set_gif(mut a: App, how: pix.Giffing) {
     let tag: Option<u64> = if how.tag is .Some(i) && i < a.doc.tags.len() { .Some(i) } else { .None }
     a.giffing = pix.Giffing { tag, scale: std.num.clamp(how.scale, 1i64, a.doc.most_gif_scale()), once: how.once }
+    a.gif_last = a.gif_tag_now()
+}
+
+/// The tag that goes to the GIF, if it's only one.
+fn App.gif_tag_now(a: App) -> Option<pix.Tag> { if a.giffing.tag is .Some(i) && i < a.doc.tags.len() { .Some(a.doc.tags[i].clone()) } else { .None } }
+
+/// The tag that was chosen last, also if it has another number now: one that's all the same, or else one with its name. Its own
+/// number comes first. None if it's gone.
+fn App.same_gif_tag(a: App) -> Option<u64> {
+    let .Some(i) = a.giffing.tag else { return .None }
+    let .Some(last) = a.gif_last else { return .None }
+    let n = a.doc.tags.len()
+    if i < n && a.doc.tags[i] == last { return .Some(i) }
+    for k in 0u64..n { if a.doc.tags[k] == last { return .Some(k) } }
+    if i < n && a.doc.tags[i].name == last.name { return .Some(i) }
+    for k in 0u64..n { if a.doc.tags[k].name == last.name { return .Some(k) } }
+    .None
+}
+
+/// Whether the last GIF was of the same tag as this one, or of the whole animation too. Its frames can have changed since, but
+/// another tag with the same name isn't it.
+fn App.is_last_gif(a: App) -> bool {
+    let .Some(now) = a.gif_tag_now() else { return a.gif_tag is .None }
+    let .Some(last) = a.gif_tag else { return false }
+    if now == last { return true }
+    let same: u64 = 0
+    for t in a.doc.tags { if t.name == last.name { same += 1u64 } }
+    now.name == last.name && same == 1u64
 }
 
 /// The folder and the name that the dialog starts with: where the same frames went last, or else next to the image.
 fn App.gif_place(a: App) -> (str, str) {
     let near: Option<str> = if a.gif_path is .Some(p) { .Some(p.clone()) } else { a.png_path() }
     let dir = if near is .Some(p) { pix.folder(p) } else { "" }
-    if a.gif_path is .Some(p) && a.gif_tag == a.giffing.tag { return (dir, pix.base_name(p)) }
+    if a.gif_path is .Some(p) && a.is_last_gif() { return (dir, pix.base_name(p)) }
     let name = if a.png_path() is .Some(p) { pix.stem(pix.base_name(p)) } else { "animation" }
     (dir, if a.giffing.tag is .Some(i) { "${name}_${pix.file_part(a.doc.tags[i].name)}.gif" } else { "$name.gif" })
 }
@@ -84,7 +112,7 @@ fn App.gif_place(a: App) -> (str, str) {
 fn App.export_gif(mut a: App) needs { native.Dialogs, std.sys.Fs } {
     let (dir, name) = a.gif_place()
     // The same frames may replace their last GIF without asking.
-    let own: Option<str> = if a.gif_tag == a.giffing.tag { a.gif_path.clone() } else { .None }
+    let own: Option<str> = if a.is_last_gif() { a.gif_path.clone() } else { .None }
     let .Some(path) = a.ask_new(a.tr("Export the GIF"), dir, name, "gif", own, .ExportGif) else { return }
     try { a.export_gif_to(path)? } catch { t => a.say(a.words.trouble(t), true) }
 }
@@ -94,7 +122,7 @@ fn App.export_gif_to(mut a: App, path: str) needs { std.sys.Fs } fails { Trouble
     let gif = try { a.doc.to_gif(a.giffing)? } catch { e => fail Trouble { what: "The GIF wasn't exported.", why: e.why } }
     let _ = try { std.sys.Fs.write_atomic(path, gif.bytes)? } catch { _ => fail Trouble { what: "{} can't be written.", name: pix.base_name(path) } }
     a.gif_path = .Some(path.clone())
-    a.gif_tag = a.giffing.tag
+    a.gif_tag = a.gif_tag_now()
     let text = a.fill("Exported {}", [pix.base_name(path)])
     if !gif.notes.is_empty() { text = "$text." }
     for n in gif.notes { text = "$text ${a.tr(n)}" }

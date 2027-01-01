@@ -52,6 +52,19 @@ test "nothing else is written over a project" {
     }
 }
 
+test "a script tags frames, and makes a GIF of one tag" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
+        defer dir.close_quiet()
+        let s = Session.new(true, true)
+        assert play(mut s, dir, "new 4 4\nframe add\nfill red\nframe add\nfill blue\ntag list\ntag add 1 2 Run fast\ntag direction 0 pingpong\nsave \"DIRrun.bpix\"\ngif \"DIRrun.gif\" --tag \"Run fast\"")? == ""
+        assert std.sys.Fs.exists(dir.join("run.gif")?)?
+        let t = Session.new(true, true)
+        assert play(mut t, dir, "open \"DIRrun.bpix\"")? == "" && t.doc.tags == [pix.Tag { name: "Run fast", from: 1u64, to: 2u64, way: .PingPong }]
+        assert play(mut t, dir, "tag delete 0\ngif \"DIRb.gif\" --tag Run")? == "Script line 2: There is no tag called Run." && t.doc.tags.is_empty()
+    }
+}
+
 test "GIFs go to the files that were asked for" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?

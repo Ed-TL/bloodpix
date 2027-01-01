@@ -316,6 +316,7 @@ fn dialog_layer(mut v: ui.View<Msg>, a: App) {
         }
         .Tiles => tiles_card(mut v, a)
         .Onion => onion_card(mut v, a)
+        .Tag { at, tag } => tag_card(mut v, a, at, tag)
         .Unsaved { next } => unsaved_dialog(mut v, a, next)
         .Overwrite { path, .. } => overwrite_dialog(mut v, a, path)
         .Rescue { found } => rescue_dialog(mut v, a, found)
