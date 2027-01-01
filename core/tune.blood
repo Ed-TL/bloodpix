@@ -1,8 +1,8 @@
 /// Adjusting colours: brightness and contrast, or hue and saturation, where the results are the same as in vkpix, pixel by pixel.
-/// Or one colour in place of another.
+/// Or one colour in place of another, or an outline, which are tried out in the same way.
 namespace pix
 
-/// What to do to colours. Clear pixels always stay as they are.
+/// What to do to colours. Only an outline changes clear pixels.
 @derive(Copy, Eq, Show)
 pub enum Tune {
     /// Both from -100 to 100. Contrast moves each channel away from the middle, or closer to it. Alpha stays.
@@ -12,6 +12,8 @@ pub enum Tune {
     /// Puts `to` in place of `from`, and of each colour where no channel differs from it by more than `tolerance`, which is from
     /// 0 to 255. Alpha is one of the channels.
     Recolor { from: Color, to: Color, tolerance: i64 }
+    /// See `Outline`.
+    Outline { how: Outline }
 }
 
 pub fn Tune.numbers(t: Tune) -> (i64, i64) {
@@ -19,15 +21,17 @@ pub fn Tune.numbers(t: Tune) -> (i64, i64) {
         .Light { brightness, contrast } => (brightness, contrast)
         .Tint { hue, saturation } => (hue, saturation)
         .Recolor { tolerance, .. } => (tolerance, 0i64)
+        .Outline { how } => (how.width, 0i64)
     }
 }
 
-/// How far from 0 each of its numbers can be. A tolerance can't be below 0.
+/// How far from 0 each of its numbers can be. A tolerance can't be below 0, nor the width of an outline below 1.
 pub fn Tune.limits(t: Tune) -> (i64, i64) {
     match t {
         .Light { .. } => (100i64, 100i64)
         .Tint { .. } => (180i64, 100i64)
         .Recolor { .. } => (255i64, 0i64)
+        .Outline { .. } => (MAX_OUTLINE, 0i64)
     }
 }
 
@@ -40,6 +44,7 @@ pub fn Tune.with(t: Tune, one: i64, two: i64) -> Tune {
         .Light { .. } => .Light { brightness: a, contrast: b }
         .Tint { .. } => .Tint { hue: a, saturation: b }
         .Recolor { from, to, .. } => .Recolor { from, to, tolerance: std.num.max(a, 0i64) }
+        .Outline { how } => .Outline { how: Outline { width: std.num.max(a, 1i64), ..how } }
     }
 }
 
@@ -49,25 +54,37 @@ pub fn Tune.idle(t: Tune) -> Tune {
         .Light { .. } => .Light { brightness: 0, contrast: 0 }
         .Tint { .. } => .Tint { hue: 0, saturation: 0 }
         .Recolor { from, .. } => .Recolor { from, to: from, tolerance: 0 }
+        .Outline { how } => .Outline { how: Outline { width: 0, ..how } }
     }
 }
 
 pub fn Tune.is_idle(t: Tune) -> bool { t == t.idle() }
+
+/// How the image repeats for an outline, and nothing for the others. Two with the same can change the same pixels.
+fn Tune.reach(t: Tune) -> Option<Tiling> { if t is .Outline { how } { .Some(how.tiling) } else { .None } }
 
 pub fn Tune.label(t: Tune) -> str {
     match t {
         .Light { .. } => "Brightness and contrast"
         .Tint { .. } => "Hue and saturation"
         .Recolor { .. } => "Replace colour"
+        .Outline { .. } => "Outline"
     }
 }
 
-/// The pixels that a layer had in `area`, which is the box around those that can change.
-struct Before { area: Rect, image: Image }
+/// The pixels that a layer had in `area`, which is the box around those that can change. An outline has its steps there too.
+struct Before { area: Rect, image: Image, steps: Option<Steps> = .None }
 
 /// An adjustment that's under way in `area` of the layers at `places`. They show it, and `before` has what each of them had,
 /// once there's something to show. `shown` lags behind `wanted` until the next time the picture is drawn.
 struct Tuning { places: Vec<u64>, area: Rect, before: Vec<Before>, shown: Tune, wanted: Tune }
+
+/// Makes row `y` of what `b` was set aside of, as `t` has it.
+fn Before.make_row(b: Before, t: Tune, y: i64, mut to: [u32]) {
+    let from = b.image.index(0, y)
+    let row = b.image.px[from..from + b.area.w().to_u64()]
+    if t is .Outline { how } && b.steps is .Some(s) { outline_row(how, s.row(y), row, mut to) } else { tune_row(t, row, mut to) }
+}
 
 /// Does `t` to the pixels of `from`, eight at a time, and puts them in `to`, which is as long.
 fn tune_row(t: Tune, from: [u32], mut to: [u32]) {
@@ -113,6 +130,8 @@ fn tuned_pixels(t: Tune, p: simd<u32, 8>) -> simd<u32, 8> {
         .Light { brightness, contrast } => lit(p, (100 + contrast).to_f32() / 100.0f32, brightness.to_f32() * 255.0f32 / 100.0f32)
         .Tint { hue, saturation } => tinted(p, hue.to_f32(), (100 + saturation).to_f32() / 100.0f32)
         .Recolor { from, to, tolerance } => recolored(p, from.bits, if to.a() == 0u8 { 0u32 } else { to.bits }, tolerance.to_u8())
+        // This one goes by the pixels around each one.
+        .Outline { .. } => p
     }
 }
 
@@ -227,12 +246,8 @@ pub fn Document.untuned(d: Document, x: i64, y: i64) -> Option<Color> {
     let .Some(k) = d.tuning else { return .None }
     for i in 0u64..k.places.len() {
         let n = k.places.len() - 1u64 - i
-        let c = d.layers[k.places[n]].image.at(x, y)
         // What has changed is inside the box that was set aside.
-        if n < k.before.len() {
-            let a = k.before[n].area
-            if x >= a.x0 && y >= a.y0 && x < a.x1 && y < a.y1 { c = k.before[n].image.at(x - a.x0, y - a.y0) }
-        }
+        let c = if n < k.before.len() { d.had(k.places[n], k.before[n], x, y) } else { d.layers[k.places[n]].image.at(x, y) }
         if c.a() != 0u8 { return .Some(c) }
     }
     .None
@@ -255,27 +270,34 @@ pub fn Document.tune(mut d: Document, t: Tune) {
 fn Document.show_tune(mut d: Document) {
     if !(d.tuning is .Some(now) && now.shown != now.wanted) { return }
     let .Some(k) = std.mem.replace(mut d.tuning, .None) else { return }
+    // What was set aside goes back if that isn't the part that can change now.
+    if k.wanted.reach() != k.shown.reach() {
+        d.untry(mut k)
+        k.before.clear()
+    }
     let limited = !d.selection.is_empty()
     let row: Vec<u32> = []
     for n in 0u64..k.places.len() {
         let at = k.places[n]
         if n == k.before.len() {
-            // Clear pixels stay, so a layer with little on it needs little room.
-            let area = d.layers[at].image.used_in(k.area)
+            // Clear pixels stay, or those far from the others, so a layer with little on it needs little room.
+            let area = if k.wanted is .Outline { how } { how.area(d.layers[at].image.used(), d.w, d.h).common(k.area) } else { d.layers[at].image.used_in(k.area) }
             k.before.push(Before { area, image: d.layers[at].image.part(area) })
+        }
+        if k.wanted is .Outline { how } && !(k.before[n].steps is .Some(s) && s.suits(how)) {
+            k.before[n].steps = .Some(d.steps_for(at, k.before[n], how))
         }
         let a = k.before[n].area
         let wide = a.w().to_u64()
         if limited { row = Vec.filled<u32>(wide, 0u32) }
         for y in a.y0..a.y1 {
-            let from = k.before[n].image.index(0, y - a.y0)
             let to = d.layers[at].image.index(a.x0, y)
             if limited {
-                tune_row(k.wanted, k.before[n].image.px[from..from + wide], mut row)
+                k.before[n].make_row(k.wanted, y - a.y0, mut row)
                 let m = d.selection.index(a.x0, y)
                 for i in 0u64..wide { if d.selection.mask[m + i] != 0u8 { d.layers[at].image.px[to + i] = row[i] } }
             } else {
-                tune_row(k.wanted, k.before[n].image.px[from..from + wide], mut d.layers[at].image.px.slice_mut(to, to + wide))
+                k.before[n].make_row(k.wanted, y - a.y0, mut d.layers[at].image.px.slice_mut(to, to + wide))
             }
         }
     }
@@ -309,11 +331,16 @@ fn Document.trade_step(d: Document, at: u64, a: Rect, move old: Image) -> Option
 fn Document.cancel_tune(mut d: Document) {
     let .Some(k) = std.mem.replace(mut d.tuning, .None) else { return }
     d.drawing = false
+    d.untry(mut k)
+    d.changed(.Region { rect: k.area })
+}
+
+/// Gives the layers what was set aside of them.
+fn Document.untry(mut d: Document, mut k: Tuning) {
     for n in 0u64..k.before.len() {
         let a = k.before[n].area
         d.layers[k.places[n]].image.trade(a, mut k.before[n].image)
     }
-    d.changed(.Region { rect: k.area })
 }
 
 /// Trades the pixels in `area` of a layer for the held ones.

@@ -1,0 +1,207 @@
+/// Outlines: on the right pixels whatever the shape, as one undo step.
+namespace pix
+
+/// A layer's pixels as text, one row after another: `#` for red, `o` for blue, `.` for clear and `?` for anything else.
+fn rows_of(d: Document, at: u64) -> str {
+    let out = ""
+    for y in 0i64..d.h {
+        if y > 0 { out = "$out/" }
+        for x in 0i64..d.w { out = "$out${match d.layers[at].image.at(x, y) { c if c == RED => "#", c if c == BLUE => "o", c if c == CLEAR => ".", _ => "?" }}" }
+    }
+    out
+}
+
+/// An image of one layer with red where `rows` has `#`.
+fn drawn(rows: str) -> Document {
+    let parts: Vec<str> = []
+    for r in rows.split("/") { parts.push("$r") }
+    let d = Document.new(parts[0].len().to_i64(), parts.len().to_i64())
+    for y in 0u64..parts.len() { for x in 0u64..parts[y].len() { if parts[y].byte(x) == 35u8 { dot(mut d, x.to_i64(), y.to_i64(), RED) } } }
+    d.history = History {}
+    d.mark_saved()
+    d
+}
+
+/// What the image looks like with that outline.
+fn outlined(rows: str, how: Outline) -> str {
+    let d = drawn(rows)
+    let id = top_id(d)
+    assert d.begin_tune([id], .Outline { how })
+    d.end_stroke()
+    rows_of(d, 0u64)
+}
+
+const THIN: Outline = Outline { color: BLUE }
+
+test "some outlines that can be told by eye" {
+    let dot = "...../...../..#../...../....."
+    assert outlined(dot, THIN) == "...../..o../.o#o./..o../....."
+    assert outlined(dot, Outline { corners: true, ..THIN }) == "...../.ooo./.o#o./.ooo./....."
+    assert outlined(dot, Outline { width: 2, ..THIN }) == "..o../.ooo./oo#oo/.ooo./..o.."
+    assert outlined(dot, Outline { width: 2, corners: true, ..THIN }) == "ooooo/ooooo/oo#oo/ooooo/ooooo"
+    let box = "....../.####./.####./.####./......"
+    assert outlined(box, Outline { inside: true, ..THIN }) == "....../.oooo./.o##o./.oooo./......"
+    assert outlined(box, Outline { inside: true, width: 2, ..THIN }) == "....../.oooo./.oooo./.oooo./......"
+    // A clear one inside takes the edges away, and one outside does nothing.
+    assert outlined(box, Outline { color: Color { bits: 0x00123456u32 }, inside: true, ..THIN }) == "....../....../..##../....../......"
+    assert outlined(box, Outline { color: CLEAR, ..THIN }) == box
+    // A hole is outlined from within, and the corner of a shape that turns needs filling only from one side.
+    assert outlined("#####/#...#/#...#/#...#/#####", THIN) == "#####/#ooo#/#o.o#/#ooo#/#####"
+    assert outlined("####/####/##../##..", Outline { inside: true, ..THIN }) == "oooo/o#oo/oo../oo.."
+    assert outlined("####/####/####/##..", Outline { inside: true, ..THIN }) == "oooo/o##o/o#oo/oo.."
+}
+
+test "an outline goes over the edges only where the image repeats" {
+    let edge = "#..../...../....."
+    assert outlined(edge, THIN) == "#o.../o..../....."
+    assert outlined(edge, Outline { tiling: Tiling { across: true }, ..THIN }) == "#o..o/o..../....."
+    assert outlined(edge, Outline { tiling: Tiling { down: true }, ..THIN }) == "#o.../o..../o...."
+    assert outlined(edge, Outline { tiling: Tiling { across: true, down: true }, corners: true, ..THIN }) == "#o..o/oo..o/oo..o"
+    // A full image ends at its edges, unless it goes on from the opposite ones.
+    let full = "####/####/####"
+    assert outlined(full, Outline { inside: true, ..THIN }) == "oooo/o##o/oooo"
+    assert outlined(full, Outline { inside: true, tiling: Tiling { across: true }, ..THIN }) == "oooo/####/oooo"
+    assert outlined(full, Outline { inside: true, tiling: Tiling { across: true, down: true }, ..THIN }) == full
+    assert outlined(full, THIN) == full
+    // Also when it's thicker than the image is large.
+    assert outlined("#../...", Outline { width: 16, tiling: Tiling { across: true, down: true }, ..THIN }) == "#oo/ooo"
+}
+
+/// The same outline the slow way: every pixel is compared with all of those around it.
+fn slowly(d: Document, at: u64, o: Outline) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for y in 0i64..d.h { for x in 0i64..d.w {
+        let c = d.layers[at].image.at(x, y)
+        let near = false
+        for dy in -o.width..o.width + 1 { for dx in -o.width..o.width + 1 {
+            if !o.corners && dx.abs() + dy.abs() > o.width { continue }
+            // Far enough to the right and down to be above 0, on a copy that's the same.
+            let (px, py) = (if o.tiling.across { (x + dx + 100 * d.w) % d.w } else { x + dx }, if o.tiling.down { (y + dy + 100 * d.h) % d.h } else { y + dy })
+            if (d.layers[at].image.at(px, py).a() == 0u8) != (c.a() == 0u8) { near = true }
+        } }
+        let hit = near && (c.a() != 0u8) == o.inside && (d.selection.is_empty() || d.selection.has(x, y))
+        out.push(if hit { o.color.bits } else { c.bits })
+    } }
+    out
+}
+
+test "every kind of outline is the same as when it's made the slow way" {
+    let n: u32 = 7
+    let hits: u64 = 0
+    for turn in 0u64..36u64 {
+        // Some scattered pixels, half clear ones too, on images of different shapes.
+        let (w, h) = ([37i64, 5, 24, 1, 60, 18][turn % 6u64], [21i64, 40, 9, 33, 3, 18][turn % 6u64])
+        let d = Document.new(w, h)
+        d.begin_stroke("Edit")
+        let many = if turn % 4u64 == 3u64 { w * h * 3 } else { 1 + (w * h) / 40 }
+        for _ in 0i64..many {
+            n = n.wrapping_mul(1664525u32).wrapping_add(1013904223u32)
+            let (x, y) = ((n >> 8u32).to_i64() % w, (n >> 18u32).to_i64() % h)
+            d.paint(Run { y, x0: x, x1: x + 1 }, Color { bits: 0x00203040u32 | ((1u32 + (n >> 24u32) % 255u32) << 24u32) })
+        }
+        d.end_stroke()
+        if turn % 3u64 == 2u64 { d.select(boxed(w, h, pt(w / 4, h / 4), pt(w * 3 / 4, h * 3 / 4))) }
+        let id = top_id(d)
+        let clean = d.layers[0].image.px.clone()
+        let tiling = Tiling { across: turn % 2u64 == 1u64, down: turn % 5u64 > 2u64 }
+        // All of them one after another on the same image, as the card does it.
+        let color = if turn % 4u64 == 1u64 { Color.rgba(9u8, 80u8, 70u8, 60u8) } else { BLUE }
+        let hows: Vec<Outline> = []
+        for inside in [false, true] { for corners in [false, true] { for width in [5i64, 1, 16, 2] { hows.push(Outline { color, width, inside, corners, tiling }) } } }
+        let wants: Vec<Vec<u32>> = []
+        for how in hows { wants.push(slowly(d, 0u64, how)) }
+        assert d.begin_tune([id], .Outline { how: hows[0] })
+        for i in 0u64..hows.len() {
+            d.tune(.Outline { how: hows[i] })
+            let any = d.has_outline()
+            let _ = d.take_damage()
+            assert d.layers[0].image.px == wants[i] && any == (wants[i] != clean)
+            if any { hits += 1u64 }
+        }
+        d.cancel_stroke()
+        assert d.layers[0].image.px == clean && !d.is_drawing()
+    }
+    assert hits > 300u64
+}
+
+test "an outline is one undo step on the chosen layers, and only on the selected pixels" {
+    let d = Document.new(20, 16)
+    dot(mut d, 4, 4, RED)
+    let _ = d.add_layer()
+    dot(mut d, 7, 4, RED)
+    let _ = d.add_layer()
+    dot(mut d, 4, 9, RED)
+    d.select(boxed(20, 16, pt(0, 0), pt(7, 15)))
+    d.history = History {}
+    d.mark_saved()
+    let was = all_of(d)
+    let ids = ids_of(d, [0u64, 1u64])
+    assert !d.has_outline() && d.begin_tune(ids, .Outline { how: THIN })
+    // What's tried on the way leaves nothing behind.
+    for how in [Outline { width: 9, ..THIN }, Outline { inside: true, ..THIN }, Outline { color: LEAF, corners: true, ..THIN }, THIN] {
+        d.tune(.Outline { how })
+        assert d.has_outline()
+        let _ = d.take_damage()
+    }
+    assert !d.dirty()
+    d.end_stroke()
+    for (l, x, y, want) in [(0u64, 3i64, 4i64, BLUE), (0u64, 4, 4, RED), (0u64, 3, 3, CLEAR), (1u64, 6, 4, BLUE), (1u64, 7, 3, BLUE), (1u64, 8, 4, CLEAR), (1u64, 4, 3, CLEAR), (2u64, 4, 8, CLEAR)] {
+        assert d.layers[l].image.at(x, y) == want
+    }
+    assert d.history.undo.len() == 1u64 && d.history.undo_label() == .Some("Outline") && !d.has_outline()
+    assert_steps(mut d, was)
+}
+
+test "what's tried can change into something that reaches other pixels" {
+    let edge = "#..../...../....."
+    let d = drawn(edge)
+    let id = top_id(d)
+    assert d.begin_tune([id], light(-20, 0))
+    for (t, want) in [
+        (light(-50, 0), "?..../...../....."), (Tune.Outline { how: THIN }, "#o.../o..../....."),
+        (Tune.Outline { how: Outline { tiling: Tiling { across: true }, ..THIN } }, "#o..o/o..../....."),
+        (Tune.Outline { how: Outline { tiling: Tiling { down: true }, ..THIN } }, "#o.../o..../o...."), (Tune.Outline { how: THIN }, "#o.../o..../....."),
+        (swapped(RED, BLUE, 0), "o..../...../....."), (Tune.Outline { how: Outline { inside: true, ..THIN } }, "o..../...../....."),
+        (Tune.Outline { how: Outline { width: 2, ..THIN } }, "#oo../oo.../o...."),
+    ] {
+        d.tune(t)
+        let _ = d.take_damage()
+        assert rows_of(d, 0u64) == want
+    }
+    d.cancel_stroke()
+    assert rows_of(d, 0u64) == edge && !d.dirty()
+}
+
+test "an outline without any pixels to go on leaves no step" {
+    for (rows, how) in [(".../...", THIN), (".../...", Outline { inside: true, ..THIN }), ("###/###", THIN)] {
+        let d = drawn(rows)
+        let id = top_id(d)
+        assert d.begin_tune([id], .Outline { how }) && !d.has_outline()
+        d.end_stroke()
+        assert rows_of(d, 0u64) == rows && d.history.undo.is_empty() && !d.dirty() && !d.is_drawing()
+    }
+    // It's also so when the selected pixels are too far from the others, until it's thick enough.
+    let d = drawn("#......")
+    d.select(boxed(7, 1, pt(3, 0), pt(6, 0)))
+    let id = top_id(d)
+    assert d.begin_tune([id], .Outline { how: THIN })
+    for (width, want) in [(1i64, "#......"), (2, "#......"), (3, "#..o..."), (5, "#..ooo."), (1, "#......")] {
+        d.tune(.Outline { how: Outline { width, ..THIN } })
+        assert d.has_outline() == (width > 2)
+        let _ = d.take_damage()
+        assert rows_of(d, 0u64) == want
+    }
+    d.cancel_stroke()
+}
+
+test "the width stays from 1 to the thickest, and the step holds no more than what changed" {
+    let t = Tune.Outline { how: Outline { width: 3, corners: true, ..THIN } }
+    assert t.numbers() == (3i64, 0i64) && t.with(99, 5).numbers() == (MAX_OUTLINE, 0i64) && t.with(0, 0).numbers() == (1i64, 0i64) && t.with(-4, 0).numbers().0 == 1
+    assert !t.is_idle() && t.idle().is_idle() && t.with(3, 0) == t
+    let d = Document.new(300, 200)
+    dot(mut d, 150, 100, RED)
+    let id = top_id(d)
+    assert d.begin_tune([id], t)
+    d.end_stroke()
+    assert d.history.undo[1].bytes <= 64u64 + 7u64 * 7u64 * 4u64
+}

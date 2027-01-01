@@ -54,8 +54,18 @@ fn App.set_tune(mut a: App, asked: pix.Tune) {
     let (x, y) = asked.numbers()
     let tune = asked.with(x, y)
     let (one, two) = tune.numbers()
-    a.dialog = .Tune { tune, one: "$one", two: "$two" }
+    a.try_tune(tune, "$one", "$two")
+}
+
+/// Shows what `tune` does, and its numbers as these texts.
+fn App.try_tune(mut a: App, tune: pix.Tune, move one: str, move two: str) {
+    let was = a.outline_now()
+    a.dialog = .Tune { tune, one: move one, two: move two }
     a.doc.tune(tune)
+    let .Outline { how } = tune else { return }
+    // Its colour has no part in where it goes.
+    if was is .Some(o) && (pix.Outline { color: how.color, ..o }) == how { return }
+    a.outline_misses = !a.doc.has_outline()
 }
 
 /// The adjustment with another number in one place.
@@ -90,19 +100,20 @@ fn App.apply_tune(mut a: App) {
     if !a.is_tuning() { return }
     a.stop_gesture()
     a.doc.end_stroke()
+    if a.outline_now() is .Some(how) { a.outline = how }
     a.dialog = .Closed
 }
 
-/// Takes what was typed into a field. A number past the limit becomes the limit.
+/// Takes what was typed into a field. A number past the limit becomes the limit. Where 0 is no number to have, the last one
+/// counts until there's another.
 fn App.type_tune(mut a: App, part: NumberPart, move text: str) {
     let .Some(n) = tune_number(text) else { return }
-    let .Some(next) = a.tune_to(part, n) else { return }
-    let .Tune { one, two, .. } = a.dialog.clone() else { return }
+    let .Tune { tune, one, two } = a.dialog.clone() else { return }
+    let .Some(next) = (if n == 0 && tune is .Outline { .. } { Option<pix.Tune>.Some(tune) } else { a.tune_to(part, n) }) else { return }
     let (x, y) = next.numbers()
     let got = if part == .First { x } else { y }
-    let shown = if got == n { text.clone() } else { "$got" }
-    a.dialog = if part == .First { .Tune { tune: next, one: move shown, two: move two } } else { .Tune { tune: next, one: move one, two: move shown } }
-    a.doc.tune(next)
+    let shown = if got == n || n == 0 { text.clone() } else { "$got" }
+    if part == .First { a.try_tune(next, move shown, move two) } else { a.try_tune(next, move one, move shown) }
 }
 
 /// A whole number as it's typed, also below 0. Nothing yet, or only the sign, counts as 0. How large it is hardly matters

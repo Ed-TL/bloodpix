@@ -138,7 +138,11 @@ pub struct App {
     reduce: pix.Reduce = pix.Reduce {}
     /// The card for replacing a colour edits the new one, not the old one.
     recolor_new: bool = false
-    /// What the picker had before that card used it.
+    /// What the last outline was like, which is where the next one starts from, and whether the one on the card has no pixels
+    /// to go on.
+    outline: pix.Outline = pix.Outline {}
+    outline_misses: bool = false
+    /// What the picker had before one of these cards used it.
     panel_hsv: pix.Hsv = pix.Hsv { h: 0.0, s: 0.0, v: 0.0 }
     /// The number fields of the open dialog: what's selected in them, and their own undo. The dialog has the text.
     numbers: NumberFields = NumberFields {}
@@ -322,12 +326,15 @@ pub enum Msg {
     Resize
     Preset { side: i64 }
     Create
-    /// Opens the card for adjusting the colours, or for replacing one, with a `tune` that changes nothing yet.
+    /// Opens the card for adjusting the colours, for replacing one or for an outline. Only the last of these changes something
+    /// right away.
     OpenTune { tune: pix.Tune }
     /// One of its sliders is dragged there, or let go once `done`.
     SlideTune { part: NumberPart, value: i64, done: bool }
     StepTune { part: NumberPart, by: i64 }
     ResetTune
+    SetOutlineSide { inside: bool }
+    SetOutlineCorners { on: bool }
     ApplyTune
     /// Opens the card for generating a palette.
     OpenReduce
@@ -455,7 +462,7 @@ pub fn App.grabs(a: App) -> bool {
     if a.panning || a.space || a.tools.is_moving() { return true }
     let .Some((x, y)) = a.pointer else { return false }
     // The pointer only moves the view then, unless a click takes a colour.
-    if a.has_card() { return !a.is_recoloring() }
+    if a.has_card() { return !a.is_coloring() }
     if a.tools.active() || a.grip() is .Some(_) { return false }
     let p = a.pixel(x, y)
     let s = a.doc.selection.area
@@ -506,7 +513,7 @@ pub fn App.look(a: App) -> pix.Look {
     if a.pointer is .Some((x, y)) && !a.grabs() && a.hot_axis() is .None {
         let at = a.point(x, y)
         let one = pix.Brush { size: 1 }
-        cursor = match if a.is_recoloring() { pix.Tool.Picker } else { a.tool_now() } {
+        cursor = match if a.is_coloring() { pix.Tool.Picker } else { a.tool_now() } {
             .Pencil | .Line => .Some(pix.Cursor { at, brush: a.tools.brush, tint: .Some(a.tools.fg), mirrored: true })
             .Shape => .Some(pix.Cursor { at, brush: if a.tools.filled { one } else { a.tools.brush }, tint: .Some(a.tools.fg), mirrored: true })
             .Eraser => .Some(pix.Cursor { at, brush: a.tools.brush, tint: .None, mirrored: true })
@@ -524,8 +531,9 @@ pub fn App.look(a: App) -> pix.Look {
     pix.Look { pose: a.view.at, scale: a.scale, grid: a.grid, tiles: if a.show_tiles { .Some(a.tiles) } else { .None }, cursor, march: a.march, frame, axes, tiling: a.tools.tiling, home: a.tools.home }
 }
 
-/// The colour that the colour panel edits, or its controls on the card for replacing a colour.
+/// The colour that the colour panel edits, or its controls on a card.
 pub fn App.color(a: App) -> pix.Color {
+    if a.outline_now() is .Some(how) { return how.color }
     if a.dialog is .Tune { tune: .Recolor { from, to, .. }, .. } { return if a.recolor_new { to } else { from } }
     if a.second { a.tools.bg } else { a.tools.fg }
 }
@@ -538,7 +546,7 @@ fn App.set_color(mut a: App, c: pix.Color) {
 /// Takes a colour from the field of shades or from a strip. On the card, these give the keyboard back to the number.
 fn App.mix_color(mut a: App, c: pix.Color) {
     a.set_color(c)
-    if a.is_recoloring() { a.numbers_ready = false }
+    if a.is_coloring() { a.numbers_ready = false }
 }
 
 /// Follows a colour that changed somewhere else, and keeps the hue where the colour has none.
@@ -686,7 +694,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         return
     }
     let had_card = a.has_card()
-    let recolored = a.is_recoloring()
+    let colored = a.is_coloring()
     let wakes = !(msg is .TipDue | .NoticeOver | .Sized | .March | .CopyDue)
     if wakes { a.input_ns = a.now_ns }
     match move msg {
@@ -701,7 +709,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Up { button, x, y, mods } => {
             a.release(button, x.to_f64() * a.scale, y.to_f64() * a.scale, mods)
             if a.is_trying() { a.numbers_ready = false }
-            if a.take_click() is .Some(p) { if a.sheet.open { a.pick_frame(p) } else if a.is_recoloring() { a.pick_recolor(p) } }
+            if a.take_click() is .Some(p) { if a.sheet.open { a.pick_frame(p) } else if a.is_coloring() { a.pick_recolor(p) } }
         }
         .Stop => a.stop_gesture()
         .Leave => {
@@ -775,7 +783,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
 
         .SwapColors => a.tools.swap_colors()
         .EditSecond { second } => {
-            if a.is_recoloring() {
+            if a.is_coloring() {
                 a.recolor_new = second
                 a.numbers_ready = false
             } else {
@@ -807,7 +815,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .TakeSwatch { index, second } => {
             if index < a.doc.palette.len() {
                 let c = a.doc.palette[index]
-                if a.is_recoloring() {
+                if a.is_coloring() {
                     a.take_recolor(c)
                 } else {
                     if second { a.tools.bg = c } else { a.tools.fg = c }
@@ -976,6 +984,8 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .SlideTune { part, value, done } => a.slide_tune(part, value, done)
         .StepTune { part, by } => a.step_tune(part, by)
         .ResetTune => a.reset_tune()
+        .SetOutlineSide { inside } => { if a.outline_now() is .Some(how) { a.set_outline(pix.Outline { inside, ..how }) } }
+        .SetOutlineCorners { on } => { if a.outline_now() is .Some(how) { a.set_outline(pix.Outline { corners: on, ..how }) } }
         .AtNumber { part } => a.numbers_at = part
         .BackToNumber => a.numbers_ready = false
         .GoRound { back } => {
@@ -1135,7 +1145,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         a.in_field = false
     }
     // The picker goes back to the panel with the hue that it had there.
-    if recolored && !a.is_recoloring() { a.hsv = a.panel_hsv }
+    if colored && !a.is_coloring() { a.hsv = a.panel_hsv }
     a.fill_numbers()
     if a.dialog.has_numbers() && !a.numbers_ready {
         match a.numbers_at {
@@ -1190,7 +1200,7 @@ fn fill_field(mut f: ui.TextField, text: str) {
 }
 
 fn App.edit_number(mut a: App, part: NumberPart, change: ui.FieldChange) {
-    let kind: NumberKind = match a.dialog { .Tune { tune: .Recolor { .. }, .. } | .Reduce { .. } => .Count, .Tune { .. } => .Signed, _ => .Any }
+    let kind: NumberKind = match a.dialog { .Tune { tune: .Recolor { .. } | .Outline { .. }, .. } | .Reduce { .. } => .Count, .Tune { .. } => .Signed, _ => .Any }
     let text = match part {
         .First => edited(mut a.numbers.first, change, kind)
         .Second => edited(mut a.numbers.second, change, kind)

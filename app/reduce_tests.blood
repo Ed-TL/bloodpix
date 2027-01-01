@@ -125,7 +125,7 @@ test "closing the window while a palette is tried out drops only the palette" {
 }
 
 /// The cards where something is tried out.
-fn cards() -> Vec<Msg> { [.OpenReduce, .OpenTune { tune: .Light { brightness: 60, contrast: 0 } }, .OpenTune { tune: .Recolor { from: pix.WHITE, to: pix.BLACK, tolerance: 200 } }] }
+fn cards() -> Vec<Msg> { [.OpenReduce, .OpenTune { tune: .Light { brightness: 60, contrast: 0 } }, .OpenTune { tune: .Recolor { from: pix.WHITE, to: pix.BLACK, tolerance: 200 } }, .OpenTune { tune: .Outline { how: pix.Outline { color: pix.WHITE, inside: true } } }] }
 
 test "a card goes away when what it tries is undone" {
     for card in cards() {

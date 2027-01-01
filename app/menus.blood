@@ -119,6 +119,7 @@ fn english_groups(a: App) -> Vec<Vec<MenuItem>> {
                 MenuItem { label: "Brightness and contrast…", msg: .OpenTune { tune: .Light { brightness: 0, contrast: 0 } } },
                 MenuItem { label: "Hue and saturation…", msg: .OpenTune { tune: .Tint { hue: 0, saturation: 0 } } },
                 MenuItem { label: "Replace colour…", msg: .OpenTune { tune: .Recolor { from: a.tools.fg, to: a.tools.fg, tolerance: 0 } } },
+                MenuItem { label: "Outline…", msg: .OpenTune { tune: a.next_outline() } },
             ],
             [
                 MenuItem { label: "Generate palette…", msg: .OpenReduce },
@@ -298,6 +299,7 @@ fn dialog_layer(mut v: ui.View<Msg>, a: App) {
         .Canvas { w, h, at } => canvas_dialog(mut v, a, w, h, at)
         .Sprite { w, h, .. } => sprite_dialog(mut v, a, w, h)
         .Tune { tune: .Recolor { from, to, tolerance }, .. } => recolor_card(mut v, a, from, to, tolerance)
+        .Tune { tune: .Outline { how }, .. } => outline_card(mut v, a, how)
         .Tune { tune, .. } => tune_card(mut v, a, tune)
         .Reduce { how, .. } => reduce_card(mut v, a, how)
         .Sheet => sheet_card(mut v, a)

@@ -1,0 +1,305 @@
+/// The card for an outline, by the messages the window sends and with the mouse and the keyboard.
+namespace bloodpix
+
+/// What the card does: the colour, the field's text and the width, and where the line goes.
+fn outlining_now(a: App) -> str {
+    let .Tune { tune: .Outline { how }, one, .. } = a.dialog else { return "" }
+    "${how.color.to_hex()} $one = ${how.width} ${if how.inside { "inside" } else { "outside" }}${if how.corners { " filled" } else { "" }}"
+}
+
+fn open_outline(mut a: App) {
+    send(mut a, .OpenMenu { menu: .Image })
+    send(mut a, .Pick { group: 2u64, item: 3u64 })
+}
+
+fn note(a: App) -> str { a.outline_note(a.outline_now() ?? pix.Outline {}) }
+
+test "an outline shows right away, and the next one starts from the same settings" {
+    let a = with_two()
+    a.tools.fg = SKY
+    open_outline(mut a)
+    assert outlining_now(a) == "40a0e0 1 = 1 outside" && a.is_trying() && a.is_coloring() && !a.is_recoloring()
+    for (x, want) in [(1i64, pix.CLEAR), (2, SKY), (3, ROSE), (4, SKY), (5, pix.CLEAR), (8, SKY), (9, MOSS)] { assert pixel_now(mut a, x) == want }
+    assert a.doc.pixel(2, 3) == pix.CLEAR && !a.doc.dirty()
+    send(mut a, .SetOutlineCorners { on: true })
+    send(mut a, .StepTune { part: .First, by: 1 })
+    assert outlining_now(a) == "40a0e0 2 = 2 outside filled" && pixel_now(mut a, 5) == SKY && a.doc.pixel(1, 2) == SKY
+    send(mut a, .ApplyTune)
+    assert a.dialog is .Closed && a.doc.pixel(1, 2) == SKY && a.doc.pixel(3, 4) == ROSE && a.doc.history.undo.len() == 1u64 && a.doc.history.undo_label() == .Some("Outline")
+    send(mut a, .Undo)
+    assert a.doc.pixel(1, 2) == pix.CLEAR && !a.doc.dirty()
+
+    // The colour is always the foreground colour. What's cancelled isn't remembered.
+    a.tools.fg = pix.WHITE
+    open_outline(mut a)
+    assert outlining_now(a) == "ffffff 2 = 2 outside filled"
+    send(mut a, .SetOutlineSide { inside: true })
+    send(mut a, .SetOutlineCorners { on: false })
+    send(mut a, .SlideTune { part: .First, value: 9, done: true })
+    assert outlining_now(a) == "ffffff 9 = 9 inside" && pixel_now(mut a, 3) == pix.WHITE && pixel_now(mut a, 2) == pix.CLEAR
+    send(mut a, .CloseDialog)
+    assert pixel_now(mut a, 3) == ROSE && !a.doc.dirty()
+    open_outline(mut a)
+    assert outlining_now(a) == "ffffff 2 = 2 outside filled"
+}
+
+test "a typed thickness stays inside the limits, and nothing typed leaves the last one" {
+    let a = with_two()
+    open_outline(mut a)
+    for (text, want) in [("5", "5 = 5"), ("", " = 5"), ("0", "0 = 5"), ("03", "03 = 3"), ("16", "16 = 16"), ("17", "16 = 16"), ("99999999999999999999", "16 = 16"), ("1", "1 = 1")] {
+        a.type_tune(.First, text.clone())
+        assert outlining_now(a) == "000000 $want outside"
+    }
+    send(mut a, .StepTune { part: .First, by: -10 })
+    assert outlining_now(a) == "000000 1 = 1 outside"
+    send(mut a, .StepTune { part: .First, by: 100 })
+    assert outlining_now(a) == "000000 16 = 16 outside"
+    a.type_tune(.First, "")
+    send(mut a, .ApplyTune)
+    assert a.doc.pixel(3, 20) == pix.BLACK && a.doc.pixel(3, 21) == pix.CLEAR && a.outline.width == 16
+}
+
+test "the colour controls and a click on the image choose the outline's colour" {
+    let a = with_two()
+    send(mut a, .EditSecond { second: true })
+    send(mut a, .SetHue { h: 0.25 })
+    let was = a.hsv
+    open_outline(mut a)
+    send(mut a, .SetHex { text: "e06040" })
+    assert outlining_now(a) == "e06040 1 = 1 outside" && a.color() == ROSE && pixel_now(mut a, 2) == ROSE
+    send(mut a, .HexDone { leave: false })
+    a.doc.palette[2] = SKY
+    send(mut a, .TakeSwatch { index: 2u64, second: false })
+    assert outlining_now(a) == "40a0e0 1 = 1 outside" && pixel_now(mut a, 2) == SKY
+    send(mut a, .SetSv { s: 0.0, v: 0.0 })
+    send(mut a, .SetHue { h: 0.75 })
+    assert outlining_now(a) == "000000 1 = 1 outside"
+    tap(mut a, 9, 4)
+    assert outlining_now(a) == "508030 1 = 1 outside" && pixel_now(mut a, 2) == MOSS
+    // Where nothing is there's nothing to take, and a drag only moves the view.
+    tap(mut a, 20, 20)
+    assert outlining_now(a) == "508030 1 = 1 outside" && a.notice is .Some(n) && !n.bad && n.text == "There's no colour there to take."
+    tap(mut a, -3, 4)
+    let view = a.view
+    drag(mut a, .Middle, (3, 4), (9, 4), NONE)
+    assert outlining_now(a) == "508030 1 = 1 outside" && a.view != view
+    send(mut a, .EditSecond { second: false })
+    send(mut a, .CloseDialog)
+    assert a.second && a.tools.fg == pix.BLACK && a.tools.bg == pix.WHITE && a.hsv == was && a.hex is .None && pixel_now(mut a, 2) == pix.CLEAR
+    // These change nothing once the card is gone.
+    for msg in [Msg.SetOutlineSide { inside: true }, Msg.SetOutlineCorners { on: true }] { send(mut a, msg.clone()) }
+    assert a.dialog is .Closed && !a.doc.is_drawing() && a.outline == pix.Outline {}
+}
+
+test "the card says what changes, or why nothing does" {
+    let a = with_shades()
+    a.tools.fg = pix.BLACK
+    open_outline(mut a)
+    assert note(a) == "Nothing changes. Outside, the line goes on clear pixels around what's drawn."
+    send(mut a, .SetOutlineSide { inside: true })
+    assert note(a) == "Changes the active layer." && pixel_now(mut a, 0) == pix.BLACK && pixel_now(mut a, 1) != pix.BLACK
+    // Another colour tells nothing new.
+    send(mut a, .SetHex { text: "ffffff" })
+    send(mut a, .HexDone { leave: false })
+    assert note(a) == "Changes the active layer."
+    send(mut a, .CloseDialog)
+    send(mut a, .AddLayer)
+    open_outline(mut a)
+    assert note(a) == "Nothing changes. Outside, the line goes on clear pixels around what's drawn."
+    send(mut a, .SetOutlineSide { inside: true })
+    assert note(a) == "Nothing changes, as there's nothing here to outline."
+    send(mut a, .CloseDialog)
+
+    // A thicker one can reach the selected pixels.
+    let b = with_two()
+    b.doc.select(pix.Selection.from_runs([pix.Run { y: 4, x0: 12, x1: 20 }], 40, 30))
+    open_outline(mut b)
+    assert note(b) == "Nothing changes. Outside, the line goes on clear pixels around what's drawn."
+    send(mut b, .StepTune { part: .First, by: 2 })
+    assert note(b) == "Changes the selected pixels of the active layer." && pixel_now(mut b, 12) == pix.BLACK && pixel_now(mut b, 11) == pix.CLEAR
+    b.type_tune(.First, "2")
+    assert note(b) == "Nothing changes. Outside, the line goes on clear pixels around what's drawn."
+    send(mut b, .CloseDialog)
+    send(mut b, .LockLayer { id: b.doc.layers[0].id, locked: true })
+    open_outline(mut b)
+    assert b.dialog is .Closed && b.notice is .Some(n) && n.bad && n.text == "Layer 1 is locked, so it can't be changed."
+}
+
+test "the outline goes over the image's edges while it's tiled, and isn't held back by locked transparency" {
+    let a = with_two()
+    a.tools.fg = ROSE
+    drag(mut a, .Left, (0, 10), (0, 10), NONE)
+    a.tools.fg = pix.BLACK
+    a.tools.lock_alpha = true
+    open_outline(mut a)
+    send(mut a, .ApplyTune)
+    assert a.doc.pixel(1, 10) == pix.BLACK && a.doc.pixel(39, 10) == pix.CLEAR
+    send(mut a, .Undo)
+    send(mut a, .ToggleTiling { across: true })
+    open_outline(mut a)
+    send(mut a, .ApplyTune)
+    assert a.doc.pixel(1, 10) == pix.BLACK && a.doc.pixel(39, 10) == pix.BLACK && a.doc.pixel(38, 10) == pix.CLEAR
+}
+
+fn outline_part(row: str, name: str) -> ui.Id { card_id("outline").child(row).child(name) }
+
+/// The button for outside or inside.
+fn side_id(i: u64) -> ui.Id { outline_part("where", "sides").index(i).child("hit") }
+
+test "an outline is drawn with the mouse and the keyboard" {
+    let a = with_two()
+    let scene = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
+    let sh = ui.FakeShell {}
+    let field = card_field_id("outline", .First)
+    let corners = outline_part("where", "corners").child("action")
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    wait(mut scene, mut a, mut sh, 1u64)
+    click(mut scene, mut a, mut sh, ui.key("window").child("frame").child("top").child("menus").child("Image"))
+    click(mut scene, mut a, mut sh, ui.key("window").child("menu").child("frame").child("list").child("item").index(35u64).child("hit"))
+    assert outlining_now(a) == "000000 1 = 1 outside"
+    wait(mut scene, mut a, mut sh, 2u64)
+    assert scene.focused() == field
+
+    // Each control does its thing, and the number has the keyboard after it.
+    click(mut scene, mut a, mut sh, side_id(1u64))
+    assert outlining_now(a) == "000000 1 = 1 inside" && scene.focused() == field
+    click(mut scene, mut a, mut sh, side_id(0u64))
+    assert outlining_now(a) == "000000 1 = 1 outside" && scene.focused() == field
+    click(mut scene, mut a, mut sh, corners)
+    assert outlining_now(a) == "000000 1 = 1 outside filled" && scene.focused() == field
+    type_in(mut scene, mut a, mut sh, "-")
+    type_in(mut scene, mut a, mut sh, "3")
+    assert outlining_now(a) == "000000 3 = 3 outside filled"
+    scene.input_with(mut a, .Key { key: .Backspace }, paint, act)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    assert outlining_now(a) == "000000  = 3 outside filled"
+    type_in(mut scene, mut a, mut sh, "99")
+    assert outlining_now(a) == "000000 16 = 16 outside filled"
+    for (key, want) in [(ui.KeyIn.Down, 15i64), (ui.KeyIn.Up, 16i64)] {
+        scene.input_with(mut a, .Key { key }, paint, act)
+        assert outlining_now(a) == "000000 $want = $want outside filled"
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    }
+    drag_on(mut scene, mut a, mut sh, outline_part("first", "slider").child("hit"), (0.2, 0.5), (1.2, 0.5))
+    assert outlining_now(a) == "000000 16 = 16 outside filled" && scene.focused() == field
+    drag_on(mut scene, mut a, mut sh, outline_part("first", "slider").child("hit"), (0.9, 0.5), (-0.2, 0.5))
+    assert outlining_now(a) == "000000 1 = 1 outside filled" && scene.focused() == field
+    drag_on(mut scene, mut a, mut sh, outline_part("picker", "hues"), (0.2, 0.5), (0.5, 0.5))
+    drag_on(mut scene, mut a, mut sh, outline_part("picker", "shades"), (0.3, 0.3), (1.2, -0.2))
+    assert outlining_now(a) == "00ffff 1 = 1 outside filled" && scene.focused() == field
+    drag_on(mut scene, mut a, mut sh, outline_part("picker", "alphas"), (0.9, 0.5), (-0.1, 0.5))
+    assert a.color().a() == 0u8 && pixel_now(mut a, 2) == pix.CLEAR
+    drag_on(mut scene, mut a, mut sh, outline_part("picker", "alphas"), (0.1, 0.5), (1.1, 0.5))
+    assert outlining_now(a) == "00ffff 1 = 1 outside filled" && scene.focused() == field
+    let r = scene.rect_of(card_id("outline").child("colours")) ?? ui.Rect.zero()
+    assert r.h == 3.0 * SMALL_STEP
+    let (x, y) = (r.x + 3.5 * SMALL_STEP, r.y + 1.5 * SMALL_STEP)
+    scene.input_with(mut a, .Move { x, y }, paint, act)
+    scene.input_with(mut a, .Down { x, y }, paint, act)
+    scene.input_with(mut a, .Up { x, y }, paint, act)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    assert a.color() == a.doc.palette[13] && scene.focused() == field
+    let (px, py) = middle_of(a, 9, 4)
+    scene.input_with(mut a, .Move { x: TOOLS_W + px, y: TOP_H + py }, paint, act)
+    scene.input_with(mut a, .Down { x: TOOLS_W + px, y: TOP_H + py }, paint, act)
+    scene.input_with(mut a, .Up { x: TOOLS_W + px, y: TOP_H + py }, paint, act)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    assert outlining_now(a) == "508030 1 = 1 outside filled" && scene.focused() == field
+
+    // Tab goes through everything and around.
+    let hex = outline_part("picker", "colour").child("hex")
+    let (shades, hues, alphas) = (outline_part("picker", "shades"), outline_part("picker", "hues"), outline_part("picker", "alphas"))
+    let swatches = card_id("outline").child("colours").child("all").child("hit")
+    for want in [outline_part("first", "slider").child("hit"), side_id(0u64), side_id(1u64), corners, hex, shades, hues, alphas, swatches, outline_part("buttons", "cancel"), outline_part("buttons", "apply"), field] {
+        tab(mut scene, mut a, mut sh)
+        assert scene.focused() == want
+    }
+    scene.input_with(mut a, .Key { key: .Tab, mods: ui.Mods { shift: true } }, paint, act)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    assert scene.focused() == outline_part("buttons", "apply")
+
+    // Enter applies straight from the hex value.
+    click(mut scene, mut a, mut sh, hex)
+    for _ in 0i64..9 { scene.input_with(mut a, .Key { key: .Backspace }, paint, act) }
+    for _ in 0i64..9 { scene.input_with(mut a, .Key { key: .Delete }, paint, act) }
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    type_in(mut scene, mut a, mut sh, "40a0e0")
+    assert outlining_now(a) == "40a0e0 1 = 1 outside filled" && scene.focused() == hex
+    scene.input_with(mut a, .Key { key: .Enter }, paint, act)
+    assert a.dialog is .Closed && a.doc.pixel(2, 3) == SKY && a.doc.pixel(3, 4) == ROSE && a.doc.history.undo.len() == 1u64
+    wait(mut scene, mut a, mut sh, 3u64)
+    assert scene.focused() == canvas_id() && !a.is_typing() && a.hex is .None && a.color() == pix.BLACK
+
+    // And Escape gives it up.
+    ui.dispatch_with(mut scene, mut a, .OpenTune { tune: a.next_outline() }, paint, act)
+    wait(mut scene, mut a, mut sh, 4u64)
+    assert a.is_trying()
+    scene.input_with(mut a, .Key { key: .Escape }, paint, act)
+    assert a.dialog is .Closed && !a.doc.is_drawing() && a.doc.history.undo.len() == 1u64
+    wait(mut scene, mut a, mut sh, 5u64)
+    assert scene.focused() == canvas_id()
+    scene.close()
+}
+
+test "a card that closes while its colour is being dragged leaves the panel's colours alone" {
+    for card in [recolor(), .OpenTune { tune: .Outline { how: pix.Outline { color: ROSE } } }] { for part in ["hues", "shades", "alphas"] { for redrawn in [false, true] {
+        let a = with_two()
+        a.tools.fg = MOSS
+        let scene = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
+        let sh = ui.FakeShell {}
+        wait(mut scene, mut a, mut sh, 1u64)
+        let was = a.hsv
+        ui.dispatch_with(mut scene, mut a, card.clone(), paint, act)
+        wait(mut scene, mut a, mut sh, 2u64)
+        let r = scene.rect_of(card_id(a.card_key()).child("picker").child(part)) ?? ui.Rect.zero()
+        assert r.w > 0.0
+        scene.input_with(mut a, .Move { x: r.x + 40.0, y: r.y + 6.0 }, paint, act)
+        scene.input_with(mut a, .Down { x: r.x + 40.0, y: r.y + 6.0 }, paint, act)
+        scene.input_with(mut a, .Move { x: r.x + 80.0, y: r.y + 6.0 }, paint, act)
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+        scene.input_with(mut a, .Key { key: .Escape }, paint, act)
+        assert a.dialog is .Closed
+        if redrawn { let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint) }
+        scene.input_with(mut a, .Move { x: r.x + 120.0, y: r.y + 6.0 }, paint, act)
+        if redrawn { let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint) }
+        scene.input_with(mut a, .Up { x: r.x + 120.0, y: r.y + 6.0 }, paint, act)
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+        assert a.tools.fg == MOSS && a.hsv == was && !a.is_typing()
+        scene.close()
+    } } }
+}
+
+test "the outline's card fits in the smallest window with the longest notes, in both languages" {
+    for finnish in [false, true] { for misses in [false, true] {
+        let a = layered(3u64, 1u64)
+        if finnish { a = in_finnish(move a) }
+        a.doc.palette.clear()
+        for i in 0u32..256u32 { a.doc.palette.push(pix.Color { bits: 0xff000000u32 | (i * 0x10203u32) }) }
+        a.doc.select(pix.Selection.whole(40, 30))
+        for index in [0u64, 2u64] { send(mut a, .ToggleLayer { index }) }
+        send(mut a, .LockLayer { id: a.doc.layers[0].id, locked: true })
+        send(mut a, .LockLayer { id: a.doc.layers[2].id, locked: true })
+        let scene = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
+        let sh = ui.FakeShell {}
+        wait(mut scene, mut a, mut sh, 1u64)
+        ui.dispatch_with(mut scene, mut a, .OpenTune { tune: a.next_outline() }, paint, act)
+        a.outline_misses = misses
+        ui.dispatch_with(mut scene, mut a, .BackToNumber, paint, act)
+        wait(mut scene, mut a, mut sh, 2u64)
+        let card = scene.rect_of(card_id("outline")) ?? ui.Rect.zero()
+        assert card.w == CARD_W && card.h > 300.0 && card.y + card.h <= 640.0
+        // The parts are all there, one under the other.
+        let below = card.y + CARD_PAD
+        for part in ["head", "first", "where", "picker", "colours", "note", "buttons"] {
+            let r = scene.rect_of(card_id("outline").child(part)) ?? ui.Rect.zero()
+            assert r.h > 0.0 && r.y >= below && r.x >= card.x + CARD_PAD && r.x + r.w <= card.x + CARD_W - CARD_PAD + 0.01
+            below = r.y + r.h
+        }
+        assert below <= card.y + card.h
+        for id in [side_id(0u64), side_id(1u64), outline_part("where", "corners"), outline_part("picker", "colour").child("hex"), outline_part("buttons", "apply")] {
+            let r = scene.rect_of(id) ?? ui.Rect.zero()
+            assert r.w > 0.0 && r.h > 0.0 && r.x + r.w <= card.x + CARD_W - CARD_PAD + 0.01
+        }
+        scene.close()
+    } }
+}

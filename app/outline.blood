@@ -1,0 +1,55 @@
+/// Drawing an outline around what's on the layers: what its card shows, and what the controls do. Like replacing a colour, it's
+/// one of the adjustments for the document and the dialog, and the card has the colour panel's controls.
+namespace bloodpix
+
+/// The shades are lower here still, as this card has more on it.
+const LOW_FIELD_H: f32 = 84.0
+
+fn outline_card(mut v: ui.View<Msg>, a: App, how: pix.Outline) {
+    try_card(mut v, "outline", a.tr("Outline"), false, Msg.ApplyTune, { mut v =>
+        let s = Scale { value: how.width, low: 1, high: pix.MAX_OUTLINE }
+        number_row(mut v, "first", a.tr("Thickness"), s, a.numbers.first, .First, true, { value, done => Msg.SlideTune { part: .First, value, done } }, { by => Msg.StepTune { part: .First, by } })
+        v.col("where", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            v.row("sides", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                choice_button(mut v, 0u64, a.tr("Outside"), !how.inside, Msg.SetOutlineSide { inside: false })
+                choice_button(mut v, 1u64, a.tr("Inside"), how.inside, Msg.SetOutlineSide { inside: true })
+            }
+            ui.kit.checkbox(mut v, "corners", a.tr("Fill the corners"), if how.corners { .Checked } else { .Unchecked }, Msg.SetOutlineCorners { on: !how.corners }, DARK)
+        }
+        v.col("picker", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            v.row("colour", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                v.text_box("label", a.tr("Colour"), .Fill, .Hug, text_style(mut v, 12.5, ui.FACE_REGULAR, ink().text))
+                color_chip(mut v, how.color, 28.0, 22.0, 4.0)
+                hex_field(mut v, a)
+            }
+            shade_field(mut v, a, CARD_ROOM, LOW_FIELD_H)
+            hue_strip(mut v, a, CARD_ROOM)
+            alpha_strip(mut v, a, CARD_ROOM)
+        }
+        small_palette(mut v, a, 3u64)
+        card_note(mut v, a.outline_note(how))
+    }) { mut v =>
+        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+        dialog_button(mut v, "cancel", a.tr("Cancel"), .Secondary, false, Msg.CloseDialog)
+        dialog_button(mut v, "apply", a.tr("Apply"), .Primary, false, Msg.ApplyTune)
+    }
+}
+
+/// Which pixels it changes, or why it changes none.
+fn App.outline_note(a: App, how: pix.Outline) -> str {
+    if !a.outline_misses { return a.tune_note() }
+    a.tr(if how.inside { "Nothing changes, as there's nothing here to outline." } else { "Nothing changes. Outside, the line goes on clear pixels around what's drawn." })
+}
+
+// ---- What it does
+
+/// The outline on the open card.
+fn App.outline_now(a: App) -> Option<pix.Outline> { if a.dialog is .Tune { tune: .Outline { how }, .. } { .Some(how) } else { .None } }
+
+/// What the card starts with: the foreground colour, and otherwise what the last one was like.
+fn App.next_outline(a: App) -> pix.Tune { .Outline { how: pix.Outline { color: a.tools.fg, tiling: a.tools.tiling, ..a.outline } } }
+
+fn App.set_outline(mut a: App, how: pix.Outline) {
+    a.set_tune(.Outline { how })
+    a.numbers_ready = false
+}

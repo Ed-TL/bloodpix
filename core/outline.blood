@@ -1,0 +1,136 @@
+/// An outline around what's drawn on a layer, or just inside its edges. It's tried out in the same way as an adjustment of colours.
+namespace pix
+
+/// The thickest outline, in pixels.
+pub const MAX_OUTLINE: i64 = 16
+/// How far around an area its surroundings are looked at. The outermost ones of these only have others next to them.
+const AROUND: i64 = MAX_OUTLINE + 1
+
+/// The clear pixels nearest to the others get `color`, or if it goes `inside`, the others nearest to the clear ones. It's `width`
+/// pixels thick. Next to a slanted edge it goes from corner to corner, unless it fills the `corners`. Where `tiling` repeats the
+/// image, it goes over the image's edges, and elsewhere what's beyond them counts as clear.
+@derive(Copy, Eq, Show)
+pub struct Outline { color: Color = BLACK, width: i64 = 1, inside: bool = false, corners: bool = false, tiling: Tiling = Tiling {} }
+
+/// How many steps each pixel is from the nearest one that the outline goes along, where 0 is such a pixel itself and everything
+/// past the thickest outline counts as the same. It's the same for every colour and width. Has `AROUND` more pixels on each side
+/// than the area that it's for. `nearest` is the fewest steps, but not 0, that there are to a pixel that may change, so it's the
+/// width from which on there's something to see.
+struct Steps { inside: bool, corners: bool, nearest: u8, w: i64, px: Vec<u8> }
+
+/// The steps of row `y` of the area.
+fn Steps.row(s: Steps, y: i64) -> [u8] {
+    let from = ((y + AROUND) * s.w + AROUND).to_u64()
+    s.px[from..from + (s.w - 2 * AROUND).to_u64()]
+}
+
+/// Whether the steps are those that this outline needs.
+fn Steps.suits(s: Steps, o: Outline) -> bool { s.inside == o.inside && s.corners == o.corners }
+
+/// The part of an image that an outline of any width can change, when `used` is the box around what's drawn on it.
+fn Outline.area(o: Outline, used: Rect, w: i64, h: i64) -> Rect {
+    if used.is_empty() { return used }
+    let m = MAX_OUTLINE
+    o.tiling.within(Rect { x0: used.x0 - m, y0: used.y0 - m, x1: used.x1 + m, y1: used.y1 + m }, w, h)
+}
+
+/// What layer `at` had at `x`, `y` before anything was tried out, when `b` is what was set aside of it.
+fn Document.had(d: Document, at: u64, b: Before, x: i64, y: i64) -> Color {
+    let a = b.area
+    if x >= a.x0 && y >= a.y0 && x < a.x1 && y < a.y1 { b.image.at(x - a.x0, y - a.y0) } else { d.layers[at].image.at(x, y) }
+}
+
+fn Document.steps_for(d: Document, at: u64, b: Before, o: Outline) -> Steps {
+    let a = b.area
+    let (w, h) = (a.w() + 2 * AROUND, a.h() + 2 * AROUND)
+    let px = Vec.filled<u8>((w * h).to_u64(), AROUND.to_u8())
+    let wide = a.w().to_u64()
+    for y in 0i64..h {
+        let row = (y * w).to_u64()
+        let inner = y >= AROUND && y < h - AROUND
+        if inner {
+            let from = b.image.index(0, y - AROUND)
+            let to = row + AROUND.to_u64()
+            for i in 0u64..wide { if (b.image.px[from + i] >> 24u32 != 0u32) != o.inside { px[to + i] = 0u8 } }
+        }
+        for (x0, x1) in [(0i64, if inner { AROUND } else { w }), (if inner { w - AROUND } else { w }, w)] { for x in x0..x1 {
+            let p = o.tiling.wrap(Point { x: a.x0 - AROUND + x, y: a.y0 - AROUND + y }, d.w, d.h)
+            if (d.had(at, b, p.x, p.y).a() != 0u8) != o.inside { px[row + x.to_u64()] = 0u8 }
+        } }
+    }
+    count_steps(mut px, w.to_u64(), h.to_u64(), o.corners)
+    let out = Steps { inside: o.inside, corners: o.corners, nearest: AROUND.to_u8(), w, px: move px }
+    out.nearest = d.nearest(a, out)
+    out
+}
+
+/// See `Steps`. Usually there's a pixel with one step near the top, and no fewer are possible.
+fn Document.nearest(d: Document, a: Rect, s: Steps) -> u8 {
+    let out = AROUND.to_u8()
+    for y in 0i64..a.h() {
+        let row = s.row(y)
+        for x in 0u64..row.len {
+            if row[x] == 0u8 || row[x] >= out || !(d.selection.is_empty() || d.selection.has(a.x0 + x.to_i64(), a.y0 + y)) { continue }
+            out = row[x]
+            if out == 1u8 { return out }
+        }
+    }
+    out
+}
+
+/// Counts the steps in `w` by `h` pixels from those that have 0, sideways and up and down, or if `corners`, slantwise too. Going
+/// through the pixels once each way is enough for every path. The outermost ones aren't counted.
+fn count_steps(mut px: [u8], w: u64, h: u64, corners: bool) {
+    for y in 1u64..h - 1u64 {
+        let i = y * w + 1u64
+        for _ in 2u64..w {
+            if px[i] != 0u8 {
+                let near = std.num.min(px[i - 1u64], px[i - w])
+                if corners { near = std.num.min(near, std.num.min(px[i - w - 1u64], px[i - w + 1u64])) }
+                px[i] = std.num.min(px[i], near + 1u8)
+            }
+            i += 1u64
+        }
+    }
+    for up in 1u64..h - 1u64 {
+        let i = (h - up) * w - 2u64
+        for _ in 2u64..w {
+            if px[i] != 0u8 {
+                let near = std.num.min(px[i + 1u64], px[i + w])
+                if corners { near = std.num.min(near, std.num.min(px[i + w - 1u64], px[i + w + 1u64])) }
+                px[i] = std.num.min(px[i], near + 1u8)
+            }
+            i -= 1u64
+        }
+    }
+}
+
+/// Puts the outline on the pixels of `from`, and the result in `to`. All three are as long.
+fn outline_row(o: Outline, steps: [u8], from: [u32], mut to: [u32]) {
+    let bits = if o.color.a() == 0u8 { 0u32 } else { o.color.bits }
+    // A clear outline takes pixels away, but around them there's nothing to take.
+    if bits == 0u32 && !o.inside {
+        let _ = std.slice.copy_from(mut to, from)
+        return
+    }
+    let most = o.width.to_u8()
+    for i in 0u64..from.len { to[i] = if steps[i] != 0u8 && steps[i] <= most { bits } else { from[i] } }
+}
+
+/// Whether the outline that's being tried out has any pixels to go on, whatever its colour is.
+pub fn Document.has_outline(mut d: Document) -> bool {
+    // With another width or colour the steps are still there, and the pixels can wait for the next time the picture is drawn.
+    if !(d.tuning is .Some(k) && k.has_steps()) { d.show_tune() }
+    let .Some(k) = d.tuning else { return false }
+    let .Outline { how } = k.wanted else { return false }
+    for b in k.before { if b.steps is .Some(s) && s.nearest.to_i64() <= how.width { return true } }
+    false
+}
+
+/// Whether all the steps have been counted that the outline needs which is wanted now.
+fn Tuning.has_steps(k: Tuning) -> bool {
+    let .Outline { how } = k.wanted else { return false }
+    if k.before.len() < k.places.len() || k.wanted.reach() != k.shown.reach() { return false }
+    for b in k.before { if !(b.steps is .Some(s) && s.suits(how)) { return false } }
+    true
+}

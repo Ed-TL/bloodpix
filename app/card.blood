@@ -22,6 +22,7 @@ fn App.card_key(a: App) -> str {
     match a.dialog {
         .Reduce { .. } => "reduce"
         .Tune { tune: .Recolor { .. }, .. } => "recolor"
+        .Tune { tune: .Outline { .. }, .. } => "outline"
         .Sheet | .Replace { .. } => "sheet"
         .Tiles => "tiles"
         _ => "tune"

@@ -1,6 +1,6 @@
 /// Putting one colour in place of another: what its card shows, and what the controls do. It's an adjustment of the colours, so
 /// the document and the dialog treat it as one of those. The card has the colour panel's controls, which edit its old or its new
-/// colour for as long as it's open.
+/// colour for as long as it's open. The card for an outline has them too.
 namespace bloodpix
 
 /// The shades are lower here than in the panel, so that the card fits in the smallest window.
@@ -26,7 +26,7 @@ fn recolor_card(mut v: ui.View<Msg>, a: App, from: pix.Color, to: pix.Color, tol
             hue_strip(mut v, a, CARD_ROOM)
             alpha_strip(mut v, a, CARD_ROOM)
         }
-        small_palette(mut v, a)
+        small_palette(mut v, a, SMALL_ROWS)
         let s = Scale { value: tolerance, low: 0, high: 255 }
         number_row(mut v, "first", a.tr("Tolerance"), s, a.numbers.first, .First, false, { value, done => Msg.SlideTune { part: .First, value, done } }, { by => Msg.StepTune { part: .First, by } })
         card_note(mut v, if a.recolor_new { a.tune_note() } else { a.tr("Click the colour to replace in the image.") })
@@ -45,13 +45,14 @@ fn under_label(mut v: ui.View<Msg>, key: str, label: str, body: |mut ui.View<Msg
     }
 }
 
-/// The palette to take a colour from with a click. Drawn as one picture, as the window has room for only so many controls.
-fn small_palette(mut v: ui.View<Msg>, a: App) {
+/// The palette to take a colour from with a click, with at most `high` rows in view. Drawn as one picture, as the window has
+/// room for only so many controls.
+fn small_palette(mut v: ui.View<Msg>, a: App, high: u64) {
     let n = a.doc.palette.len()
     let rows = (n + SMALL_COLUMNS - 1u64) / SMALL_COLUMNS
     let (w, h) = (SMALL_COLUMNS.to_f32() * SMALL_STEP, rows.to_f32() * SMALL_STEP)
     let now = a.color()
-    v.scroll("colours", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: std.num.min(rows, SMALL_ROWS).to_f32() * SMALL_STEP } }) { mut v =>
+    v.scroll("colours", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: std.num.min(rows, high).to_f32() * SMALL_STEP } }) { mut v =>
         v.stack("all", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
             v.canvas_static("drawn", ui.Size { w, h }) { mut c =>
                 for i in 0u64..n {
@@ -81,8 +82,18 @@ fn small_palette(mut v: ui.View<Msg>, a: App) {
 /// Whether the card for replacing a colour is open.
 pub fn App.is_recoloring(a: App) -> bool { a.dialog is .Tune { tune: .Recolor { .. }, .. } }
 
+/// Whether a card is open whose colour the colour panel's controls edit: that one, or the one for an outline.
+pub fn App.is_coloring(a: App) -> bool { a.is_recoloring() || a.outline_now() is .Some(_) }
+
+/// How large the field of shades is now, on such a card or in the panel.
+fn App.shades_size(a: App) -> (f32, f32) {
+    if a.is_recoloring() { return (CARD_ROOM, CARD_FIELD_H) }
+    if a.is_coloring() { (CARD_ROOM, LOW_FIELD_H) } else { (CONTENT_W, FIELD_H) }
+}
+
 /// The adjustment with another colour in place of the one that's being edited.
 fn App.recolor_to(a: App, c: pix.Color) -> Option<pix.Tune> {
+    if a.outline_now() is .Some(how) { return .Some(.Outline { how: pix.Outline { color: c, ..how } }) }
     let .Tune { tune: .Recolor { from, to, tolerance }, .. } = a.dialog else { return .None }
     .Some(if a.recolor_new { .Recolor { from, to: c, tolerance } } else { .Recolor { from: c, to, tolerance } })
 }
@@ -95,9 +106,13 @@ fn App.take_recolor(mut a: App, c: pix.Color) {
 }
 
 /// The image was clicked at `p`. The old colour is taken from the layers that change, as they were before, and the new one is
-/// the colour that shows there.
+/// the colour that shows there. So is an outline's, but not a clear one, as the outline would only be gone.
 fn App.pick_recolor(mut a: App, p: pix.Point) {
     if p.x < 0 || p.y < 0 || p.x >= a.doc.w || p.y >= a.doc.h { return }
+    if a.outline_now() is .Some(_) {
+        let c = a.doc.color_at(p.x, p.y)
+        return if c.a() == 0u8 { a.say(a.tr("There's no colour there to take."), false) } else { a.take_recolor(c) }
+    }
     if a.recolor_new { return a.take_recolor(a.doc.color_at(p.x, p.y)) }
     let .Some(c) = a.doc.untuned(p.x, p.y) else { return a.say(a.tr("There's no colour there to replace."), false) }
     a.take_recolor(c)
