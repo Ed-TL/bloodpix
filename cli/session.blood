@@ -74,13 +74,13 @@ fn Session.save(mut s: Session, to: Option<str>) needs { std.sys.Fs, std.sys.Std
     s.tell("Saved $path")?
 }
 
-/// Refuses to export over a project, which would be lost.
-fn spare_project(path: str) needs { std.sys.Fs } fails { pix.Refused } {
-    if pix.is_project(place_of(path)) { fail pix.Refused { why: "Could not export $path: That's the name of a project." } }
+/// Refuses to write something else over a project, which would be lost.
+fn spare_project(path: str, doing: str) needs { std.sys.Fs } fails { pix.Refused } {
+    if pix.is_project(place_of(path)) { fail pix.Refused { why: "Could not $doing $path: That's the name of a project." } }
 }
 
 fn Session.export(s: Session, path: str) needs { std.sys.Fs, std.sys.Stdio } fails { pix.Refused } {
-    spare_project(path)?
+    spare_project(path, "export")?
     let bytes = try { s.doc.to_png()? } catch { e => fail pix.Refused { why: "Could not export $path: ${e.why}" } }
     write_file(path, bytes, "export")?
     s.tell("Exported $path")?
@@ -88,7 +88,7 @@ fn Session.export(s: Session, path: str) needs { std.sys.Fs, std.sys.Stdio } fai
 
 /// Writes a GIF to `path`, with the options from word `from` on.
 fn Session.gif(s: Session, path: str, words: [str], from: u64) needs { std.sys.Fs, std.sys.Stdio } fails { pix.Refused } {
-    spare_project(path)?
+    spare_project(path, "export")?
     let how = s.doc.gif_asked(words, from)?
     let gif = try { s.doc.to_gif(how)? } catch { e => fail pix.Refused { why: "Could not export $path: ${e.why}" } }
     for note in gif.notes { std.sys.Stdio.eprintln("warning: $note") }
@@ -109,7 +109,7 @@ fn Session.sheet(s: Session, path: str, words: [str], from: u64) needs { std.sys
         let json = if !order.writes_json { "" } else if order.json is .Some(j) { if ends.len() > 1u64 { with_ending(j, end) } else { j.clone() } } else { "${pix.without_ext(image)}.json" }
         for file in [image.clone(), json.clone()] {
             if file == "" { continue }
-            spare_project(file)?
+            spare_project(file, "export")?
             let place = place_of(file)
             if places.contains(place) { fail pix.Refused { why: "Two files of the sheet would be $file." } }
             places.push(place)
@@ -213,6 +213,7 @@ fn Session.run_with_image(mut s: Session, name: str, words: [str]) needs { std.s
     let path = words[2]
     let doing = "${if loads { "load" } else { "save" }} $what"
     if !loads {
+        spare_project(path, doing)?
         if !palette && s.doc.selection.is_empty() { fail pix.Refused { why: "There is no active selection to save." } }
         let bytes = try { if palette { pix.palette_png(s.doc.palette)? } else { s.doc.selection_image().to_png()? } } catch { e => fail pix.Refused { why: "Could not $doing $path: ${e.why}" } }
         return write_file(path, bytes, doing)?
