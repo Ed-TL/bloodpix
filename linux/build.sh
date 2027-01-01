@@ -33,7 +33,10 @@ install -Dm 755 -t "$HOME/.local/bin" build/bloodpix build/bloodpix_cli
 install -Dm 644 linux/bloodpix.png "$data/icons/hicolor/256x256/apps/bloodpix.png"
 install -Dm 644 linux/bloodpix-mime.xml "$data/mime/packages/bloodpix.xml"
 mkdir -p "$data/applications"
-sed "s|^Exec=bloodpix|Exec=\"$HOME/.local/bin/bloodpix\"|" linux/bloodpix.desktop > "$data/applications/bloodpix.desktop"
+# xdg-open doesn't find a program whose path is in quotes, so they're there only if the path needs them.
+program=$HOME/.local/bin/bloodpix
+case $program in *[!A-Za-z0-9_./-]*) program="\"$program\"" ;; esac
+sed "s|^Exec=bloodpix|Exec=$program|" linux/bloodpix.desktop > "$data/applications/bloodpix.desktop"
 command -v update-mime-database > /dev/null && update-mime-database "$data/mime"
 command -v update-desktop-database > /dev/null && update-desktop-database "$data/applications"
 echo "Installed into $HOME/.local"
