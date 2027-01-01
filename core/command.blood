@@ -273,8 +273,18 @@ fn Document.frame_command(mut d: Document, sub: str, words: [str]) -> str fails 
     let n = words.len
     let last = d.times.len().to_i64() - 1
     match sub {
-        "" => fail Refused { why: "Usage: frame <list|add|duplicate|delete|show|move|time>" }
+        "" => fail Refused { why: "Usage: frame <list|add|duplicate|delete|show|move|time|link|unlink|tags>" }
         "list" => return d.frames_text()
+        "tags" => {
+            let out: Vec<str> = []
+            for t in d.tags { out.push("${t.from}-${t.to} ${t.name}") }
+            return std.text.join(out, "\n")
+        }
+        "link" => if !d.link_back() { fail Refused { why: "Could not link the frame with the one before." } }
+        "unlink" => {
+            if d.no_unlink_room([d.active], d.frame, d.frame) is .Some(why) { fail Refused { why } }
+            if !d.unlink() { fail Refused { why: "The frame is not linked." } }
+        }
         "add" | "duplicate" => {
             let copies = sub == "duplicate"
             if d.no_frame_room(copies) is .Some(why) { fail Refused { why } }
@@ -482,7 +492,12 @@ pub fn Document.layers_json(d: Document) -> str {
 pub fn Document.frames_json(d: Document) -> str {
     let out: Vec<str> = []
     for ms in d.times { out.push("$ms") }
-    "\"frame\":${d.frame},\"frameCount\":${d.times.len()},\"frameTimesMs\":[${std.text.join(out, ",")}]"
+    let tags: Vec<str> = []
+    for t in d.tags {
+        let way = match t.way { .Forward => "forward", .Backward => "backward", .PingPong => "pingpong", .PingPongBackward => "pingpong_backward" }
+        tags.push("{\"name\":${quoted(t.name)},\"from\":${t.from},\"to\":${t.to},\"direction\":\"$way\",\"repeat\":${t.times}}")
+    }
+    "\"frame\":${d.frame},\"frameCount\":${d.times.len()},\"frameTimesMs\":[${std.text.join(out, ",")}],\"tags\":[${std.text.join(tags, ",")}]"
 }
 
 fn Document.frames_text(d: Document) -> str {
@@ -529,6 +544,8 @@ pub fn Document.info_text(d: Document, f: Facts) -> str {
         out.push("  [$i] id=${l.id} \"${l.name}\" ${l.state_text()}")
     }
     out.push("Frames: ${d.times.len()} (shown ${d.frame})")
+    if !d.tags.is_empty() { out.push("Tags: ${d.tags.len()}") }
+    for t in d.tags { out.push("  ${t.from}-${t.to} \"${t.name}\"") }
     let a = d.selection.area
     out.push(if d.selection.is_empty() { "Selection: none" } else { "Selection: ${d.selection.count} px (${a.x0},${a.y0})-(${a.x1 - 1},${a.y1 - 1})" })
     out.push("Undo: ${d.history.undo.len()} (${d.history.undo_label() ?? ""})")

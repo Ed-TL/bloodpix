@@ -18,7 +18,7 @@ pub enum Ask { Open, OpenPalette, SaveProject, SavePng }
 /// What files of each kind look like that the user can choose from.
 fn Ask.patterns(a: Ask) -> Vec<str> {
     match a {
-        .Open => ["*.vkpx;*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp", "*.*"]
+        .Open => ["*.vkpx;*.ase;*.aseprite;*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp", "*.*"]
         .SaveProject => ["*.vkpx"]
         .OpenPalette | .SavePng => ["*.png"]
     }

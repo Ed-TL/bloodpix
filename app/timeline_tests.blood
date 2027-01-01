@@ -118,7 +118,7 @@ test "an animation plays each frame for its time, and goes back to where it star
     a.tick(5_000u64 * ms)
     // The clock can be far behind when the key comes.
     send(mut a, .TogglePlay)
-    assert a.playing == .Some(Play { from: 1u64 })
+    assert a.playing == .Some(Play { from: 1u64, course: pix.Course { from: 0u64, to: 2u64 } })
     a.tick(9_000u64 * ms)
     for (at, want) in [(9_000u64, 1u64), (9_249u64, 1u64), (9_250u64, 2u64), (9_349u64, 2u64), (9_355u64, 0u64), (9_449u64, 0u64), (9_450u64, 1u64), (9_699u64, 1u64), (9_700u64, 2u64)] {
         a.tick(at * ms)
@@ -141,6 +141,314 @@ test "an animation plays each frame for its time, and goes back to where it star
     let one = editor(1.0)
     send(mut one, .TogglePlay)
     assert one.playing is .None
+}
+
+test "Enter plays the tag that the frame has, and Shift+Enter the whole animation" {
+    let a = animated(1u64, 6u64)
+    a.doc.tags = [pix.Tag { name: "Run", from: 1u64, to: 3u64, way: .PingPong }, pix.Tag { name: "Hurt", from: 4u64, to: 4u64 }]
+    let sh = ui.FakeShell {}
+    let scene = open_scene(mut a, mut sh, 900.0, 640.0)
+    let ms: u64 = 1_000_000
+    let clock: u64 = 1_000
+    a.tick(ms)
+    for (at, mods, want) in [(1u64, ui.Mods {}, "1232123"), (1u64, ui.Mods { shift: true }, "1234501"), (5u64, ui.Mods {}, "5012345")] {
+        send(mut a, .PressCel { frame: at, layer: .None })
+        scene.input_with(mut a, .Key { key: .Enter, mods }, paint, act)
+        let seen = ""
+        for i in 0u64..7u64 {
+            a.tick((clock + i * 100u64) * ms)
+            seen.push("${a.doc.frame}")
+        }
+        clock += 1_000u64
+        assert a.playing is .Some(_) && seen == want
+        scene.input_with(mut a, .Key { key: .Enter, mods }, paint, act)
+        assert a.playing is .None && a.doc.frame == at
+    }
+    scene.close()
+    // One frame alone doesn't move.
+    send(mut a, .PressTag { tag: 1u64 })
+    send(mut a, .TogglePlay)
+    assert a.doc.frame == 4u64 && a.playing is .None && said(mut a) == "Hurt has only one frame. Shift+Enter plays all of them."
+}
+
+test "tags are in rows above the frames that have them" {
+    let rows = tag_rows([
+        pix.Tag { name: "in", from: 2u64, to: 3u64 }, pix.Tag { name: "start", from: 0u64, to: 1u64 }, pix.Tag { name: "all", from: 0u64, to: 9u64 }, pix.Tag { name: "deep", from: 3u64, to: 3u64 },
+        pix.Tag { name: "deeper", from: 3u64, to: 3u64 }, pix.Tag { name: "end", from: 4u64, to: 9u64 },
+    ])
+    assert rows == [[2u64], [1u64, 0u64, 5u64], [3u64]] && tag_rows([]).is_empty()
+
+    let a = animated(2u64, 40u64)
+    a.doc.tags = [pix.Tag { name: "Idle", from: 0u64, to: 4u64, color: pix.Color { bits: 0xff3366ccu32 } }, pix.Tag { name: "A long name for only one frame", from: 5u64, to: 5u64 }, pix.Tag { name: "Run", from: 6u64, to: 39u64 }, pix.Tag { name: "Step", from: 8u64, to: 9u64 }]
+    send(mut a, .StepFrame { by: 1 })
+    let sh = ui.FakeShell {}
+    let scene = open_scene(mut a, mut sh, 900.0, 640.0)
+    let strip = scene.rect_of(strip_id()) ?? ui.Rect.zero()
+    let canvas = scene.rect_of(canvas_id()) ?? ui.Rect.zero()
+    assert strip.h == TIMELINE_H + 2.0 * TAG_H && canvas.y + canvas.h == strip.y && strip.y + strip.h == 640.0 - STATUS_H
+    let all = strip_id().child("tags").child("all")
+    let hit = scene.rect_of(all.child("hit")) ?? ui.Rect.zero()
+    // Each is over its frames, and none goes past the last one that shows.
+    let first = cel_place(scene, 0u64, .None).0 - CEL_W * 0.5
+    for (row, i, from, to) in [(0u64, 0u64, 0u64, 5u64), (0u64, 1u64, 5u64, 6u64), (0u64, 2u64, 6u64, a.strip_columns()), (1u64, 3u64, 8u64, 10u64)] {
+        let r = scene.rect_of(all.child("rows").index(row).index(i).child("box")) ?? ui.Rect.zero()
+        assert (r.x - first - from.to_f32() * CEL_W - 1.0).abs() < 0.01 && (r.w - (to - from).to_f32() * CEL_W + 2.0).abs() < 0.01 && r.y == hit.y + row.to_f32() * TAG_H
+    }
+    // A click shows where it starts. Under the longer one there's nothing to click.
+    for (frame, row, want) in [(5u64, 0u64, 5u64), (12u64, 0u64, 6u64), (9u64, 1u64, 8u64), (2u64, 1u64, 8u64), (3u64, 0u64, 0u64)] {
+        let (x, y) = (first + (frame.to_f32() + 0.5) * CEL_W, hit.y + (row.to_f32() + 0.5) * TAG_H)
+        scene.input_with(mut a, .Move { x, y }, paint, act)
+        let told = if a.tip is .Some(t) { t.text.clone() } else { "" }
+        assert told == (if row == 1u64 && frame == 2u64 { "" } else if frame == 5u64 { "A long name for only one frame: frame 6" } else if row == 1u64 { "Step: frames 9 to 10" } else if frame == 3u64 { "Idle: frames 1 to 5" } else { "Run: frames 7 to 40" })
+        scene.input_with(mut a, .Down { x, y }, paint, act)
+        scene.input_with(mut a, .Up { x, y }, paint, act)
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+        assert a.doc.frame == want && a.strip.grabbed is .None
+    }
+    // At the end of the animation, only the part of a tag that shows is there.
+    ui.dispatch_with(mut scene, mut a, .EndFrame { last: true }, paint, act)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    let run = scene.rect_of(all.child("rows").index(0u64).index(2u64).child("box")) ?? ui.Rect.zero()
+    assert a.strip.first > 9u64 && (run.x - first - 1.0).abs() < 0.01 && (run.w - a.strip_columns().to_f32() * CEL_W + 2.0).abs() < 0.01
+    assert scene.rect_of(all.child("rows").index(0u64).index(0u64)) is .None && scene.rect_of(all.child("rows").index(1u64).index(3u64)) is .None
+    assert a.tag_under(1.0, 1.0) == .Some(2u64) && a.tag_under(1.0, TAG_H + 1.0) is .None && a.tag_under(1.0, TAG_H * 2.0 + 1.0) is .None && a.tag_under(-1.0, 1.0) is .None
+    // Without tags the room goes back to the image.
+    a.doc.tags.clear()
+    ui.dispatch_with(mut scene, mut a, .StepFrame { by: 1 }, paint, act)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    assert (scene.rect_of(strip_id()) ?? ui.Rect.zero()).h == TIMELINE_H && scene.rect_of(all) is .None
+    scene.close()
+}
+
+test "the hint of a tag tells its frames, fits into the window, and goes once the frames under it change" {
+    let long = ""
+    for _ in 0i64..255 { long.push("W") }
+    for finnish in [false, true] {
+        let a = animated(1u64, 60u64)
+        a.doc.tags = [pix.Tag { name: "Run", from: 6u64, to: 49u64 }, pix.Tag { name: long.clone(), from: 0u64, to: 0u64 }, pix.Tag { name: "Hit 2", from: 50u64, to: 50u64 }]
+        if finnish { a = in_finnish(move a) }
+        a.settle()
+        a.tick(1u64)
+        assert a.tag_text(0u64) == (if finnish { "Run: ruudut 7–50" } else { "Run: frames 7 to 50" }) && a.tag_text(2u64) == (if finnish { "Hit 2: ruutu 51" } else { "Hit 2: frame 51" })
+        let sh = ui.FakeShell {}
+        let scene = open_scene(mut a, mut sh, 900.0, 640.0)
+        let hit = scene.rect_of(strip_id().child("tags").child("all").child("hit")) ?? ui.Rect.zero()
+        let over = (hit.x + CEL_W * 8.5, hit.y + 5.0)
+        // Scrolling, another document, other frames for the tag, and no tag at all.
+        for i in 0u64..4u64 {
+            scene.input_with(mut a, .Move { x: 450.0, y: 300.0 }, paint, act)
+            scene.input_with(mut a, .Move { x: over.0, y: over.1 }, paint, act)
+            assert a.tip is .Some(t) && t.text == a.tag_text(0u64)
+            // It stays while nothing changes there.
+            dot_at(mut a, 20)
+            send(mut a, .TipDue)
+            assert a.tip is .Some(t) && t.open
+            match i {
+                0u64 => send(mut a, .TurnStrip { steps: -1.0, names: false })
+                1u64 => a.show(a.doc.clone(), .None)
+                2u64 => { a.doc.tags[0].to = 48u64; a.settle() }
+                _ => { a.doc.tags.truncate(0u64); a.settle() }
+            }
+            assert a.tip is .None
+            if i == 0u64 { send(mut a, .TurnStrip { steps: 1.0, names: false }) }
+            ui.dispatch_with(mut scene, mut a, .NoticeOver, paint, act)
+            let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+        }
+        // That of a button isn't about the frames, even right after one of a tag.
+        a.doc.tags = [pix.Tag { name: "Run", from: 6u64, to: 49u64 }]
+        send(mut a, .HoverTag { tag: 0u64, x: 5.0, y: 5.0 })
+        send(mut a, .Hover { text: "Play", keys: "", x: 5.0, y: 5.0, below: true })
+        send(mut a, .TurnStrip { steps: -1.0, names: false })
+        assert a.tip is .Some(_)
+        a.show(a.doc.clone(), .None)
+        assert a.tip is .Some(_)
+        // A long name is cut.
+        a.doc.tags = [pix.Tag { name: long.clone(), from: 0u64, to: 0u64 }]
+        ui.dispatch_with(mut scene, mut a, .HoverTag { tag: 0u64, x: 400.0, y: 400.0 }, paint, act)
+        ui.dispatch_with(mut scene, mut a, .TipDue, paint, act)
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+        let card = scene.rect_of(ui.key("window").child("tip").child("card")) ?? ui.Rect.zero()
+        assert card.w > 700.0 && card.x >= 5.9 && card.x + card.w <= 894.1
+        scene.close()
+    }
+}
+
+test "an animation doesn't start while a layer or a colour is dragged" {
+    let a = animated(3u64, 3u64)
+    for m in [Msg.CarryLayer { from: 0u64, to: 1u64, done: false }, Msg.CarrySwatch { from: 0u64, to: 1u64, done: false }] {
+        for play in [Msg.TogglePlay, Msg.PlayAll] {
+            send(mut a, m.clone())
+            send(mut a, play.clone())
+            assert a.playing is .None
+            send(mut a, .CarryStop)
+            send(mut a, play.clone())
+            assert a.playing is .Some(_)
+            send(mut a, play.clone())
+        }
+    }
+}
+
+test "a button links a frame with the one before, and unlinks it" {
+    let a = animated(2u64, 3u64)
+    let sh = ui.FakeShell {}
+    let scene = open_scene(mut a, mut sh, 900.0, 640.0)
+    let button = head_id("edit", "link")
+    // The first frame has none before it.
+    assert scene.rect_of(button) is .None
+    ui.dispatch_with(mut scene, mut a, .StepFrame { by: 1 }, paint, act)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    click(mut scene, mut a, mut sh, button)
+    assert a.doc.layers[0].is_linked(0u64) && a.doc.layers[0].is_linked(1u64) && !a.doc.layers[1].is_linked(1u64) && frame_mark(a) == 0 && a.strip.filled == [true, false]
+    // What's painted goes to both.
+    dot_at(mut a, 30)
+    ui.dispatch_with(mut scene, mut a, .StepFrame { by: -1 }, paint, act)
+    assert a.doc.pixel(30, 0) == pix.WHITE
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    click(mut scene, mut a, mut sh, button)
+    assert !a.doc.layers[0].is_linked(0u64) && !a.doc.layers[0].is_linked(1u64) && a.doc.pixel(30, 0) == pix.WHITE
+    send(mut a, .Undo)
+    assert a.doc.layers[0].is_linked(0u64)
+    // While an animation plays, it would be about another frame than the one that shows.
+    a.tick(1_000_000u64)
+    ui.dispatch_with(mut scene, mut a, .EndFrame { last: true }, paint, act)
+    for playing in [true, false] {
+        ui.dispatch_with(mut scene, mut a, .TogglePlay, paint, act)
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+        assert (a.playing is .Some(_)) == playing && (scene.rect_of(button) is .None) == playing
+    }
+    scene.close()
+    send(mut a, .EndFrame { last: false })
+    // A locked layer keeps its picture, and nothing is linked in the middle of a stroke or a shape.
+    send(mut a, .StepFrame { by: 2 })
+    a.doc.set_locked(a.doc.layers[0].id, true)
+    send(mut a, .ToggleLink)
+    assert said(mut a) == "A is locked, so it can't be changed." && frame_mark(a) == 2
+    a.doc.set_locked(a.doc.layers[0].id, false)
+    let (x, y) = middle_of(a, 5, 5)
+    for tool in [pix.Tool.Pencil, pix.Tool.Shape, pix.Tool.Select] {
+        send(mut a, .SetTool { tool })
+        send(mut a, .Down { button: .Left, x, y, mods: ui.Mods {} })
+        send(mut a, .ToggleLink)
+        assert !a.doc.layers[0].is_linked(2u64) && frame_mark(a) == 2
+        send(mut a, .Up { button: .Left, x, y, mods: ui.Mods {} })
+        assert !a.doc.layers[0].is_linked(2u64) && frame_mark(a) == 2
+    }
+}
+
+/// Which frames of a layer have their picture together with any other, from the first one.
+fn links_of(a: App, layer: u64) -> str {
+    let out = ""
+    for f in 0u64..a.doc.times.len() { out.push(if a.doc.layers[layer].is_linked(f) { "=" } else { "." }) }
+    out
+}
+
+test "dragging over pictures selects them, and the button links and unlinks them all" {
+    let a = animated(3u64, 8u64)
+    let sh = ui.FakeShell {}
+    let scene = open_scene(mut a, mut sh, 900.0, 640.0)
+    let button = head_id("edit", "link")
+    // The top layer is in the first row. The drag goes by way of another place, and the layer where it began stays the active one.
+    drag_over(mut scene, mut a, mut sh, [cel_place(scene, 2u64, .Some(2u64)), cel_place(scene, 6u64, .Some(0u64)), cel_place(scene, 5u64, .Some(1u64))])
+    assert a.strip.span == .Some(Span { frame: 2u64, layer: 0u64, to_frame: 5u64, to_layer: 1u64 }) && a.doc.frame == 5u64 && a.doc.active == 0u64 && frame_mark(a) == 5
+    click(mut scene, mut a, mut sh, button)
+    assert links_of(a, 0u64) == "..====.." && links_of(a, 1u64) == "..====.." && links_of(a, 2u64) == "........" && frame_mark(a) == 2
+    // They stay selected, so another click undoes it. Each keeps the picture that all of them have.
+    assert a.strip.span is .Some(_) && a.is_linked()
+    click(mut scene, mut a, mut sh, button)
+    assert links_of(a, 0u64) == "........" && links_of(a, 1u64) == "........" && frame_mark(a) == 2
+    send(mut a, .Undo)
+    send(mut a, .Undo)
+    assert links_of(a, 0u64) == "........" && frame_mark(a) == 5 && a.strip.span is .Some(_)
+    // Backwards, and back to where it began, which selects nothing.
+    drag_over(mut scene, mut a, mut sh, [cel_place(scene, 4u64, .Some(2u64)), cel_place(scene, 1u64, .Some(2u64))])
+    assert a.strip.span is .Some(s) && s.frames() == (1u64, 4u64) && s.has(1u64, 0u64) && s.has(4u64, 0u64) && !s.has(5u64, 0u64) && !s.has(0u64, 0u64) && !s.has(2u64, 1u64)
+    drag_over(mut scene, mut a, mut sh, [cel_place(scene, 4u64, .Some(2u64)), cel_place(scene, 1u64, .Some(2u64)), cel_place(scene, 4u64, .Some(2u64))])
+    assert a.strip.span is .None && a.doc.frame == 4u64
+    // The button can come up in another place than where the pointer last moved.
+    let (from, last) = (cel_place(scene, 1u64, .Some(2u64)), cel_place(scene, 6u64, .Some(1u64)))
+    scene.input_with(mut a, .Move { x: from.0, y: from.1 }, paint, act)
+    scene.input_with(mut a, .Down { x: from.0, y: from.1 }, paint, act)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    scene.input_with(mut a, .Up { x: last.0, y: last.1 }, paint, act)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    assert a.strip.span == .Some(Span { frame: 1u64, layer: 0u64, to_frame: 6u64, to_layer: 1u64 }) && a.doc.frame == 6u64
+    // Below the lowest layer there's none to select.
+    drag_over(mut scene, mut a, mut sh, [cel_place(scene, 1u64, .Some(2u64)), cel_place(scene, 3u64, .Some(3u64))])
+    assert a.strip.span == .Some(Span { frame: 1u64, layer: 0u64, to_frame: 3u64, to_layer: 0u64 })
+    scene.close()
+}
+
+test "Shift and a click select up to there, also further away than what shows" {
+    let a = animated(2u64, 40u64)
+    let sh = ui.FakeShell {}
+    let scene = open_scene(mut a, mut sh, 900.0, 640.0)
+    drag_over(mut scene, mut a, mut sh, [cel_place(scene, 3u64, .Some(1u64))])
+    ui.dispatch_with(mut scene, mut a, .TurnStrip { steps: -4.0, names: false }, paint, act)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    let first = a.strip.first
+    assert first == 12u64
+    for (k, row, want) in [(10u64, 1u64, Span { frame: 3u64, layer: 0u64, to_frame: 22u64, to_layer: 0u64 }), (5u64, 0u64, Span { frame: 3u64, layer: 0u64, to_frame: 17u64, to_layer: 1u64 })] {
+        let (x, y) = cel_place(scene, k, .Some(row))
+        // The window's own events tell which keys are down. Shift is 2.
+        for kind in [ui.engine.EV_MOVE, ui.engine.EV_DOWN, ui.engine.EV_UP] {
+            let _ = ui.engine.dispatch_host_event_with(ui.engine.HostEvent { kind, mods: 2u32, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: 0u64 }, mut scene, mut a, paint, act)
+        }
+        let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+        assert a.strip.span == .Some(want) && a.doc.frame == want.to_frame && a.doc.active == 0u64 && a.strip.first == first
+    }
+    send(mut a, .ToggleLink)
+    assert a.doc.are_linked([0u64, 1u64], 3u64, 17u64) && !a.doc.layers[0].is_linked(2u64) && !a.doc.layers[0].is_linked(18u64)
+    scene.close()
+}
+
+test "what's selected in the timeline goes when something else is shown" {
+    for m in [Msg.StepFrame { by: 1 }, Msg.SelectLayer { index: 1u64 }, Msg.PressCel { frame: 2u64, layer: .None }, Msg.Escape, Msg.AddLayer, Msg.AddFrame { copies: true }, Msg.DeleteFrame, Msg.ToggleTimeline, Msg.PressTag { tag: 0u64 }, Msg.GrabFrame { frame: 2u64 }] {
+        let a = animated(3u64, 5u64)
+        a.doc.tags = [pix.Tag { name: "Run", from: 2u64, to: 3u64 }]
+        send(mut a, .StretchCels { frame: 2u64, layer: .Some(1u64) })
+        assert a.strip.span is .Some(_)
+        send(mut a, m.clone())
+        assert a.strip.span is .None
+    }
+    // Painting, and undoing that, show the same pictures as before.
+    let a = animated(3u64, 5u64)
+    send(mut a, .StretchCels { frame: 2u64, layer: .Some(1u64) })
+    dot_at(mut a, 20)
+    send(mut a, .Undo)
+    assert a.strip.span is .Some(_)
+    // Nor is anything that isn't there.
+    send(mut a, .Escape)
+    for (frame, layer) in [(1u64, 3u64), (5u64, 1u64)] {
+        send(mut a, .StretchCels { frame, layer: .Some(layer) })
+        send(mut a, .PressCel { frame, layer: .Some(layer) })
+        assert a.strip.span is .None && a.doc.frame == 2u64 && a.doc.active == 0u64
+    }
+    // In the middle of a stroke nothing is selected.
+    let (x, y) = middle_of(a, 5, 5)
+    send(mut a, .Down { button: .Left, x, y, mods: ui.Mods {} })
+    send(mut a, .StretchCels { frame: 4u64, layer: .Some(1u64) })
+    assert a.strip.span is .None && a.doc.frame == 2u64
+    send(mut a, .Up { button: .Left, x, y, mods: ui.Mods {} })
+}
+
+test "one frame of many layers is linked with the one before, and hidden layers are left out with a word" {
+    let a = animated(4u64, 3u64)
+    a.doc.set_visible(a.doc.layers[2].id, false)
+    // The first frame has none before it.
+    send(mut a, .StretchCels { frame: 0u64, layer: .Some(3u64) })
+    send(mut a, .ToggleLink)
+    assert links_of(a, 0u64) == "..." && a.notice is .None
+    send(mut a, .StepFrame { by: 1 })
+    send(mut a, .StretchCels { frame: 1u64, layer: .Some(3u64) })
+    send(mut a, .ToggleLink)
+    assert said(mut a) == "Layers that are hidden or locked were left out." && a.is_linked()
+    for (l, want) in [(0u64, "==."), (1u64, "==."), (2u64, "..."), (3u64, "==.")] { assert links_of(a, l) == want }
+    send(mut a, .ToggleLink)
+    for l in 0u64..4u64 { assert links_of(a, l) == "..." }
+    // When none of them can be changed, that's told.
+    for l in 0u64..4u64 { a.doc.set_visible(a.doc.layers[l].id, false) }
+    send(mut a, .ToggleLink)
+    assert said(mut a) == "A is hidden, so it can't be changed." && links_of(a, 0u64) == "..."
 }
 
 test "nothing can be changed while an animation plays" {
@@ -437,6 +745,7 @@ test "dots tell where the layers have something" {
 test "everything in the timeline fits into the smallest window, in both languages" {
     for finnish in [false, true] {
         let a = animated(6u64, 30u64)
+        send(mut a, .StepFrame { by: 1 })
         if finnish { a = in_finnish(move a) }
         let sh = ui.FakeShell {}
         let scene = open_scene(mut a, mut sh, 900.0, 640.0)
@@ -501,7 +810,7 @@ test "the control pipe's commands stop an animation and work where it started" {
         a.tick(1_000_000_001u64)
         a.tick(1_100_000_001u64)
         // Looking doesn't stop it.
-        assert ask(mut a, "state").contains("\"frame\":1,\"frameCount\":3,\"frameTimesMs\":[100,100,100],\"playing\":true") && a.playing is .Some(_)
+        assert ask(mut a, "state").contains("\"frame\":1,\"frameCount\":3,\"frameTimesMs\":[100,100,100],\"tags\":[],\"playing\":true") && a.playing is .Some(_)
         assert ask(mut a, "draw pixel 9 9 red") == OK
         assert a.playing is .None && a.doc.frame == 0u64 && a.doc.pixel(9, 9).to_hex() == "ff0000"
         assert ask(mut a, "frame delete") == OK && a.strip.frames == 2u64 && frame_mark(a) == 1

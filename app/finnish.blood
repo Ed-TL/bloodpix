@@ -154,6 +154,15 @@ Selected {} × {} | Valittu {} × {}
 Timeline | Aikajana
 Hide the timeline | Piilota aikajana
 Play | Toista
+Play the tag. Shift+Enter plays everything. | Toista tämä osa. Shift+Enter toistaa kaiken.
+{} has only one frame. Shift+Enter plays all of them. | Osassa {} on vain yksi ruutu. Shift+Enter toistaa ne kaikki.
+Tags | Animaation osat
+{}: frame {} | {}: ruutu {}
+{}: frames {} to {} | {}: ruudut {}–{}
+Link with the frame before. Drag over the dots to select several. | Linkitä edelliseen ruutuun. Valitse useita vetämällä pisteiden yli.
+Link the selected frames | Linkitä valitut ruudut
+Layers that are hidden or locked were left out. | Piilotetut ja lukitut tasot jätettiin pois.
+Linked: painting here changes the other linked frames too. Click to unlink. | Linkitetty: piirtäminen muuttaa muitakin linkitettyjä ruutuja. Napsauta, niin linkitys poistuu.
 Stop | Pysäytä
 First frame | Ensimmäinen ruutu
 Previous frame | Edellinen ruutu
@@ -351,6 +360,7 @@ The settings can't be saved. | Asetuksia ei voi tallentaa.
 A document can have {} layers. | Kuvassa voi olla {} tasoa.
 With more layers the project would be too large to save. | Useammalla tasolla projekti olisi liian suuri tallennettavaksi.
 As one layer, these would be too large to save. | Yhtenä tasona nämä olisivat liian suuria tallennettaviksi.
+With more pictures the project would be too large to save. | Useammalla kuvalla projekti olisi liian suuri tallennettavaksi.
 With more frames the project would be too large to save. | Useammalla ruudulla projekti olisi liian suuri tallennettavaksi.
 An animation can have {} frames. | Animaatiossa voi olla {} ruutua.
 The image is empty, so there's nothing to trim. | Kuva on tyhjä, joten rajattavaa ei ole.
@@ -421,6 +431,8 @@ The project's active layer does not exist. | Projektin aktiivista tasoa ei ole.
 The project's layers are too large. | Projektin tasot ovat liian suuria.
 The project's pictures are too large. | Projektin kuvat ovat liian suuria.
 The project has an unsupported number of frames. | Projektin ruutujen määrää ei tueta.
+The project has an unsupported number of tags. | Projektin animaation osien määrää ei tueta.
+A tag in the project is damaged. | Projektissa on vioittunut animaation osa.
 A frame's time in the project is damaged. | Projektissa on vioittunut ruudun kesto.
 A picture in the project is damaged. | Projektissa on vioittunut kuva.
 The project's grid setting is damaged. | Projektin ruudukkoasetus on vioittunut.
@@ -431,6 +443,24 @@ A layer in the project has the wrong size. | Projektissa on vääränkokoinen ta
 The project file has unexpected data at the end. | Projektitiedoston lopussa on ylimääräistä tietoa.
 The image could not be written as PNG. | Kuvaa ei voitu kirjoittaa PNG-muotoon.
 The image is too large. | Kuva on liian suuri.
+This file is not from Aseprite. | Tämä tiedosto ei ole Asepriten.
+The Aseprite file is damaged. | Aseprite-tiedosto on vioittunut.
+The file's pictures are too large. | Tiedoston kuvat ovat liian suuria.
+The file has {} frames. An animation can have {}. | Tiedostossa on {} ruutua. Animaatiossa voi olla {}.
+The file has no layers with pictures. | Tiedostossa ei ole tasoja, joilla on kuvia.
+The file has more than {} layers. | Tiedostossa on yli {} tasoa.
+The file has more than {} tags. | Tiedostossa on yli {} animaation osaa.
+The file's tiles are in another file. | Tiedoston laatat ovat toisessa tiedostossa.
+Left out: {}. | Pois jäi: {}.
+layer groups | tasoryhmät
+blend modes | sekoitustilat
+reference layers | mallitasot
+slices | viipaleet
+the colour profile | väriprofiili
+pixels that aren't square | muut kuin neliön muotoiset pikselit
+what's outside the canvas | mikä on piirtoalueen ulkopuolella
+layers that change their order during the animation | tasojen järjestyksen vaihtelu animaatiossa
+colours after the first {} | värit {} ensimmäisen jälkeen
 This kind of image is not supported. | Tällaista kuvaa ei tueta.
 The image file is damaged, or not an image. | Kuvatiedosto on vioittunut, tai se ei ole kuva.
 
@@ -446,6 +476,8 @@ Add frame | Lisää ruutu
 Duplicate frame | Monista ruutu
 Delete frame | Poista ruutu
 Move frame | Siirrä ruutu
+Link frames | Linkitä ruudut
+Unlink frames | Poista ruutujen linkitys
 Frame time | Ruudun kesto
 Layer visibility | Tason näkyvyys
 Rename layer | Nimeä taso uudelleen

@@ -282,7 +282,7 @@ fn rescue_dialog(mut v: ui.View<Msg>, a: App, f: Found) {
             v.text("age", a.tr("from ${f.age()}."), text_style(mut v, 13.0, ui.FACE_REGULAR, t.muted))
             if f.outdated { v.text("newer", a.tr("The file has been saved since then, so it won't be replaced."), text_style(mut v, 13.0, ui.FACE_REGULAR, t.muted)) }
         }
-        v.row("buttons", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { mut v =>
+        v.row("buttons", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .Center }) { mut v =>
             dialog_button(mut v, "later", a.tr("Not now"), .Secondary, false, Msg.CloseDialog)
             dialog_button(mut v, "drop", a.tr("Delete the copy"), .Secondary, false, Msg.DropCopy)
             dialog_button(mut v, "back", a.tr("Bring back"), .Primary, false, Msg.BringBack)

@@ -522,6 +522,97 @@ test "projects and images open, and a file that can't leaves everything as it wa
     }
 }
 
+/// An Aseprite file of four by four pixels with two linked frames, which have a tag. The picture goes over the lower edge.
+fn small_ase() -> Vec<u8> {
+    let chunks: Vec<(u16, std.bytes.Bytes)> = []
+    let layer = std.bytes.Bytes.new()
+    for n in [3u16, 0u16, 0u16, 0u16, 0u16, 0u16] { layer.push_u16_le(n) }
+    layer.push_u32_le(255u32)
+    layer.push_u16_le(3u16)
+    layer.push_str("Rat")
+    chunks.push((0x2004u16, move layer))
+    let tag = std.bytes.Bytes.new()
+    for n in [1u16, 0u16, 0u16, 0u16, 0u16, 0u16, 1u16] { tag.push_u16_le(n) }
+    for _ in 0i64..13 { tag.push_byte(0u8) }
+    tag.push_u16_le(3u16)
+    tag.push_str("Run")
+    chunks.push((0x2018u16, move tag))
+    for frame in 0u16..2u16 {
+        let cel = std.bytes.Bytes.new()
+        for n in [0u16, 0u16, 0u16] { cel.push_u16_le(n) }
+        cel.push_byte(255u8)
+        cel.push_u16_le(frame)
+        for _ in 0i64..7 { cel.push_byte(0u8) }
+        if frame == 1u16 { cel.push_u16_le(0u16) } else {
+            cel.push_u16_le(4u16)
+            cel.push_u16_le(5u16)
+            for _ in 0i64..20 { cel.push_u32_le(0xff3366ccu32) }
+        }
+        chunks.push((0x2005u16, move cel))
+    }
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(0u32)
+    for n in [0xa5e0u16, 2u16, 4u16, 4u16, 32u16, 1u16] { b.push_u16_le(n) }
+    while b.len() < 128u64 { b.push_byte(0u8) }
+    for frame in 0u64..2u64 {
+        let body = std.bytes.Bytes.new()
+        let n: u32 = 0
+        for i in 0u64..4u64 {
+            if (i == 3u64) != (frame == 1u64) { continue }
+            body.push_u32_le((chunks[i].1.len() + 6u64).to_u32())
+            body.push_u16_le(chunks[i].0)
+            body.push_bytes(chunks[i].1.clone().into_vec())
+            n += 1u32
+        }
+        b.push_u32_le((body.len() + 16u64).to_u32())
+        for w in [0xf1fau16, 0u16, 100u16, 0u16] { b.push_u16_le(w) }
+        b.push_u32_le(n)
+        b.push_bytes(body.into_vec())
+    }
+    b.into_vec()
+}
+
+test "the buttons of a dialog are in its middle" {
+    for finnish in [false, true] {
+        let a = editor(1.0)
+        drag(mut a, .Left, (3, 4), (9, 4), NONE)
+        if finnish { a = in_finnish(move a) }
+        for (m, first, last) in [(Msg.Ask { next: .New }, "cancel", "save"), (Msg.DropChanges, "cancel", "create")] {
+            send(mut a, m.clone())
+            let sh = ui.FakeShell {}
+            let scene = open_scene(mut a, mut sh, 900.0, 640.0)
+            let row = dialog_part("buttons")
+            let (all, from, to) = (scene.rect_of(row) ?? ui.Rect.zero(), scene.rect_of(row.child(first)) ?? ui.Rect.zero(), scene.rect_of(row.child(last)) ?? ui.Rect.zero())
+            assert from.w > 0.0 && to.w > 0.0 && from.x > all.x + 10.0 && ((from.x - all.x) - (all.x + all.w - to.x - to.w)).abs() < 1.0
+            scene.close()
+        }
+    }
+}
+
+test "an Aseprite file opens as an animation, and is saved as a project beside it" {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, native.Dialogs, FakeClipboard } {
+        let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
+        defer dir.close_quiet()
+        let (ase, bad) = (dir.join("rat.aseprite")?, dir.join("bad.ase")?)
+        let bytes = small_ase()
+        std.sys.Fs.write_atomic(ase, bytes)?
+        std.sys.Fs.write_atomic(bad, bytes[0u64..200u64])?
+        let a = editor(1.0)
+        a.open(ase)
+        assert said(mut a) == "Left out: what's outside the canvas."
+        assert a.doc.w == 4 && a.doc.times.len() == 2u64 && a.doc.layers[0].name == "Rat" && a.doc.layers[0].is_linked(1u64) && a.doc.tags[0].name == "Run"
+        assert a.strip.open && a.strip.tags.len() == 1u64 && a.path is .None && a.file_name() == "rat" && !a.doc.dirty() && a.recent[0] == ase
+        // Its own file is never written over: the PNG and the project get new names.
+        assert a.png_path() == .Some(dir.join("rat.png")?) && a.export_path is .None && a.save_near(true) == .Some(ase.clone())
+        a.open(bad)
+        assert a.notice is .Some(n) && n.bad && n.text == "bad.ase didn't open. The Aseprite file is damaged." && a.doc.w == 4
+        let f = in_finnish(editor(1.0))
+        f.open(ase)
+        assert said(mut f) == "Pois jäi: mikä on piirtoalueen ulkopuolella."
+        assert std.sys.Fs.read(ase)? == bytes
+    }
+}
+
 test "an image is exported without asking when it's clear where to" {
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, native.Dialogs, FakeClipboard } {
         let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?

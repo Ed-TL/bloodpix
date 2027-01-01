@@ -7,7 +7,7 @@ const HELP: str = """
 bloodpix_cli - edits bloodpix projects and images without a window
 
 Usage:
-  bloodpix_cli info <file.vkpx|file.png> [--json]
+  bloodpix_cli info <file.vkpx|file.aseprite|file.png> [--json]
   bloodpix_cli export <input> <output.png>
   bloodpix_cli sheet <input> <output.png> [options]
   bloodpix_cli script <file|-> [--json]
@@ -30,7 +30,7 @@ Script commands (one per line; use quotes around paths with spaces; # starts a c
   layer rename <index> <name>
   layer move <index> <delta>
   layer merge <index> <index> [...]
-  frame list|add|duplicate|delete
+  frame list|add|duplicate|delete|link|unlink|tags
   frame show <index>
   frame move <from> <to>
   frame time <index|all> <milliseconds>

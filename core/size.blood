@@ -99,7 +99,11 @@ fn Document.refit(mut d: Document, w: i64, h: i64, how: Fitting) -> Vec<HeldImag
             .Stretch => l.image.stretched(w, h)
         }
         let cels = Vec.with_capacity<Cel>(l.cels.len())
-        for c in l.cels { cels.push(c.fitted(d.w, d.h, w, h, how)) }
+        for c in l.cels {
+            let n = c.fitted(d.w, d.h, w, h, how)
+            n.link = c.link
+            cels.push(move n)
+        }
         next.push(HeldImages { image: move image, cels: move cels })
     }
     let (was_w, was_h) = (d.w, d.h)

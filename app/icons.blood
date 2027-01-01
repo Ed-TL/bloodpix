@@ -24,7 +24,7 @@ pub enum Icon {
     Next { back: bool }
     /// To the first or the last one.
     End { back: bool }
-    Play, Halt, Even, Film
+    Play, Halt, Even, Film, Link
 }
 
 const ICON_WIDTH: f32 = 1.5
@@ -272,6 +272,10 @@ fn draw_icon(mut v: ui.View<Msg>, icon: Icon, ink: ui.Color) {
                 // Frames that are equally wide.
                 for k in 0u64..4u64 { p.path(mut c, [(4.0 + k.to_f32() * 4.0, 6.0), (4.0 + k.to_f32() * 4.0, 14.0)], false) }
                 p.path(mut c, [(4.0, 10.0), (16.0, 10.0)], false)
+            }
+            .Link => {
+                p.circle(mut c, 7.0, 10.0, 3.5)
+                p.circle(mut c, 13.0, 10.0, 3.5)
             }
             .Film => {
                 p.path(mut c, [(3.5, 5.0), (16.5, 5.0), (16.5, 15.0), (3.5, 15.0)], true)

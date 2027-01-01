@@ -44,15 +44,21 @@ fn Session.begin(mut s: Session, move doc: pix.Document, move facts: pix.Facts) 
 
 fn Session.open(mut s: Session, path: str) needs { std.sys.Fs, std.sys.Stdio } fails { pix.Refused } {
     let bytes = read_file(path, "open")?
+    let note = ""
     if path.lower().ends_with(".vkpx") {
         let p = try { pix.Project.from_bytes(bytes)? } catch { e => fail pix.Refused { why: "Could not open $path: ${e.why}" } }
         let facts = pix.Facts { project: .Some(path.clone()), source: .Some(path.clone()), time_ms: p.time_ms, grid: p.grid, fg: p.fg, bg: p.bg }
         s.begin(move p.doc, move facts)
+    } else if pix.is_aseprite(bytes) {
+        let p = try { pix.Imported.from_aseprite(bytes)? } catch { e => fail pix.Refused { why: "Could not open $path: ${e.why}" } }
+        s.begin(move p.doc, pix.Facts { source: .Some(path.clone()) })
+        if !p.left_out.is_empty() { note = "Left out: ${std.text.join(p.left_out, ", ")}" }
     } else {
         let image = try { pix.Image.from_file_bytes(bytes)? } catch { e => fail pix.Refused { why: "Could not open $path: ${e.why}" } }
         s.begin(pix.Document.from_image(move image), pix.Facts { source: .Some(path.clone()) })
     }
     s.tell("Opened $path (${s.doc.w} x ${s.doc.h})")?
+    s.tell(note)?
 }
 
 /// Saves the project where it is, or at `to`, which gets the right extension.
@@ -143,7 +149,7 @@ fn Session.run(mut s: Session, words: [str]) needs { std.sys.Fs, std.sys.Stdio }
             return s.tell("Created a $w x $h document.")?
         }
         "open" => {
-            usage(n == 2u64, "open <file.vkpx|file.png>")?
+            usage(n == 2u64, "open <file.vkpx|file.aseprite|file.png>")?
             return s.open(words[1])?
         }
         _ => ()

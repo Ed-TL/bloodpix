@@ -1,0 +1,418 @@
+/// Aseprite's files, which end with `.ase` or `.aseprite`. What they have and a document here doesn't is turned into plain
+/// layers and pixels where it can be, and named where it can't. The format is described in Aseprite's `ase-file-specs.md`.
+namespace pix
+
+/// A document from another editor's file, and what of it couldn't come along.
+pub struct Imported { doc: Document, left_out: Vec<str> }
+
+priv const BROKEN: str = "The Aseprite file is damaged."
+priv const TOO_LARGE: str = "The file's pictures are too large."
+
+/// A layer of the file. `into` is its place among the document's layers, if it's one that has pictures.
+@derive(Copy)
+struct AseLayer { into: Option<u64>, back: bool = false, tileset: u64 = 0u64 }
+
+/// The group that layers on a deeper level than `level` are in, with what it does to them.
+@derive(Copy)
+struct AseGroup { level: u16, visible: bool, opacity: u32 }
+
+/// Tiles of one size below one another. `first_empty` tells that the first one stands for no tile.
+struct AseTiles { id: u32, w: i64, h: i64, count: u64, first_empty: bool, px: Vec<u32> }
+
+/// Where the file has a picture of a layer, and how that one is placed in its frame.
+@derive(Copy)
+struct AseSpot { x: i64 = 0, y: i64 = 0, opacity: u32 = 255u32, kind: u16 = 0u16, from: u64 = 0u64, to: u64 = 0u64, inks: u64 = 0u64 }
+
+/// What has been read so far.
+struct AseFile {
+    w: i64
+    h: i64
+    /// Bits for a pixel: 32 for colours, 16 for greys and 8 for places in the palette.
+    depth: u16
+    flags: u32
+    clear_index: u8
+    layers: Vec<AseLayer> = []
+    groups: Vec<AseGroup> = []
+    made: Vec<Layer> = []
+    /// By layer and then by frame.
+    cels: Vec<Vec<Cel>> = []
+    spots: Vec<Vec<AseSpot>> = []
+    tiles: Vec<AseTiles> = []
+    palette: Vec<Color> = []
+    /// Goes up when the palette changes, which it can do between frames.
+    inks: u64 = 0u64
+    new_palette: bool = false
+    tags: Vec<Tag> = []
+    /// Which tag the next piece of user data is about, while there are some left.
+    tag_next: Option<u64> = .None
+    next_link: u32 = 1u32
+    /// How many bytes can still be unpacked.
+    room: u64 = MAX_PICTURE_BYTES
+    left_out: Vec<str> = []
+}
+
+pub fn is_aseprite(bytes: [u8]) -> bool { bytes.len >= 128u64 && bytes[4] == 0xe0u8 && bytes[5] == 0xa5u8 }
+
+fn AseFile.miss(mut f: AseFile, what: str) { if !f.left_out.contains(what) { f.left_out.push(what.clone()) } }
+
+/// Reads an Aseprite file.
+pub fn Imported.from_aseprite(bytes: [u8]) -> Imported fails { BadFile } {
+    if !is_aseprite(bytes) { fail BadFile { why: "This file is not from Aseprite." } }
+    try { read_ase(bytes)? } catch {
+        AseFault.Told { why } => fail BadFile { why }
+        AseFault.Broken => fail BadFile { why: BROKEN }
+    }
+}
+
+/// `Broken` says that something in the file doesn't fit together.
+@derive(Eq, Show)
+enum AseFault { Told { why: str }, Broken }
+
+/// What the reader gives, or the fault that it ended too early.
+fn need<T>(move got: Option<T>) -> T fails { AseFault } { if move got is .Some(x) { x } else { fail AseFault.Broken } }
+
+/// Counts bytes before they're unpacked, also those that won't be kept, so that a small file can't take much memory or time.
+fn AseFile.spend(mut f: AseFile, bytes: u64) fails { AseFault } {
+    if bytes > f.room { fail AseFault.Told { why: TOO_LARGE } }
+    f.room -= bytes
+}
+
+fn read_ase(bytes: [u8], room: u64 = MAX_PICTURE_BYTES) -> Imported fails { AseFault } {
+    let r = std.bytes.Reader.new(bytes)
+    need(r.skip(6u64))?
+    let frames = need(r.u16_le())?.to_u64()
+    let w = need(r.u16_le())?.to_i64()
+    let h = need(r.u16_le())?.to_i64()
+    let depth = need(r.u16_le())?
+    let flags = need(r.u32_le())?
+    let speed = need(r.u16_le())?.to_u32()
+    need(r.skip(8u64))?
+    let clear_index = need(r.u8())?
+    need(r.skip(5u64))?
+    let (wide, tall) = (need(r.u8())?, need(r.u8())?)
+    need(r.skip(92u64))?
+    if !size_ok(w, h) { fail AseFault.Told { why: "The image is too large." } }
+    if depth != 32u16 && depth != 16u16 && depth != 8u16 { fail AseFault.Broken }
+    if frames == 0u64 { fail AseFault.Broken }
+    if frames > MOST_FRAMES { fail AseFault.Told { why: "The file has $frames frames. An animation can have $MOST_FRAMES." } }
+
+    let f = AseFile { w, h, depth, flags, clear_index, room }
+    if wide != tall && wide != 0u8 && tall != 0u8 { f.miss("pixels that aren't square") }
+    let times: Vec<u32> = []
+    for at in 0u64..frames {
+        let size = need(r.u32_le())?.to_u64()
+        if need(r.u16_le())? != 0xf1fau16 || size < 16u64 { fail AseFault.Broken }
+        let old = need(r.u16_le())?.to_u32()
+        let ms = need(r.u16_le())?.to_u32()
+        need(r.skip(2u64))?
+        let new = need(r.u32_le())?
+        times.push(if ms != 0u32 { ms } else if speed != 0u32 { speed } else { FRAME_MS })
+        let start = r.pos()
+        let body = std.bytes.Reader.new(need(r.take(size - 16u64))?)
+        for _ in 0u32..(if new != 0u32 { new } else { old }) {
+            let long = need(body.u32_le())?.to_u64()
+            let kind = need(body.u16_le())?
+            if long < 6u64 { fail AseFault.Broken }
+            let from = start + body.pos()
+            need(body.skip(long - 6u64))?
+            f.chunk(kind, bytes, from, start + body.pos(), at, frames)?
+        }
+    }
+    if f.made.is_empty() { fail AseFault.Told { why: "The file has no layers with pictures." } }
+
+    // The topmost layer that can be painted on, as that's most likely the one to go on with.
+    let active: u64 = 0
+    for i in 0u64..f.made.len() { if !f.made[i].read_only() { active = i } }
+    let AseFile { made, cels, palette, tags, next_link, left_out, .. } = move f
+    let doc = Document.from_layers(move made, active, if palette.is_empty() { default_palette() } else { move palette })
+    doc.tags = move tags
+    doc.next_link = next_link
+    doc.show_cels(move times, move cels, 0u64)
+    Imported { doc: move doc, left_out: move left_out }
+}
+
+/// Reads the bytes `from`..`to`, which are about frame `at`.
+fn AseFile.chunk(mut f: AseFile, kind: u16, bytes: [u8], from: u64, to: u64, at: u64, frames: u64) fails { AseFault } {
+    let r = std.bytes.Reader.new(bytes[from..to])
+    // User data belongs to what came right before, and after the tags to each of them in turn.
+    if kind != 0x2020u16 { f.tag_next = .None }
+    match kind {
+        0x2004u16 => f.read_layer(mut r, frames)?
+        0x2005u16 => f.read_picture(bytes, from, to, at)?
+        0x2007u16 => if need(r.u16_le())? == 2u16 { f.miss("the colour profile") }
+        0x2018u16 => f.read_tags(mut r, frames)?
+        0x2019u16 => f.read_palette(mut r)?
+        0x0004u16 => if !f.new_palette { f.read_old_palette(mut r, false)? }
+        0x0011u16 => if !f.new_palette { f.read_old_palette(mut r, true)? }
+        0x2020u16 => f.read_user_data(mut r)?
+        0x2022u16 => f.miss("slices")
+        0x2023u16 => f.read_tiles(mut r)?
+        _ => {}
+    }
+}
+
+fn text_in(mut r: std.bytes.Reader) -> str fails { AseFault } {
+    let n = need(r.u16_le())?
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(need(r.take(n.to_u64()))?)
+    b.into_str_lossy()
+}
+
+/// Groups aren't kept. What's in a hidden one is hidden, and how clear the group is goes to its layers.
+fn AseFile.read_layer(mut f: AseFile, mut r: std.bytes.Reader, frames: u64) fails { AseFault } {
+    let flags = need(r.u16_le())?
+    let kind = need(r.u16_le())?
+    let level = need(r.u16_le())?
+    need(r.skip(4u64))?
+    let blend = need(r.u16_le())?
+    let opacity = need(r.u8())?.to_u32()
+    need(r.skip(3u64))?
+    let name = text_in(mut r)?
+    let tileset: u64 = if kind == 2u16 { need(r.u32_le())?.to_u64() } else { 0u64 }
+    while f.groups.len() > 0u64 && f.groups[f.groups.len() - 1u64].level >= level { let _ = f.groups.pop() ?? AseGroup { level: 0u16, visible: true, opacity: 255u32 } }
+    let (visible, outer) = if f.groups.is_empty() { (true, 255u32) } else { (f.groups[f.groups.len() - 1u64].visible, f.groups[f.groups.len() - 1u64].opacity) }
+    visible = visible && flags & 1u16 != 0u16
+    // Old files have no opacity for groups or for layers.
+    if f.flags & (if kind == 1u16 { 2u32 } else { 1u32 }) == 0u32 { opacity = 255u32 }
+    opacity = (opacity * outer + 127u32) / 255u32
+    if blend != 0u16 && (kind != 1u16 || f.flags & 2u32 != 0u32) { f.miss("blend modes") }
+    if kind == 1u16 {
+        f.miss("layer groups")
+        f.groups.push(AseGroup { level, visible, opacity })
+        f.layers.push(AseLayer { into: .None })
+        return
+    }
+    // Pictures to draw after, which are larger than the image and not part of it.
+    if flags & 64u16 != 0u16 || kind > 2u16 {
+        f.miss("reference layers")
+        f.layers.push(AseLayer { into: .None })
+        return
+    }
+    let n = f.made.len()
+    if n == MAX_LAYERS { fail AseFault.Told { why: "The file has more than $MAX_LAYERS layers." } }
+    if !fits_file(f.w, f.h, n + 1u64) { fail AseFault.Told { why: TOO_LARGE } }
+    f.layers.push(AseLayer { into: .Some(n), back: flags & 8u16 != 0u16, tileset })
+    f.made.push(Layer { id: 0u64, name: short_name(name, MAX_NAME), image: Image.new(f.w, f.h), visible, opacity: opacity.to_u8(), locked: flags & 2u16 == 0u16 })
+    let cels = Vec.with_capacity<Cel>(frames)
+    for _ in 0u64..frames { cels.push(Cel {}) }
+    f.cels.push(move cels)
+    f.spots.push(Vec.filled<AseSpot>(frames, AseSpot {}))
+}
+
+/// The picture of a layer in frame `at`, or a link to that of an earlier frame.
+fn AseFile.read_picture(mut f: AseFile, bytes: [u8], from: u64, to: u64, at: u64) fails { AseFault } {
+    let r = std.bytes.Reader.new(bytes[from..to])
+    let index = need(r.u16_le())?.to_u64()
+    let (x, y) = (need(r.i16_le())?.to_i64(), need(r.i16_le())?.to_i64())
+    let opacity = need(r.u8())?.to_u32()
+    let kind = need(r.u16_le())?
+    let order = need(r.u16_le())?
+    need(r.skip(5u64))?
+    if index >= f.layers.len() { fail AseFault.Broken }
+    let .Some(into) = f.layers[index].into else { return }
+    if order != 0u16 { f.miss("layers that change their order during the animation") }
+    if kind == 1u16 {
+        let k = need(r.u16_le())?.to_u64()
+        if k >= at { fail AseFault.Broken }
+        // That one can be linked itself.
+        let first = first_linked(f.cels[into], k)
+        // Some early versions could have the same picture in another place or less clear, and its colours are others if the
+        // palette has changed. Here that's a picture of its own.
+        let was = f.spots[into][first]
+        if was.to > 0u64 && (was.x != x || was.y != y || was.opacity != opacity || (f.depth == 8u16 && was.inks != f.inks)) {
+            f.spend(was.to - was.from)?
+            return f.draw(bytes, index, into, at, AseSpot { x, y, opacity, ..was })?
+        }
+        if f.cels[into][first].link == 0u32 {
+            f.cels[into][first].link = f.next_link
+            f.next_link += 1u32
+        }
+        f.cels[into][at] = Cel { link: f.cels[into][first].link }
+        return
+    }
+    f.draw(bytes, index, into, at, AseSpot { x, y, opacity, kind, from: from + r.pos(), to })?
+}
+
+/// Unpacks a picture. What's outside the image is cut off.
+fn AseFile.draw(mut f: AseFile, bytes: [u8], index: u64, into: u64, at: u64, s: AseSpot) fails { AseFault } {
+    f.spots[into][at] = AseSpot { inks: f.inks, ..s }
+    let (x, y) = (s.x, s.y)
+    let r = std.bytes.Reader.new(bytes[s.from..s.to])
+    let (w, h) = (need(r.u16_le())?.to_i64(), need(r.u16_le())?.to_i64())
+    if w == 0 || h == 0 { return }
+    let m = match s.kind {
+        0u16 | 2u16 => {
+            if !size_ok(w, h) { fail AseFault.Told { why: TOO_LARGE } }
+            f.spend((w * h * 4).to_u64())?
+            let long = (w * h).to_u64() * (f.depth / 8u16).to_u64()
+            let back = f.layers[index].back
+            if s.kind == 0u16 { Image { w, h, px: f.colors(need(r.take(long))?, back) } } else { Image { w, h, px: f.colors(unzip(need(r.take(r.remaining()))?, long)?, back) } }
+        }
+        3u16 => f.tiled(mut r, w, h, f.layers[index].tileset)?
+        _ => fail AseFault.Broken
+    }
+    if s.opacity != 255u32 { for p in mut m.px { p = (p & 0xff_ffffu32) | ((((p >> 24u32) * s.opacity + 127u32) / 255u32) << 24u32); if p >> 24u32 == 0u32 { p = 0u32 } } }
+    let all = m.filled()
+    if all.is_empty() { return }
+    let seen = Rect { x0: all.x0 + x, y0: all.y0 + y, x1: all.x1 + x, y1: all.y1 + y }.clip(f.w, f.h)
+    if seen.w() != all.w() || seen.h() != all.h() { f.miss("what's outside the canvas") }
+    if seen.is_empty() { return }
+    f.cels[into][at] = m.part(Rect { x0: seen.x0 - x, y0: seen.y0 - y, x1: seen.x1 - x, y1: seen.y1 - y }).to_cel().moved(seen.x0, seen.y0)
+}
+
+/// The colours of pixels as the file has them. A clear one has none. In a `back`ground layer no place of the palette is clear.
+fn AseFile.colors(f: AseFile, raw: [u8], back: bool) -> Vec<u32> {
+    let each = (f.depth / 8u16).to_u64()
+    let out = Vec.with_capacity<u32>(raw.len / each)
+    let i: u64 = 0
+    while i + each <= raw.len {
+        let c = match each {
+            4u64 => Color.rgba(raw[i], raw[i + 1u64], raw[i + 2u64], raw[i + 3u64])
+            2u64 => Color.rgba(raw[i], raw[i], raw[i], raw[i + 1u64])
+            _ => if (raw[i] == f.clear_index && !back) || raw[i].to_u64() >= f.palette.len() { CLEAR } else { f.palette[raw[i].to_u64()] }
+        }
+        out.push(if c.bits >> 24u32 == 0u32 { 0u32 } else { c.bits })
+        i += each
+    }
+    out
+}
+
+/// Unpacks what has to be `long` bytes.
+fn unzip(data: [u8], long: u64) -> Vec<u8> fails { AseFault } {
+    let how = std.compress.deflate.Options { max_out: long, max_blocks: data.len * 8u64, size_hint: long }
+    let out = try { std.compress.deflate.inflate_zlib(data, how)? } catch { _ => fail AseFault.Broken }
+    if out.len() != long { fail AseFault.Broken }
+    out
+}
+
+/// A picture of `across` by `down` tiles.
+fn AseFile.tiled(mut f: AseFile, mut r: std.bytes.Reader, across: i64, down: i64, tileset: u64) -> Image fails { AseFault } {
+    let bits = need(r.u16_le())?.to_u64()
+    let (id_mask, flip_x, flip_y, flip_xy) = (need(r.u32_le())?, need(r.u32_le())?, need(r.u32_le())?, need(r.u32_le())?)
+    need(r.skip(10u64))?
+    if bits != 8u64 && bits != 16u64 && bits != 32u64 { fail AseFault.Broken }
+    let found: Option<u64> = .None
+    for i in 0u64..f.tiles.len() { if f.tiles[i].id.to_u64() == tileset { found = .Some(i) } }
+    let .Some(which) = found else { fail AseFault.Broken }
+    let (wide, tall) = (across * f.tiles[which].w, down * f.tiles[which].h)
+    if !size_ok(wide, tall) { fail AseFault.Told { why: TOO_LARGE } }
+    f.spend((wide * tall * 4).to_u64())?
+    let t = f.tiles[which]
+    let each = bits / 8u64
+    let raw = unzip(need(r.take(r.remaining()))?, (across * down).to_u64() * each)?
+    let m = Image.new(wide, tall)
+    for k in 0i64..across * down {
+        let n: u32 = 0
+        for b in 0u64..each { n = n | (raw[k.to_u64() * each + b].to_u32() << (b * 8u64).to_u32()) }
+        let id = (n & id_mask).to_u64()
+        if (id == 0u64 && t.first_empty) || id >= t.count { continue }
+        let (left, top) = (k % across * t.w, k / across * t.h)
+        for y in 0i64..t.h { for x in 0i64..t.w {
+            let u = if n & flip_x != 0u32 { t.w - 1 - x } else { x }
+            let v = if n & flip_y != 0u32 { t.h - 1 - y } else { y }
+            let (col, row) = if n & flip_xy != 0u32 && t.w == t.h { (v, u) } else { (u, v) }
+            m.px[m.index(left + x, top + y)] = t.px[((id.to_i64() * t.h + row) * t.w + col).to_u64()]
+        } }
+    }
+    m
+}
+
+fn AseFile.read_tiles(mut f: AseFile, mut r: std.bytes.Reader) fails { AseFault } {
+    let id = need(r.u32_le())?
+    let flags = need(r.u32_le())?
+    let count = need(r.u32_le())?.to_u64()
+    let (w, h) = (need(r.u16_le())?.to_i64(), need(r.u16_le())?.to_i64())
+    need(r.skip(16u64))?
+    let _ = text_in(mut r)?
+    if flags & 1u32 != 0u32 { need(r.skip(8u64))? }
+    if flags & 2u32 == 0u32 { fail AseFault.Told { why: "The file's tiles are in another file." } }
+    let size = need(r.u32_le())?.to_u64()
+    if w == 0 || h == 0 || count == 0u64 { fail AseFault.Broken }
+    if count > MAX_PIXELS.to_u64() || !tiles_ok(w, h, count) { fail AseFault.Told { why: TOO_LARGE } }
+    f.spend((w * h * 4).to_u64() * count)?
+    let px = f.colors(unzip(need(r.take(size))?, (w * h).to_u64() * count * (f.depth / 8u16).to_u64())?, false)
+    f.tiles.push(AseTiles { id, w, h, count, first_empty: flags & 4u32 != 0u32, px: move px })
+}
+
+fn tiles_ok(w: i64, h: i64, count: u64) -> bool { (w * h).to_u64() * count <= MAX_PIXELS.to_u64() }
+
+fn AseFile.read_tags(mut f: AseFile, mut r: std.bytes.Reader, frames: u64) fails { AseFault } {
+    let n = need(r.u16_le())?.to_u64()
+    need(r.skip(8u64))?
+    let first = f.tags.len()
+    if first + n > MOST_TAGS { fail AseFault.Told { why: "The file has more than $MOST_TAGS tags." } }
+    for _ in 0u64..n {
+        let (from, to) = (need(r.u16_le())?.to_u64(), need(r.u16_le())?.to_u64())
+        let way = way_of(need(r.u8())?) ?? Way.Forward
+        let times = need(r.u16_le())?
+        need(r.skip(6u64))?
+        let color = Color.rgba(need(r.u8())?, need(r.u8())?, need(r.u8())?, 255u8)
+        need(r.skip(1u64))?
+        let name = short_name(text_in(mut r)?, MAX_NAME)
+        if from > to || to >= frames { fail AseFault.Broken }
+        f.tags.push(Tag { name, from, to, way, times, color })
+    }
+    f.tag_next = .Some(first)
+}
+
+/// Only the colours of tags are of use.
+fn AseFile.read_user_data(mut f: AseFile, mut r: std.bytes.Reader) fails { AseFault } {
+    let .Some(i) = f.tag_next else { return }
+    if i >= f.tags.len() { return }
+    f.tag_next = .Some(i + 1u64)
+    let flags = need(r.u32_le())?
+    if flags & 1u32 != 0u32 { let _ = text_in(mut r)? }
+    if flags & 2u32 == 0u32 { return }
+    let color = Color.rgba(need(r.u8())?, need(r.u8())?, need(r.u8())?, 255u8)
+    need(r.skip(1u64))?
+    f.tags[i].color = color
+}
+
+fn AseFile.read_palette(mut f: AseFile, mut r: std.bytes.Reader) fails { AseFault } {
+    let (size, first, last) = (need(r.u32_le())?.to_u64(), need(r.u32_le())?.to_u64(), need(r.u32_le())?.to_u64())
+    need(r.skip(8u64))?
+    if size > 65_536u64 || first > last || last >= size { fail AseFault.Broken }
+    f.new_palette = true
+    if size < f.palette.len() {
+        f.palette.truncate(size)
+        f.inks += 1u64
+    }
+    f.fill_palette(size)
+    for i in first..last + 1u64 {
+        let named = need(r.u16_le())? & 1u16 != 0u16
+        f.set_color(i, Color.rgba(need(r.u8())?, need(r.u8())?, need(r.u8())?, need(r.u8())?))
+        if named { let _ = text_in(mut r)? }
+    }
+}
+
+/// Adds black until the palette has at least `size` colours, or as many as there can be.
+fn AseFile.fill_palette(mut f: AseFile, size: u64) {
+    if size > MAX_PALETTE { f.miss("colours after the first $MAX_PALETTE") }
+    let most = std.num.min(size, MAX_PALETTE)
+    if f.palette.len() >= most { return }
+    f.inks += 1u64
+    f.palette.reserve(most - f.palette.len())
+    while f.palette.len() < most { f.palette.push(BLACK) }
+}
+
+fn AseFile.set_color(mut f: AseFile, at: u64, c: Color) {
+    f.fill_palette(at + 1u64)
+    if at >= f.palette.len() || f.palette[at] == c { return }
+    f.palette[at] = c
+    f.inks += 1u64
+}
+
+/// The palette of older files. With `dim`, its numbers go only to 63.
+fn AseFile.read_old_palette(mut f: AseFile, mut r: std.bytes.Reader, dim: bool) fails { AseFault } {
+    let at: u64 = 0
+    for _ in 0u16..need(r.u16_le())? {
+        at += need(r.u8())?.to_u64()
+        let n = need(r.u8())?.to_u64()
+        for _ in 0u64..(if n == 0u64 { 256u64 } else { n }) {
+            let c: [u8; 3] = [need(r.u8())?, need(r.u8())?, need(r.u8())?]
+            if dim { for k in 0u64..3u64 { c[k] = ((c[k] & 63u8).to_u32() * 255u32 / 63u32).to_u8() } }
+            f.set_color(at, Color.rgba(c[0], c[1], c[2], 255u8))
+            at += 1u64
+        }
+    }
+}

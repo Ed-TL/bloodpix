@@ -111,6 +111,7 @@ fn shortcuts(mut v: ui.View<Msg>) {
         v.key(key, shift, Msg.Nudge { dx: dx * FAR_NUDGE, dy: dy * FAR_NUDGE })
     }
     v.key(.Enter, none, Msg.TogglePlay)
+    v.key(.Enter, shift, Msg.PlayAll)
     v.key(.Home, none, Msg.EndFrame { last: false })
     v.key(.End, none, Msg.EndFrame { last: true })
     for (low, msg) in [(110u32, Msg.AddFrame { copies: true }), (98u32, Msg.AddFrame { copies: false }), (99u32, Msg.DeleteFrame)] {
@@ -256,8 +257,12 @@ fn tip_layer(mut v: ui.View<Msg>, a: App) {
     if !tip.open { return }
     let t = ink()
     // Tips under a control are centred on it, inside the window.
-    let wide = v.measure_text(tip.text, ui.Font.sized(11.5, ui.FACE_MEDIUM)) + 20.0 + (if tip.keys == "" { 0.0 } else { 8.0 + v.measure_text(tip.keys, ui.Font.sized(11.5, ui.FACE_REGULAR)) })
     let vp = v.vp()
+    let font = ui.Font.sized(11.5, ui.FACE_MEDIUM)
+    let rest = 20.0 + (if tip.keys == "" { 0.0 } else { 8.0 + v.measure_text(tip.keys, ui.Font.sized(11.5, ui.FACE_REGULAR)) })
+    // The names of tags can be long.
+    let text = cut_text(mut v, tip.text, font, vp.w - 12.0 - rest)
+    let wide = v.measure_text(text, font) + rest
     let left = if tip.below { std.num.clamp(tip.x - wide * 0.5, 6.0f32, std.num.max(6.0f32, vp.w - wide - 6.0)) } else { std.num.min(tip.x, std.num.max(6.0f32, vp.w - wide - 6.0)) }
     let top = if tip.below { tip.y } else { std.num.min(tip.y - 13.0, vp.h - 32.0) }
     let layer = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } })
@@ -275,7 +280,7 @@ fn tip_layer(mut v: ui.View<Msg>, a: App) {
         })
         v.row("card", ui.Box { style: card, w: .Hug, h: .Hug, gap: 8.0 }) { mut v =>
             v.decorative()
-            v.text("text", tip.text, text_style(mut v, 11.5, ui.FACE_MEDIUM, t.text))
+            v.text("text", text, text_style(mut v, 11.5, ui.FACE_MEDIUM, t.text))
             if tip.keys != "" { v.text("keys", tip.keys, text_style(mut v, 11.5, ui.FACE_REGULAR, t.muted)) }
         }
     }

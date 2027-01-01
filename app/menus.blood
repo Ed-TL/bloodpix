@@ -422,7 +422,7 @@ fn size_note(mut v: ui.View<Msg>, fault: Option<str>, text: str) {
 
 /// Cancel, and the button that does what the dialog is for.
 fn dialog_end(mut v: ui.View<Msg>, a: App, key: str, label: str, ready: bool, move msg: Msg) {
-    v.row("buttons", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { mut v =>
+    v.row("buttons", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .Center }) { mut v =>
         dialog_button(mut v, "cancel", a.tr("Cancel"), .Secondary, false, Msg.CloseDialog)
         dialog_button(mut v, key, label, .Primary, !ready, msg.clone())
     }
@@ -476,7 +476,7 @@ fn unsaved_dialog(mut v: ui.View<Msg>, a: App, next: Next) {
     dialog_card(mut v, a.fill("Save the changes to {}?", [name])) { mut v =>
         v.key(.Enter, ui.Mods {}, Msg.SaveFirst)
         v.text("why", a.tr(why), text_style(mut v, 13.0, ui.FACE_REGULAR, t.muted))
-        v.row("buttons", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { mut v =>
+        v.row("buttons", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .Center }) { mut v =>
             dialog_button(mut v, "cancel", a.tr("Cancel"), .Secondary, false, Msg.CloseDialog)
             dialog_button(mut v, "drop", a.tr("Don't save"), .Secondary, false, Msg.DropChanges)
             dialog_button(mut v, "save", a.tr("Save"), .Primary, false, Msg.SaveFirst)

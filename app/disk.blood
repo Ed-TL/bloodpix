@@ -95,6 +95,13 @@ fn App.load(mut a: App, path: str) needs { std.sys.Fs } fails { Trouble } {
     if path.lower().ends_with(".$PROJECT_EXT") {
         let p = try { pix.Project.from_bytes(bytes)? } catch { e => fail Trouble { what: "{} didn't open.", name, why: e.why } }
         a.show_project(move p, path)
+    } else if pix.is_aseprite(bytes) {
+        let p = try { pix.Imported.from_aseprite(bytes)? } catch { e => fail Trouble { what: "{} didn't open.", name, why: e.why } }
+        a.show(move p.doc, .None)
+        a.import_path = .Some(path.clone())
+        let missing: Vec<str> = []
+        for what in p.left_out { missing.push(a.tr(what)) }
+        if !missing.is_empty() { a.say(a.fill("Left out: {}.", [std.text.join(missing, ", ")]), false) }
     } else {
         let image = try { pix.Image.from_file_bytes(bytes)? } catch { e => fail Trouble { what: "{} didn't open.", name, why: e.why } }
         a.show(pix.Document.from_image(move image), .None)
@@ -159,10 +166,13 @@ fn dialogs_ask() -> bool { !(std.os.target() is .Linux) }
 
 fn is_there(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.exists(path)? } catch { _ => true } }
 
+/// A file in the folder where saving starts. The project of an image that was opened goes beside it.
+fn App.save_near(a: App, project: bool) -> Option<str> { if !project { a.png_path() } else if a.path is .Some(_) { a.path.clone() } else { a.import_path.clone() } }
+
 /// Asks for a file to write, starting from the names the document has already.
 fn App.ask_where(mut a: App, title: str, ext: str) -> Option<str> needs { native.Dialogs, std.sys.Fs } {
     let project = ext == PROJECT_EXT
-    let near = if project { a.path.clone() } else { a.png_path() }
+    let near = a.save_near(project)
     let name = if !project && near is .Some(p) { pix.stem(pix.base_name(p)) } else if a.path is .Some(p) { pix.stem(pix.base_name(p)) } else { a.file_name() }
     // The document's own file may be replaced without asking.
     let own = if project { a.path.clone() } else { a.export_path.clone() }

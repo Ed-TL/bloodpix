@@ -1,0 +1,471 @@
+namespace pix
+
+/// Makes files as Aseprite does: a header, and the chunks of each frame.
+struct AseMaker { w: u16 = 4u16, h: u16 = 3u16, depth: u16 = 32u16, flags: u32 = 3u32, clear: u8 = 0u8, frames: Vec<(u16, Vec<Vec<u8>>)> = [] }
+
+fn AseMaker.frame(mut a: AseMaker, ms: u16) { a.frames.push((ms, [])) }
+
+fn AseMaker.add(mut a: AseMaker, kind: u16, move data: std.bytes.Bytes) {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le((data.len() + 6u64).to_u32())
+    b.push_u16_le(kind)
+    b.push_bytes(data.into_vec())
+    let n = a.frames.len()
+    a.frames[n - 1u64].1.push(b.into_vec())
+}
+
+fn AseMaker.bytes(a: AseMaker) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(0u32)
+    for n in [0xa5e0u16, a.frames.len().to_u16(), a.w, a.h, a.depth] { b.push_u16_le(n) }
+    b.push_u32_le(a.flags)
+    b.push_u16_le(70u16)
+    for _ in 0i64..2 { b.push_u32_le(0u32) }
+    b.push_byte(a.clear)
+    while b.len() < 128u64 { b.push_byte(0u8) }
+    for f in a.frames {
+        let size: u64 = 16
+        for c in f.1 { size += c.len() }
+        b.push_u32_le(size.to_u32())
+        for n in [0xf1fau16, f.1.len().to_u16(), f.0, 0u16] { b.push_u16_le(n) }
+        b.push_u32_le(f.1.len().to_u32())
+        for c in f.1 { b.push_bytes(c) }
+    }
+    b.into_vec()
+}
+
+fn words16(mut b: std.bytes.Bytes, all: [i64]) { for n in all { b.push_u16_le((if n < 0 { n + 65_536 } else { n }).to_u16()) } }
+
+fn put_text(mut b: std.bytes.Bytes, text: str) {
+    b.push_u16_le(text.len().to_u16())
+    b.push_str(text)
+}
+
+/// What's unusual in a layer or a picture. Of layers, `flags` has 1 for visible, 2 for one that can be edited, 8 for the
+/// background and 64 for a reference, and `kind` is 1 for a group and 2 for tiles. `loose` pixels aren't packed.
+@derive(Copy)
+struct Odd { flags: i64 = 3, kind: i64 = 0, level: i64 = 0, blend: i64 = 0, opacity: u8 = 255u8, order: i64 = 0, loose: bool = false }
+
+fn AseMaker.layer(mut a: AseMaker, name: str, o: Odd = Odd {}) {
+    let b = std.bytes.Bytes.new()
+    words16(mut b, [o.flags, o.kind, o.level, 0, 0, o.blend])
+    b.push_byte(o.opacity)
+    for _ in 0i64..3 { b.push_byte(0u8) }
+    put_text(mut b, name)
+    if o.kind == 2 { b.push_u32_le(7u32) }
+    a.add(0x2004u16, move b)
+}
+
+/// Packed the way zlib does without making anything smaller.
+fn zipped(raw: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for n in [0x78u8, 0x01u8, 0x01u8] { b.push_byte(n) }
+    b.push_u16_le(raw.len.to_u16())
+    b.push_u16_le(raw.len.to_u16() ^ 0xffffu16)
+    b.push_bytes(raw)
+    let sum = std.compress.deflate.adler32(raw)
+    for k in [24u32, 16u32, 8u32, 0u32] { b.push_byte(((sum >> k) & 255u32).to_u8()) }
+    b.into_vec()
+}
+
+fn cel_head(layer: i64, x: i64, y: i64, kind: i64, opacity: u8, order: i64) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    words16(mut b, [layer, x, y])
+    b.push_byte(opacity)
+    words16(mut b, [kind, order])
+    for _ in 0i64..5 { b.push_byte(0u8) }
+    b
+}
+
+fn AseMaker.cel(mut a: AseMaker, layer: i64, x: i64, y: i64, w: i64, raw: [u8], o: Odd = Odd {}) {
+    let b = cel_head(layer, x, y, if o.loose { 0 } else { 2 }, o.opacity, o.order)
+    words16(mut b, [w, raw.len.to_i64() / (a.depth / 8u16).to_i64() / w])
+    if o.loose { b.push_bytes(raw) } else { b.push_bytes(zipped(raw)) }
+    a.add(0x2005u16, move b)
+}
+
+fn AseMaker.link(mut a: AseMaker, layer: i64, frame: i64, x: i64 = 0, y: i64 = 0, opacity: u8 = 255u8) {
+    let b = cel_head(layer, x, y, 1, opacity, 0)
+    words16(mut b, [frame])
+    a.add(0x2005u16, move b)
+}
+
+fn AseMaker.tag(mut a: AseMaker, tags: [(str, i64, i64, u8, i64)]) {
+    let b = std.bytes.Bytes.new()
+    words16(mut b, [tags.len.to_i64(), 0, 0, 0, 0])
+    for t in tags {
+        words16(mut b, [t.1, t.2])
+        b.push_byte(t.3)
+        words16(mut b, [t.4, 0, 0, 0])
+        for n in [9u8, 8u8, 7u8, 0u8] { b.push_byte(n) }
+        put_text(mut b, t.0)
+    }
+    a.add(0x2018u16, move b)
+}
+
+/// User data with a text and a colour, which goes to what came before it.
+fn AseMaker.note(mut a: AseMaker, r: u8) {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(3u32)
+    put_text(mut b, "hi")
+    for n in [r, 2u8, 3u8, 255u8] { b.push_byte(n) }
+    a.add(0x2020u16, move b)
+}
+
+fn AseMaker.colors(mut a: AseMaker, all: [u32]) {
+    let b = std.bytes.Bytes.new()
+    for n in [all.len.to_u32(), 0u32, all.len.to_u32() - 1u32, 0u32, 0u32] { b.push_u32_le(n) }
+    for i in 0u64..all.len {
+        // Every other one has a name.
+        b.push_u16_le((i % 2u64).to_u16())
+        b.push_u32_le(all[i])
+        if i % 2u64 == 1u64 { put_text(mut b, "red") }
+    }
+    a.add(0x2019u16, move b)
+}
+
+fn both(a: [u8], b: [u8]) -> Vec<u8> {
+    let out = a.to_vec()
+    out.push_bytes(b)
+    out
+}
+
+/// `n` pixels of colour `bits`.
+fn full(bits: u32, n: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for _ in 0u64..n { b.push_u32_le(bits) }
+    b.into_vec()
+}
+
+fn ase_refuses(bytes: [u8]) -> str {
+    try {
+        let _ = Imported.from_aseprite(bytes)?
+        "accepted"
+    } catch { BadFile { why } => why }
+}
+
+const RUST: u32 = 0xff0000ffu32
+const AZURE: u32 = 0xffff8800u32
+
+/// Three frames: a background that all have together, something that moves, and a layer that's hidden and locked.
+fn walk() -> AseMaker {
+    let a = AseMaker {}
+    a.frame(120u16)
+    a.layer("Back")
+    a.layer("Rat ä")
+    a.layer("notes", Odd { flags: 0 })
+    a.colors([RUST, AZURE, 0x80ffffffu32])
+    a.tag([("Idle", 0, 1, 2u8, 0), ("Hit", 2, 2, 0u8, 3), ("End", 2, 2, 1u8, 0)])
+    a.note(200u8)
+    a.note(100u8)
+    a.cel(0, 0, 0, 4, full(AZURE, 12u64))
+    a.cel(1, 1, 1, 2, full(RUST, 2u64))
+    a.note(50u8)
+    a.cel(2, 3, 2, 1, full(RUST, 1u64))
+    a.frame(80u16)
+    a.link(0, 0)
+    a.cel(1, 2, 1, 2, full(RUST, 2u64))
+    a.frame(0u16)
+    a.link(0, 1)
+    a
+}
+
+test "an animation from Aseprite opens with its layers, frames, times, tags and links" {
+    let p = Imported.from_aseprite(walk().bytes())?
+    let d = p.doc
+    assert p.left_out.is_empty() && !d.dirty() && d.is_tidy() && d.w == 4 && d.h == 3 && d.frame == 0u64
+    // A frame without a time has the one that's for all. The last tag has no user data, and that of a picture isn't for it.
+    assert d.times == [120u32, 80u32, 70u32] && names(d) == "BackRat änotes" && d.active == 1u64
+    assert d.layers[1].props() == (LayerProps { name: "Rat ä", visible: true, opacity: 255u8, locked: false }) && d.layers[2].locked && !d.layers[2].visible
+    assert d.palette == [Color { bits: RUST }, Color { bits: AZURE }, Color { bits: 0x80ffffffu32 }]
+    assert d.tags == [Tag { name: "Idle", from: 0u64, to: 1u64, way: .PingPong, color: Color.rgba(200u8, 2u8, 3u8, 255u8) }, Tag { name: "Hit", from: 2u64, to: 2u64, times: 3u16, color: Color.rgba(100u8, 2u8, 3u8, 255u8) }, Tag { name: "End", from: 2u64, to: 2u64, way: .Backward, color: Color.rgba(9u8, 8u8, 7u8, 255u8) }]
+    for (f, want) in [(0u64, ".##."), (1u64, "..##"), (2u64, "....")] {
+        assert d.layers[0].is_linked(f) && !d.layers[1].is_linked(f) && picture(d, 0u64, f).px == Vec.filled<u32>(12u64, AZURE)
+        let row = ""
+        for x in 0i64..4 { row.push(if picture(d, 1u64, f).at(x, 1) == (Color { bits: RUST }) { "#" } else { "." }) }
+        assert row == want
+    }
+    // Painting on the background changes it in every frame, and all of it is saved.
+    d.set_active(0u64)
+    dot(mut d, 0, 0, RED)
+    for f in 0u64..3u64 { assert d.show_frame(f) && d.layers[0].image.at(0, 0) == RED }
+    let q = Project.from_bytes(project_bytes(d, BLACK, WHITE, false, 0u64)?)?.doc
+    assert q.plain().same(d.plain()) && q.is_tidy() && q.frame == 2u64 && q.tags[0].color == d.tags[0].color
+}
+
+test "a link with another place or opacity than the picture it goes to becomes a picture of its own" {
+    let a = AseMaker {}
+    for k in 0i64..6 {
+        a.frame(10u16)
+        if k == 0 { a.layer("L") }
+        match k {
+            0 => a.cel(0, -1, 0, 3, full(RUST, 6u64))
+            1 => a.link(0, 0, -1)
+            2 => a.link(0, 1, 0)
+            3 => a.link(0, 2, 0)
+            4 => a.link(0, 1, -1, 0, 128u8)
+            _ => a.link(0, 0, -1)
+        }
+    }
+    let d = Imported.from_aseprite(a.bytes())?.doc
+    // The first frame that has the same picture, and how wide and clear that is.
+    let want = [(0u64, 2i64, 255u8), (0u64, 2i64, 255u8), (2u64, 3i64, 255u8), (2u64, 3i64, 255u8), (4u64, 2i64, 128u8), (0u64, 2i64, 255u8)]
+    for at in 0u64..6u64 {
+        let m = picture(d, 0u64, at)
+        assert m.filled() == (Rect { x0: 0, y0: 0, x1: want[at].1, y1: 2 }) && m.at(0, 0).a() == want[at].2
+        for other in 0u64..6u64 { assert d.layers[0].shares(at, other) == (want[at].0 == want[other].0) }
+    }
+    assert d.is_tidy()
+}
+
+test "a linked picture has the colours that the palette has in its own frame" {
+    for (depth, apart) in [(8u16, true), (32u16, false)] {
+        let a = AseMaker { depth }
+        a.frame(10u16)
+        a.layer("L")
+        a.colors([0u32, RUST, AZURE])
+        let px: Vec<u8> = if depth == 8u16 { [1u8] } else { full(RUST, 1u64) }
+        a.cel(0, 0, 0, 1, px)
+        a.frame(10u16)
+        // The same colours again change nothing.
+        a.colors([0u32, RUST, AZURE])
+        a.link(0, 0)
+        a.frame(10u16)
+        a.colors([0u32, AZURE, AZURE])
+        a.link(0, 1)
+        a.frame(10u16)
+        a.link(0, 2)
+        let d = Imported.from_aseprite(a.bytes())?.doc
+        let l = d.layers[0]
+        assert l.shares(0u64, 1u64) && l.shares(2u64, 3u64) && l.shares(1u64, 2u64) != apart && d.is_tidy()
+        for at in 0u64..4u64 { assert picture(d, 0u64, at).at(0, 0).bits == (if apart && at > 1u64 { AZURE } else { RUST }) }
+    }
+}
+
+test "a palette keeps its first 256 colours, and the rest are told" {
+    for (n, told) in [(256u32, false), (300u32, true)] {
+        let a = AseMaker {}
+        a.frame(10u16)
+        a.layer("L")
+        let all: Vec<u32> = []
+        for i in 0u32..n { all.push(0xff000000u32 + i) }
+        a.colors(all)
+        let p = Imported.from_aseprite(a.bytes())?
+        assert p.doc.palette.len() == 256u64 && p.doc.palette[255].bits == 0xff0000ffu32 && p.left_out.contains("colours after the first 256") == told
+        // A later one can be shorter.
+        a.colors(all[0u64..3u64])
+        assert Imported.from_aseprite(a.bytes())?.doc.palette.len() == 3u64
+    }
+}
+
+test "a small file can't ask for much memory or time" {
+    // A picture that's kept, one that's empty and one outside: each counts before it's unpacked.
+    let a = AseMaker {}
+    a.frame(10u16)
+    a.layer("L")
+    a.cel(0, 0, 0, 4, full(RUST, 12u64))
+    a.frame(10u16)
+    a.cel(0, 0, 0, 2, full(0u32, 4u64))
+    a.frame(10u16)
+    a.cel(0, 90, 0, 5, full(RUST, 5u64))
+    for (room, ok) in [(84u64, true), (83u64, false), (63u64, false), (47u64, false)] { assert read_in(a.bytes(), room) == (if ok { "accepted" } else { TOO_LARGE }) }
+    // A picture that's made again from the same data counts again, and so does its data: 4 bytes of size, 11 around and 48.
+    let a = AseMaker {}
+    a.frame(10u16)
+    a.layer("L")
+    a.cel(0, 0, 0, 4, full(RUST, 12u64))
+    a.frame(10u16)
+    a.link(0, 0, 1)
+    for (room, ok) in [(159u64, true), (158u64, false), (62u64, false)] { assert read_in(a.bytes(), room) == (if ok { "accepted" } else { TOO_LARGE }) }
+    // A set of two tiles is 8 pixels, and what's made of them 8 more.
+    let t = tiled()
+    for (room, ok) in [(64u64, true), (63u64, false), (31u64, false)] { assert read_in(t.bytes(), room) == (if ok { "accepted" } else { TOO_LARGE }) }
+    // All tags together, in however many pieces.
+    let a = walk()
+    let some = Vec.filled<(str, i64, i64, u8, i64)>(600u64, ("t", 0, 1, 0u8, 0))
+    a.tag(some)
+    a.note(77u8)
+    let d = Imported.from_aseprite(a.bytes())?.doc
+    assert d.tags.len() == 603u64 && d.tags[0].color.r() == 200u8 && d.tags[3].color.r() == 77u8 && d.tags[4].color.r() == 9u8
+    let _ = Project.from_bytes(project_bytes(d, BLACK, WHITE, false, 0u64)?)?
+    a.tag(some[0u64..398u64])
+    assert ase_refuses(a.bytes()) == "The file has more than 1000 tags."
+}
+
+fn read_in(bytes: [u8], room: u64) -> str {
+    try {
+        let _ = read_ase(bytes, room)?
+        "accepted"
+    } catch {
+        AseFault.Told { why } => why
+        AseFault.Broken => "broken"
+    }
+}
+
+test "greys, palettes and how clear something is come out as colours" {
+    let a = AseMaker { depth: 16u16 }
+    a.frame(10u16)
+    a.layer("L", Odd { opacity: 100u8 })
+    a.cel(0, 0, 0, 3, [50u8, 255u8, 9u8, 0u8, 60u8, 100u8], Odd { opacity: 128u8, loose: true })
+    let d = Imported.from_aseprite(a.bytes())?.doc
+    assert d.layers[0].opacity == 100u8 && d.palette == default_palette()
+    assert d.layers[0].image.px[0u64..3u64].to_vec() == [Color.rgba(50u8, 50u8, 50u8, 128u8).bits, 0u32, Color.rgba(60u8, 60u8, 60u8, 50u8).bits]
+    // In very old files the opacity of layers means nothing.
+    a.flags = 0u32
+    assert Imported.from_aseprite(a.bytes())?.doc.layers[0].opacity == 255u8
+
+    let a = AseMaker { depth: 8u16, clear: 1u8 }
+    a.frame(10u16)
+    a.layer("Back", Odd { flags: 11 })
+    a.layer("L")
+    // The older palette counts only if there's no newer one.
+    let old = std.bytes.Bytes.new()
+    words16(mut old, [2])
+    for n in [0u8, 1u8, 63u8, 0u8, 1u8, 1u8, 1u8, 0u8, 63u8, 21u8] { old.push_byte(n) }
+    let was = old.clone()
+    a.add(0x0011u16, move old)
+    for l in 0i64..2 { a.cel(l, 0, 0, 4, [0u8, 1u8, 2u8, 9u8]) }
+    let d = Imported.from_aseprite(a.bytes())?.doc
+    let all = [Color.rgba(255u8, 0u8, 4u8, 255u8).bits, BLACK.bits, Color.rgba(0u8, 255u8, 85u8, 255u8).bits, 0u32]
+    assert d.palette.len() == 3u64 && d.layers[0].image.px[0u64..4u64].to_vec() == all
+    all[1] = 0u32
+    assert d.layers[1].image.px[0u64..4u64].to_vec() == all
+    let a = AseMaker { depth: 8u16, clear: 5u8 }
+    a.frame(10u16)
+    a.layer("L")
+    a.colors([RUST, AZURE])
+    a.add(0x0011u16, move was)
+    a.cel(0, 0, 0, 2, [0u8, 1u8])
+    assert Imported.from_aseprite(a.bytes())?.doc.layers[0].image.px[0u64..2u64].to_vec() == [RUST, AZURE]
+}
+
+test "what can't come along is told, and the rest looks as it did" {
+    let a = AseMaker {}
+    a.frame(10u16)
+    a.layer("hidden group", Odd { flags: 2, kind: 1 })
+    a.layer("in it", Odd { level: 1 })
+    a.layer("group", Odd { kind: 1, opacity: 128u8 })
+    a.layer("inner", Odd { kind: 1, level: 1 })
+    a.layer("deep", Odd { level: 2, opacity: 100u8 })
+    a.layer("top", Odd { blend: 1 })
+    a.layer("photo", Odd { flags: 67 })
+    // Partly and wholly outside, and a picture of the photo that is of no use.
+    a.cel(1, -1, -1, 3, full(RUST, 9u64))
+    a.cel(4, 3, 2, 1, full(RUST, 1u64), Odd { order: 1 })
+    a.cel(5, 40, 0, 1, full(RUST, 1u64))
+    a.cel(6, 0, 0, 1, full(RUST, 1u64))
+    a.add(0x2022u16, std.bytes.Bytes.new())
+    let p = Imported.from_aseprite(a.bytes())?
+    assert p.left_out == ["layer groups", "blend modes", "reference layers", "what's outside the canvas", "layers that change their order during the animation", "slices"]
+    let d = p.doc
+    assert names(d) == "in itdeeptop" && !d.layers[0].visible && d.layers[1].visible && d.layers[1].opacity == 50u8 && d.layers[2].opacity == 255u8 && d.active == 2u64
+    assert d.layers[0].image.filled() == (Rect { x0: 0, y0: 0, x1: 2, y1: 2 }) && d.layers[1].image.at(3, 2) == (Color { bits: RUST }) && d.layers[2].image.filled().is_empty()
+    // Clear pixels outside are nothing to tell about.
+    let a = AseMaker {}
+    a.frame(10u16)
+    a.layer("L")
+    a.cel(0, 0, 0, 1, both(full(RUST, 3u64), full(0x00ffffffu32, 5u64)))
+    let p = Imported.from_aseprite(a.bytes())?
+    assert p.left_out.is_empty() && p.doc.layers[0].image.filled() == (Rect { x0: 0, y0: 0, x1: 1, y1: 3 })
+}
+
+/// Two tiles of two by two: nothing, and four different pixels. The layer has one of each.
+fn tiled() -> AseMaker {
+    let a = AseMaker {}
+    a.frame(10u16)
+    let set = std.bytes.Bytes.new()
+    for n in [7u32, 6u32, 2u32] { set.push_u32_le(n) }
+    words16(mut set, [2, 2, 1, 0, 0, 0, 0, 0, 0, 0])
+    put_text(mut set, "tiles")
+    let raw = full(RUST, 4u64)
+    for n in 1u32..5u32 { raw.push_bytes(full(0xff000000u32 + n, 1u64)) }
+    let packed = zipped(raw)
+    set.push_u32_le(packed.len().to_u32())
+    set.push_bytes(packed)
+    a.add(0x2023u16, move set)
+    a.layer("map", Odd { kind: 2 })
+    a.map(0u32)
+    a
+}
+
+/// A row of two tiles, the first one being tile `n`.
+fn AseMaker.map(mut a: AseMaker, n: u32) {
+    let b = cel_head(0, 0, 1, 3, 255u8, 0)
+    words16(mut b, [2, 1, 32])
+    for k in [0x1fff_ffffu32, 0x8000_0000u32, 0x4000_0000u32, 0x2000_0000u32] { b.push_u32_le(k) }
+    for _ in 0i64..10 { b.push_byte(0u8) }
+    b.push_bytes(zipped(both(full(n, 1u64), full(1u32, 1u64))))
+    a.add(0x2005u16, move b)
+}
+
+test "layers made of tiles become pictures" {
+    let a = tiled()
+    let d = Imported.from_aseprite(a.bytes())?.doc
+    assert d.layers[0].image.filled() == Rect { x0: 2, y0: 1, x1: 4, y1: 3 }
+    for (turn, want) in [(0u32, "1234"), (0x8000_0000u32, "2143"), (0x4000_0000u32, "3412"), (0xc000_0000u32, "4321"), (0x2000_0000u32, "1324")] {
+        a.map(1u32 | turn)
+        let m = Imported.from_aseprite(a.bytes())?.doc.layers[0].image.clone()
+        let seen = ""
+        for (x, y) in [(0i64, 1i64), (1i64, 1i64), (0i64, 2i64), (1i64, 2i64)] { seen.push("${m.at(x, y).bits & 255u32}") }
+        assert seen == want
+    }
+}
+
+test "damaged files from Aseprite are refused, and never do more than that" {
+    let bytes = walk().bytes()
+    assert is_aseprite(bytes) && !is_aseprite(Project { doc: Document.new(40, 40), fg: BLACK, bg: WHITE }.to_bytes()?) && !is_aseprite(Document.new(40, 40).to_png()?)
+    for end in 0u64..bytes.len() { assert ase_refuses(bytes[0..end]) != "accepted" }
+    let k = Dice { n: 4u64 }
+    let refused: u64 = 0
+    for _ in 0u64..4000u64 {
+        let bad = bytes.clone()
+        for _ in 0i64..k.within(1, 4) { bad[k.roll(bad.len())] = k.roll(256u64).to_u8() }
+        let (ok, q) = try { (true, Imported.from_aseprite(bad)?.doc) } catch { BadFile { .. } => (false, Document.new(1, 1)) }
+        if ok { assert q.is_tidy() } else { refused += 1u64 }
+    }
+    assert refused > 400u64
+    for (k, n, want) in [
+        (8u64, 9999u16, "The image is too large."), (6u64, 1001u16, "The file has 1001 frames. An animation can have 1000."),
+        (12u64, 24u16, "The Aseprite file is damaged."), (6u64, 0u16, "The Aseprite file is damaged."), (4u64, 1u16, "This file is not from Aseprite."),
+    ] {
+        let bad = bytes.clone()
+        bad[k] = (n & 255u16).to_u8()
+        bad[k + 1u64] = (n >> 8u16).to_u8()
+        if k == 8u64 { for i in 0u64..4u64 { bad[8u64 + i] = bad[8u64 + i % 2u64] } }
+        assert ase_refuses(bad) == want
+    }
+    // A link to a frame that hasn't come yet or to itself, and a layer that isn't there.
+    for (layer, frame, want) in [(0i64, 0i64, "accepted"), (0i64, 1i64, "The Aseprite file is damaged."), (0i64, 2i64, "The Aseprite file is damaged."), (1i64, 0i64, "The Aseprite file is damaged.")] {
+        let a = AseMaker {}
+        a.frame(50u16)
+        a.layer("Rat")
+        a.cel(0, 0, 0, 4, full(RUST, 12u64))
+        a.frame(50u16)
+        a.link(layer, frame)
+        a.frame(50u16)
+        assert ase_refuses(a.bytes()) == want
+    }
+    // Packed data whose sum or beginning isn't right, and a colour that ends too early.
+    let a = AseMaker {}
+    a.frame(50u16)
+    a.layer("Rat")
+    a.cel(0, 0, 0, 4, full(RUST, 12u64))
+    let whole = a.bytes()
+    assert ase_refuses(whole) == "accepted"
+    for k in [1u64, 4u64, 59u64] {
+        let bad = whole.clone()
+        bad[whole.len() - k] = bad[whole.len() - k] ^ 1u8
+        assert ase_refuses(bad) == "The Aseprite file is damaged."
+    }
+    a.tag([("t", 0, 0, 0u8, 0)])
+    let note = std.bytes.Bytes.new()
+    note.push_u32_le(2u32)
+    for n in [1u8, 2u8, 3u8] { note.push_byte(n) }
+    a.add(0x2020u16, move note)
+    assert ase_refuses(a.bytes()) == "The Aseprite file is damaged."
+    let none = AseMaker {}
+    none.frame(1u16)
+    assert ase_refuses(none.bytes()) == "The file has no layers with pictures."
+    for _ in 0i64..65 { none.layer("L") }
+    assert ase_refuses(none.bytes()) == "The file has more than 64 layers."
+}

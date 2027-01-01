@@ -30,9 +30,11 @@ pub enum Action {
     /// Trades the pixels in `area` of a layer for the held ones. Doing it again undoes it.
     Trade { layer: u64, area: Rect, held: Image }
     /// A frame that came (`adds`) or went. `before` and `after` are the ones shown then, and `held` has the frame whenever the
-    /// document doesn't.
-    FramePresence { at: u64, adds: bool, before: u64, after: u64, held: Option<HeldFrame> }
-    FrameMove { from: u64, to: u64 }
+    /// document doesn't. `tags` are the ones on the other side of the step.
+    FramePresence { at: u64, adds: bool, before: u64, after: u64, held: Option<HeldFrame>, tags: Vec<Tag> }
+    FrameMove { from: u64, to: u64, tags: Vec<Tag> }
+    /// Trades cels of a layer for the held ones, for linking frames. Doing it again undoes it.
+    Cels { layer: u64, held: Vec<HeldCel>, links: Vec<HeldLink> }
     /// How long the frames show.
     Times { before: Vec<u32>, after: Vec<u32> }
     /// Several actions as one step, in the order they're done.
@@ -45,7 +47,7 @@ pub struct Step { id: u64, label: str, action: Action, bytes: u64, frame: u64 }
 /// Whether `a` works on the pictures of the shown frame, so that it has to be the same one again when it's undone.
 fn Action.on_frame(a: Action) -> bool {
     match a {
-        .Pixels { .. } | .Presence { .. } | .Flip { .. } | .Resize { .. } | .Trade { .. } => true
+        .Pixels { .. } | .Presence { .. } | .Flip { .. } | .Resize { .. } | .Trade { .. } | .Cels { .. } => true
         .Many { parts } => {
             for p in parts { if p.on_frame() { return true } }
             false
@@ -87,11 +89,22 @@ pub fn Action.bytes(a: Action) -> u64 {
         .Flip { .. } => 0u64
         .Resize { selection, held, .. } => selection.bytes() + image_bytes(held)
         .Trade { held, .. } => held.px.len() * 4u64
-        .FramePresence { held, .. } => if held is .Some(f) { held_bytes(f.cels) } else { 0u64 }
-        .FrameMove { .. } => 0u64
+        .FramePresence { held, tags, .. } => tag_bytes(tags) + (if held is .Some(f) { held_bytes(f.cels) } else { 0u64 })
+        .FrameMove { tags, .. } => tag_bytes(tags)
+        .Cels { held, links, .. } => {
+            let n = links.len() * 16u64
+            for h in held { n += h.cel.px.len() * 4u64 + 64u64 }
+            n
+        }
         .Times { before, after } => (before.len() + after.len()) * 4u64
         .Many { parts } => all_bytes(parts)
     }
+}
+
+fn tag_bytes(tags: [Tag]) -> u64 {
+    let n: u64 = 0
+    for t in tags { n += t.name.len() + 64u64 }
+    n
 }
 
 fn image_bytes(images: [HeldImages]) -> u64 {

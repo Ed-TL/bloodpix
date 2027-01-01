@@ -1,6 +1,9 @@
 /// Animation: a document has one or more frames, and every layer has a picture of its own in each. One frame is shown at a time.
 /// A layer's `image` is its picture in that one, so everything that edits pixels works on the frame that's seen. The rest wait
 /// in the layer's `cels`. What's done to whole layers, and to the size of the document, is done in every frame.
+///
+/// Frames of a layer can also be linked, which means that they have one picture together. Then it's only in the first one's cel,
+/// or in the layer's image if one of them is shown.
 namespace pix
 
 pub const MOST_FRAMES: u64 = 1000u64
@@ -17,13 +20,25 @@ fn Document.may_take(d: Document, next: u64, room: u64) -> bool { next <= room |
 
 /// A layer's picture in a frame that isn't shown: only the part that has something in it, so an empty one takes nothing.
 @derive(Eq)
-pub struct Cel { area: Rect = Rect {}, px: Vec<u32> = [] }
+pub struct Cel {
+    area: Rect = Rect {}
+    px: Vec<u32> = []
+    /// The same number in all linked ones of a layer, or 0. Nothing is linked if no other one has it.
+    link: u32 = 0u32
+}
 
 /// What a frame is made of, in an undo step while the document doesn't have it: its time, and its picture in each layer.
 pub struct HeldFrame { ms: u32, cels: Vec<Cel> }
 
 /// A layer's pictures in all frames.
 pub struct HeldImages { image: Image, cels: Vec<Cel> }
+
+/// A layer's cel in frame `at`, in an undo step that trades it for the one that the document has.
+pub struct HeldCel { at: u64, cel: Cel }
+
+/// Only the number that links frame `at` had on the other side of such a step. Its picture is the same.
+@derive(Copy)
+pub struct HeldLink { at: u64, link: u32 }
 
 // ---- Pictures that wait
 
@@ -75,8 +90,8 @@ fn Image.wipe(mut m: Image, r: Rect) {
 
 /// The same picture further right and down.
 fn Cel.moved(move c: Cel, x: i64, y: i64) -> Cel {
-    let Cel { area, px } = move c
-    Cel { area: if area.is_empty() { Rect {} } else { Rect { x0: area.x0 + x, y0: area.y0 + y, x1: area.x1 + x, y1: area.y1 + y } }, px: move px }
+    let Cel { area, px, link } = move c
+    Cel { area: if area.is_empty() { Rect {} } else { Rect { x0: area.x0 + x, y0: area.y0 + y, x1: area.x1 + x, y1: area.y1 + y } }, px: move px, link }
 }
 
 fn Cel.to_image(c: Cel, w: i64, h: i64) -> Image {
@@ -102,9 +117,223 @@ fn Layer.used(l: Layer) -> Rect {
     r
 }
 
+// ---- Linked pictures
+
+/// The first frame that has its picture together with frame `at`, or `at` itself.
+fn first_linked(cels: [Cel], at: u64) -> u64 {
+    if cels[at].link != 0u32 { for i in 0u64..at { if cels[i].link == cels[at].link { return i } } }
+    at
+}
+
+/// The next linked frame after `at`.
+fn next_linked(cels: [Cel], at: u64) -> Option<u64> {
+    if cels[at].link != 0u32 { for i in at + 1u64..cels.len { if cels[i].link == cels[at].link { return .Some(i) } } }
+    .None
+}
+
+/// Whether frames `a` and `b` have one picture together.
+pub fn Layer.shares(l: Layer, a: u64, b: u64) -> bool { a == b || (l.cels[a].link != 0u32 && l.cels[a].link == l.cels[b].link) }
+
+/// Whether frame `at` has its picture together with any other.
+pub fn Layer.is_linked(l: Layer, at: u64) -> bool { first_linked(l.cels, at) != at || next_linked(l.cels, at) is .Some(_) }
+
+/// Takes the cel of a frame out. If it had the picture of linked ones, the next of them has it then.
+fn Layer.cut_cel(mut l: Layer, at: u64) -> Cel {
+    let heir = next_linked(l.cels, at)
+    let c = l.cels.remove(at) ?? Cel {}
+    if heir is .Some(n) && !c.area.is_empty() {
+        let link = c.link
+        l.cels[n - 1u64] = std.mem.replace(mut c, Cel { link })
+    }
+    c
+}
+
+/// Puts a cel in at `at`. If it's the first of linked ones now, it takes their picture.
+fn Layer.insert_cel(mut l: Layer, at: u64, move c: Cel) {
+    l.cels.insert(at, move c) ?? ()
+    if first_linked(l.cels, at) != at || !l.cels[at].area.is_empty() { return }
+    if next_linked(l.cels, at) is .Some(n) {
+        let link = l.cels[at].link
+        l.cels[at] = std.mem.replace(mut l.cels[n], Cel { link })
+    }
+}
+
+/// A number for frames that are linked now.
+fn Document.new_link(mut d: Document) -> u32 {
+    d.next_link += 1u32
+    d.next_link - 1u32
+}
+
+/// Links the shown frame of the active layer with the one before, as `link_frames` does.
+pub fn Document.link_back(mut d: Document) -> bool { d.frame > 0u64 && d.link_frames([d.active], d.frame - 1u64, d.frame) }
+
+/// Links frames `from` to `to`, that one too, in each of the layers at `places`. They all get the picture of the first one that
+/// has something, and from then on painting on one of them changes them all. Layers that are hidden or locked stay as they are.
+/// False if nothing changes.
+pub fn Document.link_frames(mut d: Document, places: [u64], from: u64, to: u64) -> bool {
+    if d.drawing || from >= to || to >= d.times.len() { return false }
+    let open: Vec<u64> = []
+    for p in places { if !d.layers[p].read_only() { open.push(p) } }
+    d.relink(open, "Link frames") { mut l, fresh => l.join(from, to, fresh) }
+}
+
+/// Gives the shown frame of the active layer a picture of its own, as `unlink_frames` does.
+pub fn Document.unlink(mut d: Document) -> bool { d.unlink_frames([d.active], d.frame, d.frame) }
+
+/// Gives frames `from` to `to`, that one too, pictures of their own in each of the layers at `places`. They look the same. False if
+/// none of them is linked, or if there's no room.
+pub fn Document.unlink_frames(mut d: Document, places: [u64], from: u64, to: u64) -> bool {
+    if d.drawing || from > to || to >= d.times.len() || d.no_unlink_room(places, from, to) is .Some(_) { return false }
+    d.relink(places, "Unlink frames") { mut l, _ => l.split(from, to) }
+}
+
+/// Does `change` to the links of the layers at `places`, as one undo step. It gets a number for a new link.
+fn Document.relink(mut d: Document, places: [u64], name: str, change: |mut Layer, u32| -> Option<Relinked>) -> bool {
+    d.end_edit()
+    let parts: Vec<Action> = []
+    let seen = Rect {}
+    for p in places {
+        let was = d.layers[p].park(d.frame)
+        let done = change(mut d.layers[p], d.next_link)
+        was = was.join(d.layers[p].unpark(d.frame))
+        let .Some(r) = move done else { continue }
+        d.next_link += 1u32
+        seen = seen.join(was)
+        let Relinked { held, links } = move r
+        parts.push(.Cels { layer: d.layers[p].id, held: move held, links: move links })
+    }
+    if parts.is_empty() { return false }
+    d.changed(if seen.is_empty() { Damage.None } else { Damage.Region { rect: seen } })
+    d.history.push(name.clone(), .Many { parts: move parts })
+    true
+}
+
+/// Whether frames `from` to `to`, that one too, have one picture together in each of the layers at `places`.
+pub fn Document.are_linked(d: Document, places: [u64], from: u64, to: u64) -> bool {
+    for p in places { for at in from + 1u64..to + 1u64 { if !d.layers[p].shares(from, at) { return false } } }
+    true
+}
+
+/// Why frames `from` to `to` can't have pictures of their own in the layers at `places`, or none if nothing prevents that.
+pub fn Document.no_unlink_room(d: Document, places: [u64], from: u64, to: u64, room: u64 = ROOM_BYTES) -> Option<str> {
+    let next = d.picture_bytes()
+    for p in places {
+        let cels = d.layers[p].cels
+        for at in from..to + 1u64 {
+            // Each picture that's linked is looked at once.
+            if cels[at].link == 0u32 || (at > from && first_linked(cels[from..to + 1u64], at - from) != at - from) { continue }
+            let (inside, outside) = (0u64, 0u64)
+            for i in 0u64..cels.len() { if cels[i].link == cels[at].link { if i >= from && i <= to { inside += 1u64 } else { outside += 1u64 } } }
+            let more = if outside > 0u64 { inside } else { inside - 1u64 }
+            if more == 0u64 { continue }
+            let area = d.area_of(p, at)
+            next += (area.w() * area.h() * 4).to_u64() * more
+        }
+    }
+    if d.may_take(next, room) { .None } else { .Some("With more pictures the project would be too large to save.") }
+}
+
+/// What a layer had before its links changed.
+struct Relinked { held: Vec<HeldCel> = [], links: Vec<HeldLink> = [] }
+
+/// Trades a cel, and remembers the old one.
+fn Layer.hold(mut l: Layer, mut r: Relinked, at: u64, move c: Cel) { r.held.push(HeldCel { at, cel: std.mem.replace(mut l.cels[at], move c) }) }
+
+fn Layer.number(mut l: Layer, mut r: Relinked, at: u64, link: u32) {
+    r.links.push(HeldLink { at, link: l.cels[at].link })
+    l.cels[at].link = link
+}
+
+/// Links frames `from` to `to`, that one too, while all pictures wait in the cels. None if they're linked already.
+fn Layer.join(mut l: Layer, from: u64, to: u64, fresh: u32) -> Option<Relinked> {
+    let first = from
+    for i in from..to + 1u64 {
+        if l.cels[first_linked(l.cels, i)].area.is_empty() { continue }
+        first = i
+        break
+    }
+    let all = true
+    for i in from..to + 1u64 { all = all && l.shares(first, i) }
+    if all { return .None }
+    let r = Relinked {}
+    let source = first_linked(l.cels, first)
+    let link = if l.cels[source].link == 0u32 { fresh } else { l.cels[source].link }
+    // Later frames that were linked with one of these keep what they have.
+    for i in from..to + 1u64 {
+        if l.cels[i].link == link || l.cels[i].area.is_empty() { continue }
+        if heir(l.cels, i, to) is .Some(n) {
+            let c = l.cels[i].clone()
+            l.hold(mut r, n, move c)
+        }
+    }
+    // The picture goes to the first of the frames that have it now.
+    let home = std.num.min(source, from)
+    if home != source {
+        let c = Cel { link, ..l.cels[source].clone() }
+        l.hold(mut r, source, Cel { link })
+        l.hold(mut r, home, move c)
+    } else if l.cels[source].link != link { l.number(mut r, source, link) }
+    for i in from..to + 1u64 { if i != home && l.cels[i].link != link { l.hold(mut r, i, Cel { link }) } }
+    .Some(move r)
+}
+
+/// Gives frames `from` to `to`, that one too, pictures of their own, while all pictures wait in the cels. None if they have them.
+fn Layer.split(mut l: Layer, from: u64, to: u64) -> Option<Relinked> {
+    let r = Relinked {}
+    // From the last one on, so that those before still have their links.
+    for back in 0u64..to + 1u64 - from {
+        let i = to - back
+        if !l.is_linked(i) { continue }
+        let first = first_linked(l.cels, i)
+        if first != i {
+            let c = Cel { link: 0u32, ..l.cels[first].clone() }
+            l.hold(mut r, i, move c)
+            continue
+        }
+        // Those that are left are after all of these.
+        if heir(l.cels, i, to) is .Some(n) {
+            let c = l.cels[i].clone()
+            l.hold(mut r, n, move c)
+        }
+        l.number(mut r, i, 0u32)
+    }
+    if r.held.is_empty() { .None } else { .Some(move r) }
+}
+
+/// The first frame after `to` that's linked with frame `at`.
+fn heir(cels: [Cel], at: u64, to: u64) -> Option<u64> {
+    if cels[at].link != 0u32 { for i in to + 1u64..cels.len { if cels[i].link == cels[at].link { return .Some(i) } } }
+    .None
+}
+
+/// Trades cels, and the numbers of `links`, for the held ones. Doing it again undoes it.
+fn Document.trade_cels(mut d: Document, id: u64, mut held: Vec<HeldCel>, mut links: Vec<HeldLink>) {
+    let .Some(a) = d.index_of(id) else { return }
+    let seen = d.layers[a].park(d.frame)
+    for h in mut held { std.mem.swap(mut h.cel, mut d.layers[a].cels[h.at]) }
+    for k in mut links {
+        let now = d.layers[a].cels[k.at].link
+        d.layers[a].cels[k.at].link = k.link
+        k.link = now
+    }
+    seen = seen.join(d.layers[a].unpark(d.frame))
+    d.changed(if seen.is_empty() { Damage.None } else { Damage.Region { rect: seen } })
+}
+
+/// The picture of layer `l` in frame `at`, wherever it is now.
+fn Document.cel_of(d: Document, l: u64, at: u64) -> Cel {
+    let layer = d.layers[l]
+    if layer.shares(at, d.frame) { layer.image.to_cel() } else { layer.cels[first_linked(layer.cels, at)].clone() }
+}
+
+fn Document.area_of(d: Document, l: u64, at: u64) -> Rect {
+    let layer = d.layers[l]
+    if layer.shares(at, d.frame) { layer.image.filled() } else { layer.cels[first_linked(layer.cels, at)].area }
+}
+
 /// Whether layer `l` has anything in frame `at`.
 pub fn Document.has_cel(d: Document, l: u64, at: u64) -> bool {
-    if at != d.frame { return !d.layers[l].cels[at].area.is_empty() }
+    if !d.layers[l].shares(at, d.frame) { return !d.layers[l].cels[first_linked(d.layers[l].cels, at)].area.is_empty() }
     let px = d.layers[l].image.px
     let w = d.w.to_u64()
     for y in 0u64..d.h.to_u64() {
@@ -130,30 +359,34 @@ pub fn Document.picture_bytes(d: Document) -> u64 {
 
 // ---- Showing a frame
 
-/// Puts the pictures of the shown frame away with the others. Gives the part where something was seen. `unpark` comes next.
-fn Document.park(mut d: Document) -> Rect {
-    let at = d.frame
-    let seen = Rect {}
-    for l in mut d.layers {
-        let c = l.image.to_cel()
-        l.image.wipe(c.area)
-        if l.visible { seen = seen.join(c.area) }
-        l.cels[at] = move c
-    }
-    seen
+/// Puts the picture of the shown frame `at` away with the others. Gives the part that it fills. `unpark` comes next.
+fn Layer.park(mut l: Layer, at: u64) -> Rect {
+    let c = l.image.to_cel()
+    let area = c.area
+    l.image.wipe(area)
+    c.link = l.cels[at].link
+    let first = first_linked(l.cels, at)
+    l.cels[first] = move c
+    area
 }
 
-/// Shows frame `at`. Gives the part where something is seen.
-fn Document.unpark(mut d: Document, at: u64) -> Rect {
-    let seen = Rect {}
-    for l in mut d.layers {
-        let c = std.mem.replace(mut l.cels[at], Cel {})
-        l.image.put_cel(c)
-        if l.visible { seen = seen.join(c.area) }
-    }
+/// Makes the picture of frame `at` the layer's image. Gives the part that it fills.
+fn Layer.unpark(mut l: Layer, at: u64) -> Rect {
+    let first = first_linked(l.cels, at)
+    let link = l.cels[at].link
+    let c = std.mem.replace(mut l.cels[first], Cel { link })
+    l.image.put_cel(c)
+    c.area
+}
+
+/// The same for all layers.
+fn Document.park(mut d: Document) { for l in mut d.layers { let _ = l.park(d.frame) } }
+
+/// Shows frame `at`.
+fn Document.unpark(mut d: Document, at: u64) {
+    for l in mut d.layers { let _ = l.unpark(at) }
     d.frame = at
     d.history.frame = at
-    seen
 }
 
 /// Shows another frame, which is no undo step. False during a stroke, or if there's no such frame.
@@ -167,8 +400,17 @@ pub fn Document.show_frame(mut d: Document, at: u64) -> bool {
 
 fn Document.turn_to(mut d: Document, at: u64) {
     if at == d.frame || at >= d.times.len() { return }
-    let was = d.park()
-    let seen = was.join(d.unpark(at))
+    let was = d.frame
+    let seen = Rect {}
+    for l in mut d.layers {
+        // A picture that both have stays where it is.
+        if l.shares(was, at) { continue }
+        let gone = l.park(was)
+        let come = l.unpark(at)
+        if l.visible { seen = seen.join(gone).join(come) }
+    }
+    d.frame = at
+    d.history.frame = at
     d.changed(if seen.is_empty() { Damage.None } else { Damage.Region { rect: seen } })
 }
 
@@ -177,26 +419,29 @@ fn Document.turn_to(mut d: Document, at: u64) {
 /// Why another frame isn't possible, or none if it is. `copies` is for one with the pictures of the shown one.
 pub fn Document.no_frame_room(d: Document, copies: bool = false) -> Option<str> {
     if d.times.len() >= MOST_FRAMES { return .Some("An animation can have $MOST_FRAMES frames.") }
-    let more = if copies { d.layers.len() * (d.w * d.h * 4).to_u64() } else { 0u64 }
+    let more: u64 = 0
+    if copies { for l in d.layers { if !l.is_linked(d.frame) { more += (d.w * d.h * 4).to_u64() } } }
     if d.picture_bytes() + more > ROOM_BYTES { return .Some("With more frames the project would be too large to save.") }
     .None
 }
 
-/// Adds a frame after the shown one, and shows it. It has the same time, and is empty or a copy. False if there's no room for
-/// it, or during a stroke.
+/// Adds a frame after the shown one, and shows it. It has the same time and tags, and is empty or a copy. Linked pictures aren't
+/// copied, as the new frame is linked with them too. False if there's no room for it, or during a stroke.
 pub fn Document.add_frame(mut d: Document, copies: bool = false) -> bool {
     if d.drawing || d.no_frame_room(copies) is .Some(_) { return false }
     d.end_edit()
     let before = d.frame
     let after = before + 1u64
     let cels: Vec<Cel> = []
-    for l in d.layers { cels.push(if copies { l.image.to_cel() } else { Cel {} }) }
+    for l in d.layers { cels.push(if !copies { Cel {} } else if l.is_linked(before) { Cel { link: l.cels[before].link } } else { l.image.to_cel() }) }
+    let tags = d.tags.clone()
+    d.tag_new(before)
     let f = HeldFrame { ms: d.times[before], cels: move cels }
-    let _ = d.park()
+    d.park()
     d.put_frame(after, move f)
-    let _ = d.unpark(after)
+    d.unpark(after)
     d.changed(.All)
-    d.history.push(if copies { "Duplicate frame" } else { "Add frame" }, .FramePresence { at: after, adds: true, before, after, held: .None })
+    d.history.push(if copies { "Duplicate frame" } else { "Add frame" }, .FramePresence { at: after, adds: true, before, after, held: .None, tags: move tags })
     true
 }
 
@@ -206,11 +451,13 @@ pub fn Document.delete_frame(mut d: Document) -> bool {
     if d.drawing || d.times.len() < 2u64 { return false }
     d.end_edit()
     let after = std.num.min(at, d.times.len() - 2u64)
-    let _ = d.park()
+    let tags = d.tags.clone()
+    d.untag(at)
+    d.park()
     let held = d.cut_frame(at)
-    let _ = d.unpark(after)
+    d.unpark(after)
     d.changed(.All)
-    d.history.push("Delete frame", .FramePresence { at, adds: false, before: at, after, held: .Some(move held) })
+    d.history.push("Delete frame", .FramePresence { at, adds: false, before: at, after, held: .Some(move held), tags: move tags })
     true
 }
 
@@ -218,16 +465,18 @@ pub fn Document.delete_frame(mut d: Document) -> bool {
 pub fn Document.move_frame(mut d: Document, from: u64, to: u64) -> bool {
     if d.drawing || from == to || from >= d.times.len() || to >= d.times.len() { return false }
     d.end_edit()
+    let tags = d.tags.clone()
+    d.retag(from, to)
     d.shift_frame(from, to)
-    d.history.push("Move frame", .FrameMove { from, to })
+    d.history.push("Move frame", .FrameMove { from, to, tags: move tags })
     true
 }
 
 fn Document.shift_frame(mut d: Document, from: u64, to: u64) {
-    let _ = d.park()
+    d.park()
     let f = d.cut_frame(from)
     d.put_frame(to, move f)
-    let _ = d.unpark(to)
+    d.unpark(to)
     d.changed(.All)
 }
 
@@ -237,7 +486,7 @@ fn Document.put_frame(mut d: Document, at: u64, move f: HeldFrame) {
     d.times.insert(at, ms) ?? ()
     let n: u64 = 0
     for c in move cels {
-        d.layers[n].cels.insert(at, move c) ?? ()
+        d.layers[n].insert_cel(at, move c)
         n += 1u64
     }
 }
@@ -245,7 +494,7 @@ fn Document.put_frame(mut d: Document, at: u64, move f: HeldFrame) {
 fn Document.cut_frame(mut d: Document, at: u64) -> HeldFrame {
     let ms = d.times.remove(at) ?? FRAME_MS
     let cels = Vec.with_capacity<Cel>(d.layers.len())
-    for l in mut d.layers { cels.push(l.cels.remove(at) ?? Cel {}) }
+    for l in mut d.layers { cels.push(l.cut_cel(at)) }
     HeldFrame { ms, cels: move cels }
 }
 
@@ -269,7 +518,7 @@ pub fn Document.set_times(mut d: Document, from: u64, to: u64, ms: u32) -> bool 
 /// What the pictures of these layers fill together in frame `at`, which isn't the shown one.
 fn Document.merged_area(d: Document, places: [u64], at: u64) -> Rect {
     let area = Rect {}
-    for p in places { if d.layers[p].visible && d.layers[p].opacity != 0u8 { area = area.join(d.layers[p].cels[at].area) } }
+    for p in places { if d.layers[p].visible && d.layers[p].opacity != 0u8 { area = area.join(d.area_of(p, at)) } }
     area
 }
 
@@ -281,6 +530,7 @@ pub fn Document.no_merge_room(d: Document, ids: [u64], room: u64 = ROOM_BYTES) -
     // One image of the shown frame is left of theirs.
     was += places.len().saturating_sub(1u64) * (d.w * d.h * 4).to_u64()
     for at in 0u64..d.times.len() {
+        if at == d.frame { continue }
         let r = d.merged_area(places, at)
         now += (r.w() * r.h() * 4).to_u64()
     }
@@ -295,11 +545,12 @@ fn Document.merged_cel(d: Document, places: [u64], at: u64) -> Cel {
     for p in places {
         let l = d.layers[p]
         if !l.visible || l.opacity == 0u8 { continue }
-        let a = l.cels[at].area
+        let c = d.cel_of(p, at)
+        let a = c.area
         let from: u64 = 0
         for y in a.y0..a.y1 {
             let to = m.index(a.x0 - area.x0, y - area.y0)
-            for k in 0u64..a.w().to_u64() { m.px[to + k] = blend_over(m.px[to + k], l.cels[at].px[from + k], l.opacity.to_u32()) }
+            for k in 0u64..a.w().to_u64() { m.px[to + k] = blend_over(m.px[to + k], c.px[from + k], l.opacity.to_u32()) }
             from += a.w().to_u64()
         }
     }

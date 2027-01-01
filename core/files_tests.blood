@@ -113,9 +113,65 @@ test "an animation comes back as it was saved, whichever frame is shown" {
     }
 }
 
-test "a damaged file never does more than get refused" {
+/// A project as version 4 had it, without tags and links.
+fn bytes_v4(p: Project) -> Vec<u8> {
+    let d = p.doc
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(MAGIC)
+    b.push_u16_le(4u16)
+    b.push_u16_le(0u16)
+    for n in [d.w.to_u32(), d.h.to_u32(), d.layers.len().to_u32(), d.active.to_u32(), d.times.len().to_u32(), d.frame.to_u32(), 1u32, p.fg.bits, p.bg.bits, d.palette.len().to_u32()] { b.push_u32_le(n) }
+    for c in d.palette { b.push_u32_le(c.bits) }
+    b.push_u64_le(p.time_ms)
+    for ms in d.times { b.push_u32_le(ms) }
+    for l in 0u64..d.layers.len() {
+        let layer = d.layers[l]
+        push_name(mut b, layer.name)
+        b.push_byte(if layer.visible { 1u8 } else { 0u8 })
+        b.push_byte(layer.opacity)
+        b.push_u16_le(if layer.locked { LOCKED } else { 0u16 })
+        for at in 0u64..d.times.len() { let _ = push_cel(mut b, d.cel_of(l, at)) }
+    }
+    b.into_vec()
+}
+
+test "the first projects with frames still open" {
     let p = sample()
     assert p.doc.add_frame(true) && p.doc.add_frame()
+    dot(mut p.doc, 1, 2, RED)
+    for at in 0u64..3u64 {
+        assert p.doc.show_frame(at)
+        let q = Project.from_bytes(bytes_v4(p))?
+        assert q.doc.plain().same(p.doc.plain()) && q.doc.is_tidy() && q.doc.tags.is_empty() && q.time_ms == p.time_ms
+    }
+}
+
+test "linked pictures are in the file once, and come back linked" {
+    let p = Project { doc: Document.new(40, 40), fg: BLACK, bg: WHITE }
+    let k = Dice { n: 8u64 }
+    for i in 0u64..1600u64 { p.doc.layers[0].image.px[i] = k.roll(0x1_0000_0000u64).to_u32() }
+    assert p.doc.add_frame() && p.doc.link_back()
+    p.doc.tags = [Tag { name: "Run ä", from: 0u64, to: 1u64, way: .PingPongBackward, times: 7u16, color: RED }, Tag { name: "", from: 1u64, to: 1u64 }]
+    let one = p.to_bytes()?.len()
+    for _ in 0i64..20 { assert p.doc.add_frame(true) }
+    for at in [0u64, 9u64, 21u64] {
+        assert p.doc.show_frame(at)
+        let bytes = p.to_bytes()?
+        assert bytes.len() == one + 20u64 * 6u64
+        let q = Project.from_bytes(bytes)?
+        assert q.doc.plain().same(p.doc.plain()) && q.doc.is_tidy() && q.doc.frame == at && q.to_bytes()? == bytes
+        // A new link there isn't mixed up with the old ones.
+        assert q.doc.add_layer() && (at == 0u64 || q.doc.link_back()) && q.doc.is_tidy()
+    }
+}
+
+test "a damaged file never does more than get refused" {
+    let p = sample()
+    p.doc.tags = [Tag { name: "Run", from: 0u64, to: 0u64 }]
+    assert p.doc.add_frame(true) && p.doc.add_frame()
+    p.doc.layers[p.doc.active].locked = false
+    p.doc.layers[p.doc.active].visible = true
+    assert p.doc.link_back()
     let bytes = p.to_bytes()?
     for end in 0u64..bytes.len() { assert refuses(bytes[0..end]) != "accepted" }
     let k = Dice { n: 12u64 }
@@ -123,7 +179,8 @@ test "a damaged file never does more than get refused" {
     for _ in 0u64..3000u64 {
         let bad = bytes.clone()
         for _ in 0i64..k.within(1, 4) { bad[k.roll(bad.len())] = k.roll(256u64).to_u8() }
-        if refuses(bad) != "accepted" { refused += 1u64 }
+        let (ok, q) = try { (true, Project.from_bytes(bad)?.doc) } catch { BadFile { .. } => (false, Document.new(1, 1)) }
+        if ok { assert q.is_tidy() } else { refused += 1u64 }
     }
     assert refused > 300u64
 }
@@ -148,7 +205,7 @@ test "a picture whose box is wrong is refused" {
 test "a file has room for more than the pictures" {
     // The most that can come on top of them: each picture's box and length and the start of its parts, and everything else.
     let cels = MAX_LAYERS * MOST_FRAMES
-    let rest = cels * 14u64 + MAX_PICTURE_BYTES / 4u64 / MAX_PART * 2u64 + MAX_LAYERS * (MAX_NAME + 6u64) + MOST_FRAMES * 4u64 + MAX_PALETTE * 4u64 + 100u64
+    let rest = cels * 16u64 + MOST_TAGS * (MAX_NAME + 14u64) + MAX_PICTURE_BYTES / 4u64 / MAX_PART * 2u64 + MAX_LAYERS * (MAX_NAME + 6u64) + MOST_FRAMES * 4u64 + MAX_PALETTE * 4u64 + 100u64
     assert MAX_PICTURE_BYTES + rest <= MAX_FILE_BYTES
     // Packing adds nothing else, whatever the pixels are.
     let k = Dice { n: 3u64 }

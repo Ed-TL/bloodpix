@@ -1,0 +1,84 @@
+namespace pix
+
+/// `n` frames without tags.
+fn film(n: u64) -> Document {
+    let d = Document.new(2, 2)
+    for _ in 1u64..n { let _ = d.add_frame() }
+    d
+}
+
+fn tagged(d: Document) -> str {
+    let out: Vec<str> = []
+    for t in d.tags { out.push("${t.name}${t.from}-${t.to}") }
+    std.text.join(out, " ")
+}
+
+test "tags follow their frames when some come, go or move" {
+    for (what, at, to, want) in [
+        // A new frame belongs with the one that it came after.
+        ("add", 0u64, 0u64, "a0-3 b4-4 c5-7 o3-5"), ("add", 2u64, 0u64, "a0-3 b4-4 c5-7 o2-5"), ("add", 3u64, 0u64, "a0-2 b3-4 c5-7 o2-5"), ("add", 6u64, 0u64, "a0-2 b3-3 c4-7 o2-4"),
+        ("delete", 0u64, 0u64, "a0-1 b2-2 c3-5 o1-3"), ("delete", 3u64, 0u64, "a0-2 c3-5 o2-3"), ("delete", 6u64, 0u64, "a0-2 b3-3 c4-5 o2-4"),
+        // Inside its tag, also to its ends.
+        ("move", 0u64, 2u64, "a0-2 b3-3 c4-6 o1-4"), ("move", 6u64, 4u64, "a0-2 b3-3 c4-6 o2-5"),
+        // Into the middle of another one, and between two.
+        ("move", 0u64, 5u64, "a0-1 b2-2 c3-6 o1-3"), ("move", 6u64, 1u64, "a0-3 b4-4 c5-6 o3-5"), ("move", 6u64, 0u64, "a1-3 b4-4 c5-6 o3-5"),
+        // One that is all of its tag takes it along.
+        ("move", 3u64, 0u64, "a1-3 b0-0 c4-6 o3-4"), ("move", 3u64, 6u64, "a0-2 b6-6 c3-5 o2-3"),
+    ] {
+        let d = film(7u64)
+        d.tags = [Tag { name: "a", from: 0u64, to: 2u64 }, Tag { name: "b", from: 3u64, to: 3u64 }, Tag { name: "c", from: 4u64, to: 6u64 }, Tag { name: "o", from: 2u64, to: 4u64 }]
+        let was = tagged(d)
+        assert d.show_frame(at)
+        assert match what { "add" => d.add_frame(), "delete" => d.delete_frame(), _ => d.move_frame(at, to) }
+        assert "$what $at $to ${tagged(d)}" == "$what $at $to $want"
+        assert d.undo() && tagged(d) == was && d.redo() && tagged(d) == want && d.undo() && tagged(d) == was
+    }
+}
+
+test "moving a frame keeps the others in the tags that they had" {
+    let k = Dice { n: 9u64 }
+    for _ in 0u64..3000u64 {
+        let n = 2u64 + k.roll(7u64)
+        let from = k.roll(n)
+        let d = film(1u64)
+        d.times = Vec.filled<u32>(n, 1u32)
+        d.tags = [Tag { name: "t", from, to: from + k.roll(n - from) }]
+        let (at, to) = (k.roll(n), k.roll(n))
+        // Which frames had it, in their new places.
+        let had: Vec<bool> = []
+        for i in 0u64..n { had.push(d.tags[0].has(i)) }
+        let one = had.remove(at)?
+        let others = false
+        for h in had { others = others || h }
+        d.retag(at, to)
+        let now: Vec<bool> = []
+        for i in 0u64..n { now.push(d.tags[0].has(i)) }
+        let has = now.remove(to)?
+        assert now == had && (others || has == one) && (one || !has || (to > 0u64 && to < n - 1u64))
+    }
+}
+
+test "the shortest tag of a frame is the one that plays, and each way goes as it should" {
+    let d = film(6u64)
+    d.tags = [Tag { name: "all", from: 0u64, to: 4u64 }, Tag { name: "in", from: 1u64, to: 3u64, way: .Backward }, Tag { name: "one", from: 2u64, to: 2u64 }]
+    assert d.tag_at(0u64) == .Some(0u64) && d.tag_at(1u64) == .Some(1u64) && d.tag_at(2u64) == .Some(2u64) && d.tag_at(5u64) is .None
+    // In any order. Of two as long, the first one.
+    let tags = d.tags.clone()
+    d.tags.reverse()
+    let last = tags.len() - 1u64
+    assert d.tag_at(0u64) == .Some(last) && d.tag_at(1u64) == .Some(last - 1u64) && d.tag_at(2u64) == .Some(last - 2u64)
+    d.tags = move tags
+    assert d.course(5u64) == (Course { from: 0u64, to: 5u64 }) && d.course(1u64, true) == d.course(5u64) && d.course(3u64) == (Course { from: 1u64, to: 3u64, way: .Backward, back: true })
+    for (way, want) in [(Way.Forward, "2312312"), (Way.Backward, "2132132"), (Way.PingPong, "2321232"), (Way.PingPongBackward, "2123212")] {
+        d.tags = [Tag { name: "t", from: 1u64, to: 3u64, way }]
+        let c = d.course(2u64)
+        let (at, seen) = (2u64, "")
+        for _ in 0i64..7 {
+            seen.push("$at")
+            at = c.next(at)
+        }
+        assert "$way $seen" == "$way $want"
+    }
+    let one = Course { from: 2u64, to: 2u64, way: .PingPong }
+    assert one.next(2u64) == 2u64
+}

@@ -287,6 +287,8 @@ pub enum Msg {
     CarryStop
     /// Plays the animation, or stops it and goes back to the frame where that started.
     TogglePlay
+    /// The same for the whole animation, whatever tags it has.
+    PlayAll
     /// The next frame is due.
     PlayDue
     StepFrame { by: i64 }
@@ -295,6 +297,12 @@ pub enum Msg {
     PressCel { frame: u64, layer: Option<u64> }
     /// A press on the number of a frame, which can be dragged from there on.
     GrabFrame { frame: u64 }
+    /// Selects the pictures of the timeline up to this one.
+    StretchCels { frame: u64, layer: Option<u64> }
+    /// Shows where a tag starts.
+    PressTag { tag: u64 }
+    /// Links the selected frames, or the shown one with the one before, or unlinks them.
+    ToggleLink
     /// Adds a frame after the shown one: a copy of it, or an empty one.
     AddFrame { copies: bool }
     DeleteFrame
@@ -403,6 +411,8 @@ pub enum Msg {
     OpenMenu { menu: Menu }
     Pick { group: u64, item: u64 }
     Hover { text: str, keys: str, x: f32, y: f32, below: bool }
+    /// The pointer is over a tag of the timeline.
+    HoverTag { tag: u64, x: f32, y: f32 }
     Unhover
     TipDue
     NoticeOver
@@ -461,6 +471,7 @@ pub fn App.show(mut a: App, move doc: pix.Document, path: Option<str>) {
     a.layer_carry = .None
     a.swatch_carry = .None
     a.playing = .None
+    if a.strip.told is .Some(_) { a.tip = .None }
     a.strip = Strip { open: a.strip.open }
     a.follow_strip()
     a.fitted = true
@@ -765,7 +776,10 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.keys = on
             if on { a.in_field = false } else { a.space = false }
         }
-        .Escape => { if a.held is .Some(_) { a.stop_gesture() } else if a.space && !key_ups() { a.space = false } else if !a.is_typing() { a.doc.select(pix.Selection {}) } }
+        .Escape => { if a.held is .Some(_) { a.stop_gesture() } else if a.space && !key_ups() { a.space = false } else if !a.is_typing() {
+            a.strip.span = .None
+            a.doc.select(pix.Selection {})
+        } }
 
         .SetTool { tool } => {
             if !a.tools.active() { a.tools.tool = tool }
@@ -962,6 +976,22 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .TogglePlay => {
             a.toggle_play()
+            cmds.focus(canvas_id())
+        }
+        .PlayAll => {
+            a.toggle_play(true)
+            cmds.focus(canvas_id())
+        }
+        .StretchCels { frame, layer } => {
+            a.stretch_cels(frame, layer)
+            cmds.focus(canvas_id())
+        }
+        .PressTag { tag } => {
+            a.press_tag(tag)
+            cmds.focus(canvas_id())
+        }
+        .ToggleLink => {
+            a.toggle_link()
             cmds.focus(canvas_id())
         }
         // `tick` has the time.
@@ -1227,9 +1257,12 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if group < groups.len() && item < groups[group].len() { return update(mut a, groups[group][item].msg.clone(), mut cmds) }
         }
         .Hover { text, keys, x, y, below } => {
-            // Once one tip is open, the next one opens at once.
-            let warm = a.tip is .Some(t) && t.open
-            a.tip = .Some(Tip { text: move text, keys: move keys, x, y, below, since_ns: a.now_ns, open: warm })
+            a.strip.told = .None
+            a.open_tip(move text, move keys, x, y, below)
+        }
+        .HoverTag { tag, x, y } => if tag < a.doc.tags.len() {
+            a.strip.told = .Some((tag, a.strip.first))
+            a.open_tip(a.tag_text(tag), "", x, y, true)
         }
         .Unhover => a.tip = .None
         .TipDue => { if a.tip is .Some(t) { a.tip = .Some(Tip { open: true, ..t.clone() }) } }
@@ -1268,6 +1301,12 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     }
     a.numbers_ready = a.dialog.has_numbers()
     a.settle()
+}
+
+/// Opens a tooltip soon, or at once if there's one already.
+fn App.open_tip(mut a: App, move text: str, move keys: str, x: f32, y: f32, below: bool) {
+    let warm = a.tip is .Some(t) && t.open
+    a.tip = .Some(Tip { text: move text, keys: move keys, x, y, below, since_ns: a.now_ns, open: warm })
 }
 
 /// Follows what an edit has done to the document.

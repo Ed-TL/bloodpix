@@ -1,5 +1,6 @@
 /// The timeline under the canvas: the frames of the animation from left to right and the layers below one another, with a dot
-/// where a layer has something in a frame. Also playing the animation.
+/// where a layer has something in a frame, and a line between dots that are one picture. The tags are above the frames that
+/// have them. Several pictures can be selected and linked at once. Also playing the animation.
 namespace bloodpix
 
 /// The height of the timeline with the line above it, in points: the buttons, the numbers of the frames, the rows of some
@@ -15,6 +16,9 @@ const CEL_W: f32 = 24.0
 const NAMES_W: f32 = 120.0
 /// Room at the right for the bar that tells which layers show.
 const STRIP_EDGE: f32 = 8.0
+/// A row of tags, which makes the timeline that much higher, and how many there can be. Tags of the same frame need their own.
+const TAG_H: f32 = 17.0
+const TAG_ROWS: u64 = 3u64
 
 /// What the timeline shows and what's going on there.
 pub struct Strip {
@@ -30,6 +34,12 @@ pub struct Strip {
     /// Which layers have something in the shown frame, as the document was at `revision`.
     filled: Vec<bool> = []
     revision: Option<u64> = .None
+    /// Which tags are in each row, from the left.
+    tags: Vec<Vec<u64>> = []
+    /// The tag that the open hint is about, and the first frame that showed then.
+    told: Option<(u64, u64)> = .None
+    /// The selected pictures, if there are several.
+    span: Option<Span> = .None
     /// The frame whose number is being held, and its way to a new place once it has moved.
     grabbed: Option<u64> = .None
     carry: Option<Carry> = .None
@@ -40,11 +50,24 @@ pub struct Strip {
     wheel: f32 = 0.0
 }
 
-/// An animation that plays: the frame where it started, and when the next one is due. That's known once the clock has moved.
+/// Pictures in the timeline from one corner to the opposite one. The first corner is in the active layer, and the other one in
+/// the shown frame. The corners can be any way round.
 @derive(Copy, Eq, Show)
-pub struct Play { from: u64, due_ns: Option<u64> = .None }
+pub struct Span { frame: u64, layer: u64, to_frame: u64, to_layer: u64 }
 
-pub fn App.strip_h(a: App) -> f32 { if a.strip.open { TIMELINE_H } else { 0.0 } }
+fn Span.frames(s: Span) -> (u64, u64) { (std.num.min(s.frame, s.to_frame), std.num.max(s.frame, s.to_frame)) }
+
+fn Span.has(s: Span, frame: u64, layer: u64) -> bool {
+    let (from, to) = s.frames()
+    frame >= from && frame <= to && layer >= std.num.min(s.layer, s.to_layer) && layer <= std.num.max(s.layer, s.to_layer)
+}
+
+/// An animation that plays: the frame where it started, which ones play, and when the next one is due. That's known once the
+/// clock has moved.
+@derive(Copy, Eq, Show)
+pub struct Play { from: u64, course: pix.Course, due_ns: Option<u64> = .None }
+
+pub fn App.strip_h(a: App) -> f32 { if a.strip.open { TIMELINE_H + a.strip.tags.len().to_f32() * TAG_H } else { 0.0 } }
 
 /// How many frames fit side by side.
 fn App.strip_columns(a: App) -> u64 {
@@ -54,12 +77,18 @@ fn App.strip_columns(a: App) -> u64 {
 
 // ---- Playing
 
-fn App.toggle_play(mut a: App) {
+/// Plays the frames that have the same tag as the shown one, or `all`.
+fn App.toggle_play(mut a: App, all: bool = false) {
     if a.playing is .Some(_) { return a.stop_playing(true) }
-    if a.doc.times.len() < 2u64 || a.tools.active() || a.held is .Some(_) || a.strip.grabbed is .Some(_) || a.is_busy() { return }
+    if a.doc.times.len() < 2u64 || a.tools.active() || a.held is .Some(_) || a.strip.grabbed is .Some(_) || a.layer_carry is .Some(_) || a.swatch_carry is .Some(_) || a.is_busy() { return }
+    let course = a.doc.course(a.doc.frame, all)
+    if course.from == course.to { return a.say(a.fill("{} has only one frame. Shift+Enter plays all of them.", [a.tag_name(a.doc.frame)]), false) }
     a.doc.end_edit()
-    a.playing = .Some(Play { from: a.doc.frame })
+    a.playing = .Some(Play { from: a.doc.frame, course })
 }
+
+/// The name of the tag that plays from frame `at`.
+fn App.tag_name(a: App, at: u64) -> str { if a.doc.tag_at(at) is .Some(i) { a.doc.tags[i].name.clone() } else { "" } }
 
 /// Stops, and shows the frame where it started again if it goes `back`.
 fn App.stop_playing(mut a: App, back: bool) {
@@ -73,19 +102,19 @@ fn frame_ns(ms: u32) -> u64 { ms.to_u64() * 1_000_000u64 }
 /// Shows the frame that's due.
 fn App.play_on(mut a: App) {
     let .Some(p) = a.playing else { return }
-    let n = a.doc.times.len()
+    let course = p.course
     let at = a.doc.frame
     let due = p.due_ns ?? a.now_ns + frame_ns(a.doc.times[at])
     // A frame that's late still gives the next one its time from when it should have shown, so that it doesn't play slower
     // than it is. What was missed while the computer slept isn't played.
     let turns: u64 = 0
-    while a.now_ns >= due && turns < n {
-        at = (at + 1u64) % n
+    while a.now_ns >= due && turns < a.doc.times.len() {
+        at = course.next(at)
         due += frame_ns(a.doc.times[at])
         turns += 1u64
     }
     if a.now_ns >= due { due = a.now_ns + frame_ns(a.doc.times[at]) }
-    a.playing = .Some(Play { from: p.from, due_ns: .Some(due) })
+    a.playing = .Some(Play { from: p.from, course, due_ns: .Some(due) })
     if at == a.doc.frame { return }
     // The pictures that wait tell at once whether they're empty.
     a.strip.filled.clear()
@@ -99,14 +128,14 @@ fn App.play_on(mut a: App) {
 /// flashes by.
 fn App.plays_through(a: App, m: Msg) -> bool {
     if m is .Down { button, .. } { return a.space || button == .Middle }
-    m is .TogglePlay | .PlayDue | .Move { .. } | .Up { .. } | .Stop | .Leave | .Wheel { .. } | .Space { .. } | .Mods { .. } | .Focused { .. }
+    m is .TogglePlay | .PlayAll | .PlayDue | .Move { .. } | .Up { .. } | .Stop | .Leave | .Wheel { .. } | .Space { .. } | .Mods { .. } | .Focused { .. }
         | .March | .Fit | .ActualSize | .Zoom { .. } | .ToggleGrid | .ToggleTiles | .ToggleTiling { .. } | .ToggleTimeline | .TurnStrip { .. } | .OpenMenu { .. } | .Pick { .. }
-        | .Hover { .. } | .Unhover | .TipDue | .NoticeOver | .Sized | .CopyDue
+        | .Hover { .. } | .HoverTag { .. } | .Unhover | .TipDue | .NoticeOver | .Sized | .CopyDue
 }
 
 /// Whether this goes on from the frame that's playing, and not from where it started.
 fn App.takes_frame(a: App, m: Msg) -> bool {
-    m is .StepFrame { .. } | .EndFrame { .. } | .PressCel { .. } | .GrabFrame { .. } || (m is .Nudge { dx, dy } && a.steps_frame(dx, dy))
+    m is .StepFrame { .. } | .EndFrame { .. } | .PressCel { .. } | .GrabFrame { .. } | .PressTag { .. } | .StretchCels { .. } || (m is .Nudge { dx, dy } && a.steps_frame(dx, dy))
 }
 
 // ---- Frames
@@ -126,14 +155,77 @@ fn App.step_frame(mut a: App, by: i64) {
     a.go_to_frame((((a.doc.frame.to_i64() + by) % n + n) % n).to_u64())
 }
 
+/// Whether there's such a frame and layer. A message can come after they have gone.
+fn App.has_place(a: App, frame: u64, layer: Option<u64>) -> bool { frame < a.doc.times.len() && (layer ?? 0u64) < a.doc.layers.len() }
+
 /// A press on the timeline: on a frame, and maybe where a layer has its picture in it.
 fn App.press_cel(mut a: App, frame: u64, layer: Option<u64>) {
-    if a.tools.active() { return }
+    if a.tools.active() || !a.has_place(frame, layer) { return }
+    a.strip.span = .None
     a.finish_rename()
     a.go_to_frame(frame)
     if layer is .Some(l) && l != a.doc.active {
         a.doc.set_active(l)
         a.chosen.clear()
+    }
+}
+
+/// Selects the pictures up to this frame and layer, and shows the frame. They start from the picture that was shown before, or from
+/// where the selected ones started.
+fn App.stretch_cels(mut a: App, frame: u64, layer: Option<u64>) {
+    if a.tools.active() || !a.has_place(frame, layer) { return }
+    a.finish_rename()
+    let s = a.strip.span ?? Span { frame: a.doc.frame, layer: a.doc.active, to_frame: a.doc.frame, to_layer: a.doc.active }
+    a.go_to_frame(frame)
+    s = Span { to_frame: a.doc.frame, to_layer: layer ?? s.to_layer, ..s }
+    a.strip.span = if s.frame == s.to_frame && s.layer == s.to_layer { .None } else { .Some(s) }
+}
+
+/// Shows the first frame of a tag, so that it can be played.
+fn App.press_tag(mut a: App, tag: u64) {
+    if tag < a.doc.tags.len() { a.press_cel(a.doc.tags[tag].from, .None) }
+}
+
+/// The frames and layers that the link button is about: the selected pictures, or else the shown one.
+fn App.link_span(a: App) -> Span { a.strip.span ?? Span { frame: a.doc.frame, layer: a.doc.active, to_frame: a.doc.frame, to_layer: a.doc.active } }
+
+/// The layers that it's about, and how many more are hidden or locked. If all of them are, those count too: pictures of their own
+/// can be given to them, as that changes nothing that shows.
+fn App.link_places(a: App) -> (Vec<u64>, u64) {
+    let s = a.link_span()
+    let all: Vec<u64> = []
+    let open: Vec<u64> = []
+    for l in std.num.min(s.layer, s.to_layer)..std.num.max(s.layer, s.to_layer) + 1u64 {
+        all.push(l)
+        if !a.doc.layers[l].read_only() { open.push(l) }
+    }
+    if open.is_empty() { return (move all, 0u64) }
+    let out = all.len() - open.len()
+    (move open, out)
+}
+
+/// Whether the link button takes links away: the selected frames have one picture together in each layer, or a single one has its
+/// picture together with any other.
+fn App.is_linked(a: App) -> bool {
+    let (from, to) = a.link_span().frames()
+    let (places, _) = a.link_places()
+    if from < to { return a.doc.are_linked(places, from, to) }
+    for p in places { if !a.doc.layers[p].is_linked(from) { return false } }
+    true
+}
+
+/// Links the selected frames, or a single one with the one before. If they're linked already, they get pictures of their own.
+fn App.toggle_link(mut a: App) {
+    a.finish_time()
+    if a.tools.active() { return }
+    let (from, to) = a.link_span().frames()
+    let (places, out) = a.link_places()
+    if a.is_linked() {
+        if a.doc.no_unlink_room(places, from, to) is .Some(why) { return a.say(a.tr(why), true) }
+        let _ = a.doc.unlink_frames(places, from, to)
+    } else if a.doc.layers[places[0]].read_only() { a.refuse("changed") } else if to > 0u64 {
+        let done = a.doc.link_frames(places, if from < to { from } else { from - 1u64 }, to)
+        if done && out > 0u64 { a.say(a.tr("Layers that are hidden or locked were left out."), false) }
     }
 }
 
@@ -208,15 +300,41 @@ fn App.follow_strip(mut a: App) {
         a.strip.grabbed = .None
         a.strip.carry = .None
     }
+    // What's selected goes when something else is shown, or when the pictures aren't where they were.
+    if a.strip.span is .Some(s) && (!a.strip.open || s.to_frame != a.doc.frame || s.layer != a.doc.active || frames != a.strip.frames || layers != a.strip.layers) { a.strip.span = .None }
     a.strip.frame = a.doc.frame
     a.strip.layer = a.doc.active
     a.strip.frames = frames
     a.strip.layers = layers
+    a.strip.tags = tag_rows(a.doc.tags)
     a.keep_strip()
+    // Once the frames under the pointer have changed, a hint about a tag can be wrong.
+    if a.strip.told is .Some(k) && (k.1 != a.strip.first || k.0 >= a.doc.tags.len() || (a.tip is .Some(t) && t.text != a.tag_text(k.0))) {
+        a.tip = .None
+        a.strip.told = .None
+    }
     if !a.strip.open || a.tools.active() || a.doc.is_trying() || a.strip.revision == .Some(a.doc.revision) { return }
     a.strip.revision = .Some(a.doc.revision)
     a.strip.filled.clear()
     for l in 0u64..layers { a.strip.filled.push(a.doc.has_cel(l, a.doc.frame)) }
+}
+
+/// The tags in rows, where none is over another. A long one is above those inside it. What doesn't fit is left out.
+fn tag_rows(tags: [pix.Tag]) -> Vec<Vec<u64>> {
+    let order: Vec<u64> = []
+    for i in 0u64..tags.len { order.push(i) }
+    std.sort.sort_by_key(mut order) { i => tags[i].from * pix.MOST_FRAMES + pix.MOST_FRAMES - 1u64 - (tags[i].to - tags[i].from) }
+    let rows: Vec<Vec<u64>> = []
+    for i in order {
+        for k in 0u64..TAG_ROWS {
+            if k == rows.len() { rows.push([]) }
+            let free = rows[k].is_empty() || tags[rows[k][rows[k].len() - 1u64]].to < tags[i].from
+            if !free { continue }
+            rows[k].push(i)
+            break
+        }
+    }
+    rows
 }
 
 /// Moves the timeline as little as it takes for frame `at` to show.
@@ -246,10 +364,17 @@ fn App.place_at(a: App, x: f32) -> u64 {
     std.num.clamp(a.strip.first.to_i64() + column, 0i64, a.doc.times.len().to_i64() - 1).to_u64()
 }
 
+/// The frame and the layer at `x`, `y` in the rows of pictures, which a drag can leave. No layer below the lowest one.
+fn App.cel_at(a: App, x: f32, y: f32) -> (u64, Option<u64>) {
+    let row = std.num.clamp((y / CEL_H).floor().to_i64(), 0i64, STRIP_ROWS.to_i64() - 1)
+    (a.place_at(x), a.row_layer(row.to_u64()))
+}
+
 fn timeline(mut v: ui.View<Msg>, a: App) {
-    v.col("timeline", ui.Box { style: v.style(ui.Style { bg: .Some(ink().surface), clip_children: true }), w: .Fill, h: .Fixed { pt: TIMELINE_H } }) { mut v =>
+    v.col("timeline", ui.Box { style: v.style(ui.Style { bg: .Some(ink().surface), clip_children: true }), w: .Fill, h: .Fixed { pt: a.strip_h() } }) { mut v =>
         line_h(mut v, "line")
         strip_head(mut v, a)
+        if !a.strip.tags.is_empty() { strip_tags(mut v, a) }
         v.row("grid", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             strip_names(mut v, a)
             strip_frames(mut v, a)
@@ -267,7 +392,8 @@ fn strip_head(mut v: ui.View<Msg>, a: App) {
             let on = a.playing is .Some(_)
             icon_button(mut v, a, "first", 26.0, .End { back: true }, false, many, Hint { text: a.tr("First frame"), keys: "Home" }, Msg.EndFrame { last: false })
             icon_button(mut v, a, "back", 26.0, .Next { back: true }, false, many, Hint { text: a.tr("Previous frame"), keys: "←" }, Msg.StepFrame { by: -1 })
-            icon_button(mut v, a, "toggle", 26.0, if on { .Halt } else { .Play }, on, many, Hint { text: a.tr(if on { "Stop" } else { "Play" }), keys: "Enter" }, Msg.TogglePlay)
+            let play = if a.doc.tag_at(a.doc.frame) is .None { "Play" } else { "Play the tag. Shift+Enter plays everything." }
+            icon_button(mut v, a, "toggle", 26.0, if on { .Halt } else { .Play }, on, many, Hint { text: a.tr(if on { "Stop" } else { play }), keys: "Enter" }, Msg.TogglePlay)
             icon_button(mut v, a, "next", 26.0, .Next { back: false }, false, many, Hint { text: a.tr("Next frame"), keys: "→" }, Msg.StepFrame { by: 1 })
             icon_button(mut v, a, "last", 26.0, .End { back: false }, false, many, Hint { text: a.tr("Last frame"), keys: "End" }, Msg.EndFrame { last: true })
         }
@@ -275,6 +401,10 @@ fn strip_head(mut v: ui.View<Msg>, a: App) {
             icon_button(mut v, a, "copy", 26.0, .Copy, false, true, Hint { text: a.tr("New frame like this one"), keys: "Alt+N" }, Msg.AddFrame { copies: true })
             icon_button(mut v, a, "add", 26.0, .Plus, false, true, Hint { text: a.tr("New empty frame"), keys: "Alt+B" }, Msg.AddFrame { copies: false })
             icon_button(mut v, a, "delete", 26.0, .Trash, false, many, Hint { text: a.tr("Delete frame"), keys: "Alt+C" }, Msg.DeleteFrame)
+            let linked = a.is_linked()
+            let (from, to) = a.link_span().frames()
+            let tip = if linked { "Linked: painting here changes the other linked frames too. Click to unlink." } else if from < to { "Link the selected frames" } else { "Link with the frame before. Drag over the dots to select several." }
+            icon_button(mut v, a, "link", 26.0, .Link, linked, a.playing is .None && (linked || to > 0u64), Hint { text: a.tr(tip) }, Msg.ToggleLink)
         }
         v.row("time", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 5.0 }) { mut v =>
             v.text("label", a.tr("Time"), text_style(mut v, 12.0, ui.FACE_REGULAR, t.muted))
@@ -289,6 +419,75 @@ fn strip_head(mut v: ui.View<Msg>, a: App) {
         v.row("end", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
             v.text("count", "${a.doc.frame + 1u64} / $n", number_style(mut v, 11.5, t.muted, .Right))
             icon_button(mut v, a, "close", 24.0, .Close, false, true, Hint { text: a.tr("Hide the timeline") }, Msg.ToggleTimeline)
+        }
+    }
+}
+
+/// The tag at `x`, `y` in the rows of them.
+fn App.tag_under(a: App, x: f32, y: f32) -> Option<u64> {
+    let row = std.num.max(y / TAG_H, 0.0f32).floor().to_u64()
+    if row >= a.strip.tags.len() || x < 0.0 || x >= a.strip_columns().to_f32() * CEL_W { return .None }
+    let frame = a.strip.first + (x / CEL_W).floor().to_u64()
+    for i in a.strip.tags[row] { if i < a.doc.tags.len() && a.doc.tags[i].has(frame) { return .Some(i) } }
+    .None
+}
+
+fn App.tag_text(a: App, i: u64) -> str {
+    let t = a.doc.tags[i]
+    if t.from == t.to { a.fill("{}: frame {}", [t.name.clone(), "${t.from + 1u64}"]) } else { a.fill("{}: frames {} to {}", [t.name.clone(), "${t.from + 1u64}", "${t.to + 1u64}"]) }
+}
+
+fn strip_tags(mut v: ui.View<Msg>, a: App) {
+    let t = ink()
+    let (first, end) = (a.strip.first, std.num.min(a.strip.first + a.strip_columns(), a.doc.times.len()))
+    let plays = a.doc.tag_at(a.doc.frame)
+    v.row("tags", ui.Box { w: .Fill, h: .Fixed { pt: a.strip.tags.len().to_f32() * TAG_H } }) { mut v =>
+        v.spacer("names", .Fixed { pt: NAMES_W }, .Fill)
+        v.stack("all", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.decorative()
+                for k in 0u64..a.strip.tags.len() { v.row_ix(k, ui.Box { w: .Hug, h: .Fixed { pt: TAG_H } }) { mut v =>
+                    v.decorative()
+                    let at = first
+                    for i in a.strip.tags[k] {
+                        if i >= a.doc.tags.len() { continue }
+                        let tag = a.doc.tags[i]
+                        let (from, to) = (std.num.max(tag.from, first), std.num.min(tag.to + 1u64, end))
+                        if from >= to { continue }
+                        let wide = (to - from).to_f32() * CEL_W - 2.0
+                        let on = plays == .Some(i)
+                        let font = ui.Font.sized(10.5, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
+                        let st = v.style(ui.Style { font, color: .Some(if on { t.text } else { t.muted }), pad: ui.Insets { left: 5.0, top: 1.0, right: 2.0, bottom: 0.0 } })
+                        v.row_ix(i, ui.Box { w: .Hug, h: .Fill }) { mut v =>
+                            v.spacer("gap", .Fixed { pt: (from - at).to_f32() * CEL_W + 1.0 }, .Fill)
+                            v.row("box", ui.Box { style: v.style(ui.Style { bg: .Some(if on { edge_ink() } else { press_ink() }), radius: 3.0, clip_children: true }), w: .Fixed { pt: wide }, h: .Fixed { pt: TAG_H - 2.0 } }) { mut v =>
+                                // Black is what tags have that nobody gave a colour.
+                                if tag.color != pix.BLACK { v.rect("color", ui.Box { style: v.style(ui.Style { bg: .Some(shown(tag.color)) }), w: .Fixed { pt: 3.0 }, h: .Fill }) }
+                                v.text_box("name", cut_text(mut v, tag.name, font, wide - (if tag.color != pix.BLACK { 10.0 } else { 7.0 })), .Fill, .Fill, st)
+                            }
+                            v.spacer("end", .Fixed { pt: 1.0 }, .Fill)
+                        }
+                        at = to
+                    }
+                } }
+            }
+            v.rect("hit", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
+            v.describe_label(a.tr("Tags"))
+            let tip: Option<str> = if a.tip is .Some(t) { .Some(t.text.clone()) } else { .None }
+            let quiet = !(a.menu is .Closed) || !(a.dialog is .Closed) || a.held is .Some(_)
+            v.on_input_masked(ui.InputMask.of(.Down).union(ui.InputMask.of(.Wheel)).union(ui.InputMask.of(.Move)).union(ui.InputMask.of(.Leave))) { move e =>
+                match move e.kind {
+                    .Down { button: _, clicks: _ } => if a.tag_under(e.x, e.y) is .Some(tag) { .Send(Msg.PressTag { tag }) } else { .Take }
+                    .Move => {
+                        let tag = a.tag_under(e.x, e.y)
+                        let text: Option<str> = if tag is .Some(i) { .Some(a.tag_text(i)) } else { .None }
+                        if quiet || text == tip { .Pass } else if tag is .Some(i) { .Send(Msg.HoverTag { tag: i, x: e.rect.x + e.x, y: e.rect.y + e.rect.h + 6.0 }) } else { .Send(Msg.Unhover) }
+                    }
+                    .Leave => if tip is .Some(_) { .Send(Msg.Unhover) } else { .Pass }
+                    .Wheel { dx, dy, precise } => .Send(Msg.TurnStrip { steps: wheel_steps(if dx.abs() > dy.abs() { dx } else { dy }, precise), names: false })
+                    _ => .Pass
+                }
+            }
         }
     }
 }
@@ -363,14 +562,28 @@ fn strip_frames(mut v: ui.View<Msg>, a: App) {
             v.rect("cels", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
             v.describe_label(a.tr("Pictures in the frames"))
             v.on_drag { e =>
-                let frame = a.place_at(e.x - e.rect.x)
+                let (frame, layer) = a.cel_at(e.x - e.rect.x, e.y - e.rect.y)
                 match e.kind {
-                    .Start => .Some(Msg.PressCel { frame, layer: a.row_layer(std.num.max((e.y - e.rect.y) / CEL_H, 0.0f32).floor().to_u64()) })
-                    .Move => if frame == a.doc.frame { .None } else { .Some(Msg.PressCel { frame, layer: .None }) }
+                    .Start => .Some(Msg.PressCel { frame, layer })
+                    // The last place can be one that no move told about.
+                    .Move | .End => {
+                        let s = a.link_span()
+                        if frame == s.to_frame && (layer ?? s.to_layer) == s.to_layer { .None } else { .Some(Msg.StretchCels { frame, layer }) }
+                    }
                     _ => .None
                 }
             }
-            wheel_along(mut v)
+            // Without a reply here, the press goes on to the drag above.
+            v.on_input_masked(ui.InputMask.of(.Wheel).union(ui.InputMask.of(.Down))) { move e =>
+                match e.kind {
+                    .Down { button: .Left, clicks: _ } => if e.mods.shift {
+                        let (frame, layer) = a.cel_at(e.x, e.y)
+                        .Send(Msg.StretchCels { frame, layer })
+                    } else { .Pass }
+                    .Wheel { dx, dy, precise } => .Send(wheel_turn(dx, dy, precise))
+                    _ => .Pass
+                }
+            }
         }
     }
 }
@@ -378,11 +591,13 @@ fn strip_frames(mut v: ui.View<Msg>, a: App) {
 fn wheel_along(mut v: ui.View<Msg>) {
     v.on_input_masked(ui.InputMask.of(.Wheel)) { move e =>
         match e.kind {
-            .Wheel { dx, dy, precise } => .Send(Msg.TurnStrip { steps: wheel_steps(if dx.abs() > dy.abs() { dx } else { dy }, precise), names: false })
+            .Wheel { dx, dy, precise } => .Send(wheel_turn(dx, dy, precise))
             _ => .Pass
         }
     }
 }
+
+fn wheel_turn(dx: f32, dy: f32, precise: bool) -> Msg { .TurnStrip { steps: wheel_steps(if dx.abs() > dy.abs() { dx } else { dy }, precise), names: false } }
 
 /// A filled box, drawn as a wide line.
 fn fill_box(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, color: ui.Color) {
@@ -406,10 +621,15 @@ fn draw_strip(mut c: ui.canvas.Ctx, a: App, shown: u64, wide: f32) {
             let .Some(l) = a.row_layer(row) else { break }
             let (mid, y) = (x + CEL_W * 0.5, NUMBERS_H + (row.to_f32() + 0.5) * CEL_H)
             let here = on && l == a.doc.active
+            if a.strip.span is .Some(s) && s.has(frame, l) { fill_box(mut c, x, y - CEL_H * 0.5 + 1.0, CEL_W, CEL_H - 2.0, t.accent.with_alpha(0.3)) }
             if here { fill_box(mut c, x + 1.0, y - CEL_H * 0.5 + 1.0, CEL_W - 2.0, CEL_H - 2.0, t.accent) }
-            let has = if on && l < a.strip.filled.len() { a.strip.filled[l] } else if on { false } else { a.doc.has_cel(l, frame) }
+            let same = a.doc.layers[l].shares(frame, a.doc.frame)
+            let has = if same { l < a.strip.filled.len() && a.strip.filled[l] } else { a.doc.has_cel(l, frame) }
+            let ink = if here { t.text } else if a.doc.layers[l].visible { t.muted } else { t.subtle }
+            // To the next one, if they're the same picture.
+            if k + 1u64 < shown && a.doc.layers[l].shares(frame, carried_to(a.strip.first + k + 1u64, a.strip.carry)) { fill_box(mut c, mid + 3.5, y - 0.75, CEL_W - 7.0, 1.5, t.subtle) }
             if has {
-                c.arc(at(mid, y), 1.75, 0.0, motion.TAU, ui.canvas.StrokeStyle { width: 3.5, ink: if here { t.text } else if a.doc.layers[l].visible { t.muted } else { t.subtle } })
+                c.arc(at(mid, y), 1.75, 0.0, motion.TAU, ui.canvas.StrokeStyle { width: 3.5, ink })
             } else if !here { fill_box(mut c, mid - 0.75, y - 0.75, 1.5, 1.5, edge_ink()) }
         }
     }

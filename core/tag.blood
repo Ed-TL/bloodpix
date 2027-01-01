@@ -1,0 +1,95 @@
+/// Tags: names for parts of an animation, such as "Run". They follow their frames when some come, go or move.
+namespace pix
+
+pub const MOST_TAGS: u64 = 1000u64
+
+/// Which way frames play, over and over.
+@derive(Copy, Eq, Show)
+pub enum Way { Forward, Backward, PingPong, PingPongBackward }
+
+/// The frames from `from` to `to`, that one too. `times` tells a game how many times they play, or 0 if nothing says that. Black
+/// stands for no colour.
+@derive(Eq)
+pub struct Tag { name: str, from: u64, to: u64, way: Way = .Forward, times: u16 = 0u16, color: Color = BLACK }
+
+pub fn Tag.has(t: Tag, at: u64) -> bool { at >= t.from && at <= t.to }
+
+/// The tag that frame `at` has, and the shortest of them if it has several.
+pub fn Document.tag_at(d: Document, at: u64) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0u64..d.tags.len() {
+        let t = d.tags[i]
+        if !t.has(at) { continue }
+        let shorter = if found is .Some(k) { t.to - t.from < d.tags[k].to - d.tags[k].from } else { true }
+        if shorter { found = .Some(i) }
+    }
+    found
+}
+
+/// For a new frame right after `before`. It gets the same tags.
+fn Document.tag_new(mut d: Document, before: u64) {
+    for t in mut d.tags {
+        if t.from > before { t.from += 1u64 }
+        if t.to >= before { t.to += 1u64 }
+    }
+}
+
+/// For a frame that goes. A tag that had nothing else goes too.
+fn Document.untag(mut d: Document, at: u64) {
+    let kept: Vec<Tag> = []
+    for t in d.tags {
+        if t.from == at && t.to == at { continue }
+        let n = t.clone()
+        if n.from > at { n.from -= 1u64 }
+        if n.to >= at { n.to -= 1u64 }
+        kept.push(move n)
+    }
+    d.tags = move kept
+}
+
+/// For a frame that moves from `from` to `to`. It keeps its tags as long as it stays beside their other frames, and gets those
+/// that it comes in the middle of.
+fn Document.retag(mut d: Document, from: u64, to: u64) {
+    for t in mut d.tags {
+        let had = t.has(from)
+        if had && t.from == t.to {
+            t.from = to
+            t.to = to
+            continue
+        }
+        // Without the frame, and then with it in its new place.
+        if t.from > from { t.from -= 1u64 }
+        if t.to >= from { t.to -= 1u64 }
+        let inside = if had { to >= t.from && to <= t.to + 1u64 } else { to > t.from && to <= t.to }
+        let ahead = !inside && to <= t.from
+        if ahead { t.from += 1u64 }
+        if ahead || inside { t.to += 1u64 }
+    }
+}
+
+// ---- Playing
+
+/// The frames that play, and whether they're on their way back.
+@derive(Copy, Eq, Show)
+pub struct Course { from: u64, to: u64, way: Way = .Forward, back: bool = false }
+
+/// What plays from frame `at`: its tag, or the whole animation if it has none.
+pub fn Document.course(d: Document, at: u64, all: bool = false) -> Course {
+    let whole = Course { from: 0u64, to: d.times.len() - 1u64 }
+    if all { return whole }
+    let .Some(i) = d.tag_at(at) else { return whole }
+    let t = d.tags[i]
+    Course { from: t.from, to: t.to, way: t.way, back: t.way == .Backward || t.way == .PingPongBackward }
+}
+
+/// The frame after `at`.
+pub fn Course.next(mut c: Course, at: u64) -> u64 {
+    if c.from == c.to { return c.from }
+    let end = if c.back { at == c.from } else { at == c.to }
+    if end {
+        if c.way == .Forward { return c.from }
+        if c.way == .Backward { return c.to }
+        c.back = !c.back
+    }
+    if c.back { at - 1u64 } else { at + 1u64 }
+}

@@ -51,7 +51,7 @@ fn try_card(mut v: ui.View<Msg>, a: App, key: str, title: str, tall: bool, move 
                 shade(mut v, "tools", .Fixed { pt: TOOLS_W }, .Fill)
                 v.col("work", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                     try_canvas(mut v)
-                    if a.strip.open { shade(mut v, "timeline", .Fill, .Fixed { pt: TIMELINE_H }) }
+                    if a.strip.open { shade(mut v, "timeline", .Fill, .Fixed { pt: a.strip_h() }) }
                 }
                 shade(mut v, "panel", .Fixed { pt: PANEL_W }, .Fill)
             }

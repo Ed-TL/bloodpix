@@ -52,6 +52,7 @@ pub struct Document {
     times: Vec<u32> = [FRAME_MS]
     /// The shown frame.
     frame: u64 = 0u64
+    tags: Vec<Tag> = []
     palette: Vec<Color>
     history: History = History {}
     /// What edits are limited to, unless it's empty. It isn't saved, and changing it is no undo step.
@@ -62,6 +63,7 @@ pub struct Document {
     revision: u64 = 1u64
     priv next_id: u64
     priv next_number: u64
+    priv next_link: u32 = 1u32
     priv saved: Option<u64> = .Some(0u64)
     priv damage: Damage = .All
     priv drawing: bool = false
@@ -865,21 +867,27 @@ fn Document.apply(mut d: Document, move action: Action, undo: bool) -> Action {
             d.trade_pixels(layer, area, mut held)
             .Trade { layer, area, held: move held }
         }
-        .FramePresence { at, adds, before, after, held } => {
+        .FramePresence { at, adds, before, after, held, tags } => {
             let kept: Option<HeldFrame> = .None
-            let _ = d.park()
+            let other = std.mem.replace(mut d.tags, move tags)
+            d.park()
             if adds == undo {
                 kept = .Some(d.cut_frame(at))
             } else if move held is .Some(f) {
                 d.put_frame(at, move f)
             }
-            let _ = d.unpark(if undo { before } else { after })
+            d.unpark(if undo { before } else { after })
             d.changed(.All)
-            .FramePresence { at, adds, before, after, held: move kept }
+            .FramePresence { at, adds, before, after, held: move kept, tags: move other }
         }
-        .FrameMove { from, to } => {
+        .FrameMove { from, to, tags } => {
+            let other = std.mem.replace(mut d.tags, move tags)
             if undo { d.shift_frame(to, from) } else { d.shift_frame(from, to) }
-            .FrameMove { from, to }
+            .FrameMove { from, to, tags: move other }
+        }
+        .Cels { layer, held, links } => {
+            d.trade_cels(layer, mut held, mut links)
+            .Cels { layer, held: move held, links: move links }
         }
         .Times { before, after } => {
             d.times = if undo { before.clone() } else { after.clone() }
