@@ -61,6 +61,13 @@ pub struct Document {
     priv drawing: bool = false
     priv stroke_layer: u64 = 0u64
     priv stroke_label: str = ""
+    /// The stroke leaves the transparency of every pixel as it is. `met` tells that it has come to one that shows, and `missed`
+    /// to one that's clear and stays so.
+    priv locks_alpha: bool = false
+    priv met: bool = false
+    priv missed: bool = false
+    /// The last stroke came only to clear pixels, and they had to stay so.
+    priv barred: bool = false
     priv changes: Vec<PixelChange> = []
     /// One byte per pixel: 1 where this stroke has been. Cleared through `changes`, so a stroke costs what it touches.
     priv touched: Vec<u8> = []
@@ -152,11 +159,14 @@ pub fn Document.set_active(mut d: Document, index: u64) {
 
 // ---- Painting
 
-/// Starts a stroke on the active layer. Does nothing if one is running.
-pub fn Document.begin_stroke(mut d: Document, move label: str) {
+/// Starts a stroke on the active layer. Does nothing if one is running. With `lock_alpha` it changes only the colours of pixels
+/// that show, and not how transparent they are.
+pub fn Document.begin_stroke(mut d: Document, move label: str, lock_alpha: bool = false) {
     if d.drawing { return }
     d.end_edit()
     d.drawing = true
+    d.locks_alpha = lock_alpha
+    d.barred = false
     d.stroke_layer = d.active
     d.stroke_label = move label
     let need = (d.w * d.h).to_u64()
@@ -177,6 +187,22 @@ fn Document.put(mut d: Document, i: u64, bits: u32) -> bool {
     true
 }
 
+/// The same for a colour that is painted, which leaves the pixel as transparent as it is if the stroke says so.
+@inline
+fn Document.dab(mut d: Document, i: u64, bits: u32) -> bool {
+    if !d.locks_alpha { return d.put(i, bits) }
+    let now = d.layers[d.stroke_layer].image.px[i]
+    if now >> 24u32 == 0u32 {
+        d.missed = true
+        return false
+    }
+    d.met = true
+    d.put(i, (bits & 0xffffffu32) | (now & 0xff000000u32))
+}
+
+/// Whether the last stroke could paint nothing because all it came to was clear and had to stay so. Tells it once.
+pub fn Document.take_barred(mut d: Document) -> bool { std.mem.replace(mut d.barred, false) }
+
 /// Paints a run of the stroke. The part outside the image or the selection is ignored.
 pub fn Document.paint(mut d: Document, run: Run, color: Color) {
     let limited = !d.selection.is_empty()
@@ -188,10 +214,10 @@ pub fn Document.paint(mut d: Document, run: Run, color: Color) {
     if limited {
         let m = d.selection.index(r.x0, r.y0)
         for k in 0u64..r.w().to_u64() {
-            if d.selection.mask[m + k] != 0u8 && d.put(from + k, color.bits) { changed = true }
+            if d.selection.mask[m + k] != 0u8 && d.dab(from + k, color.bits) { changed = true }
         }
     } else {
-        for i in from..from + r.w().to_u64() { if d.put(i, color.bits) { changed = true } }
+        for i in from..from + r.w().to_u64() { if d.dab(i, color.bits) { changed = true } }
     }
     if changed { d.changed(.Region { rect: r }) }
 }
@@ -205,11 +231,16 @@ pub fn Document.restart_stroke(mut d: Document) {
     d.put_pixels(layer, changes.view_of(), true)
     changes.clear()
     d.changes = move changes
+    d.met = false
+    d.missed = false
 }
 
 fn Document.finish_stroke(mut d: Document) {
     for c in d.changes { d.touched[c.index.to_u64()] = 0u8 }
     d.changes = []
+    d.locks_alpha = false
+    d.met = false
+    d.missed = false
     d.lifted = .None
     d.drawing = false
 }
@@ -230,6 +261,7 @@ pub fn Document.end_stroke(mut d: Document) {
     }
     let layer = d.layers[d.stroke_layer].id
     let label = std.mem.take(mut d.stroke_label)
+    d.barred = d.missed && !d.met
     d.finish_stroke()
     let same = if moved is .Some(m) { m.before == m.after } else { true }
     if !kept.is_empty() || !same { d.history.push(move label, .Pixels { layer, changes: move kept, moved: move moved }) }

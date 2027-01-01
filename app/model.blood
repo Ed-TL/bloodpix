@@ -286,6 +286,8 @@ pub enum Msg {
     ToggleTiling { across: bool }
     /// Mirrors left and right if `across`, or else top and bottom, or stops that.
     ToggleSymmetry { across: bool }
+    /// Keeps painting from changing how transparent any pixel is, or stops that.
+    ToggleLockAlpha
 
     Ask { next: Next }
     ForgetRecent
@@ -407,6 +409,8 @@ pub fn App.show(mut a: App, move doc: pix.Document, path: Option<str>) {
     a.tools.forget_stroke()
     // An axis that was put somewhere belongs to the picture that was there.
     a.tools.symmetry = pix.Symmetry { x2: .None, y2: .None, ..a.tools.symmetry }
+    // Nothing could be painted on an empty one.
+    a.tools.lock_alpha = false
     a.typed = .None
     a.rename = .None
     a.chosen.clear()
@@ -921,6 +925,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let now = a.tools.symmetry
             if !a.tools.active() && a.axis is .None { a.tools.symmetry = if across { pix.Symmetry { across: !now.across, ..now } } else { pix.Symmetry { down: !now.down, ..now } } }
         }
+        .ToggleLockAlpha => { if !a.tools.active() { a.tools.lock_alpha = !a.tools.lock_alpha } }
 
         .Ask { next } => a.leave_for(move next)
         .ForgetRecent => a.job = .Some(.ForgetRecent)
@@ -1456,6 +1461,13 @@ fn App.press(mut a: App, button: ui.Button, x: f64, y: f64, mods: ui.Mods) {
     }
     let done = if !second && a.grip() is .Some(grip) { a.tools.grab(a.doc, grip, spot) } else { a.tools.press(mut a.doc, p, second, mods.shift, .Some(spot)) }
     if done == .ReadOnly { a.refuse(if a.tools.tool.selects() || a.tools.tool == .Transform { "changed" } else { "painted on" }) }
+    if done == .AlphaLocked { a.say(a.tr("Transparency is locked, so nothing can be erased."), true) }
+    a.tell_barred()
+}
+
+/// Says why nothing was painted, if that's because transparency is locked.
+fn App.tell_barred(mut a: App) {
+    if a.doc.take_barred() { a.say(a.tr("Transparency is locked, so only pixels that have colour can be painted."), false) }
 }
 
 fn App.follow(mut a: App, x: f64, y: f64, mods: ui.Mods) {
@@ -1489,6 +1501,7 @@ fn App.release(mut a: App, button: ui.Button, x: f64, y: f64, mods: ui.Mods) {
     let p = a.point(x, y)
     let spot = a.spot(x, y)
     a.tools.release(mut a.doc, p, mods.shift, .Some(spot), mods.opt)
+    a.tell_barred()
     a.axis = .None
     a.held = .None
     a.panning = false

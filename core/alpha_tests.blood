@@ -1,0 +1,111 @@
+namespace pix
+
+/// An image of a few colours, where some pixels are clear and some half clear. Clear ones can have a colour that doesn't show.
+fn Dice.patchy(mut k: Dice, w: i64, h: i64) -> Document {
+    let m = Image.new(w, h)
+    for i in 0u64..m.px.len() {
+        let rgb: u32 = match k.roll(3u64) { 0u64 => 0x0000ffu32, 1u64 => 0x1ec8c8u32, _ => 0x40a060u32 }
+        m.px[i] = match k.roll(4u64) { 0u64 => 0u32, 1u64 => rgb, 2u64 => rgb | 0x5a000000u32, _ => rgb | 0xff000000u32 }
+    }
+    Document.from_image(move m)
+}
+
+test "with transparency locked, painting changes only the colours of pixels that show" {
+    let k = Dice { n: 41u64 }
+    for tiling in TILINGS { for tool in [Tool.Pencil, Tool.Line, Tool.Shape, Tool.Fill] { for i in 0u64..40u64 {
+        let (w, h) = (k.within(1, 12), k.within(1, 10))
+        let d = k.patchy(w, h)
+        let plain = Document.from_image(d.layers[0].image.clone())
+        if i % 4u64 == 3u64 {
+            let (a, b) = (pt(k.within(0, w), k.within(0, h)), pt(k.within(0, w), k.within(0, h)))
+            select_box(mut d, a, b)
+            select_box(mut plain, a, b)
+        }
+        let fg = if i % 3u64 == 0u64 { Color { bits: 0x80ff40a0u32 } } else if i % 3u64 == 1u64 { INK } else { WHITE }
+        let t = Tools { tool, fg, tiling, symmetry: k.symmetry(w, h), lock_alpha: true, fill_all: i % 2u64 == 0u64, shape: if i % 2u64 == 0u64 { .Rectangle } else { .Ellipse }, filled: i % 5u64 == 0u64 }
+        t.set_brush_size(k.within(1, 6))
+        let free = Tools { lock_alpha: false, ..t.clone() }
+        let before = d.layers[0].image.clone()
+        let (a, b) = (pt(k.within(0, w), k.within(0, h)), pt(k.within(-w, w * 2), k.within(-h, h * 2)))
+        if tool == .Fill {
+            assert t.press(mut d, a, false, false) == .Done && free.press(mut plain, a, false, false) == .Done
+        } else {
+            draw(mut t, mut d, a, b, false)
+            draw(mut free, mut plain, a, b, false)
+        }
+        for n in 0u64..before.px.len() {
+            let was = before.px[n]
+            let painted = plain.layers[0].image.px[n] == fg.bits
+            let want = if was >> 24u32 != 0u32 && painted { (fg.bits & 0xffffffu32) | (was & 0xff000000u32) } else { was }
+            assert d.layers[0].image.px[n] == want
+        }
+        while d.undo() {}
+        assert d.layers[0].image.px == before.px
+    } } }
+}
+
+test "with transparency locked, nothing is erased, also not by painting with a clear colour" {
+    let d = Document.new(4, 4)
+    fill_layer(mut d, RED)
+    let (before, n) = (all_of(d), steps(d))
+    let t = Tools { lock_alpha: true, bg: CLEAR }
+    for tool in [Tool.Pencil, Tool.Line, Tool.Shape, Tool.Fill] {
+        t.tool = tool
+        assert t.press(mut d, pt(1, 1), true, false) == .AlphaLocked && !t.active()
+    }
+    t.tool = .Eraser
+    assert t.press(mut d, pt(1, 1), false, false) == .AlphaLocked && !t.active() && !d.is_drawing()
+    assert all_of(d) == before && steps(d) == n && !d.take_barred()
+    // A layer that can't be painted on says that instead.
+    d.set_locked(top_id(d), true)
+    assert t.press(mut d, pt(1, 1), false, false) == .ReadOnly
+    d.set_locked(top_id(d), false)
+    // Tools that don't paint do what they always do, and so does everything else.
+    t.tool = .Select
+    draw(mut t, mut d, pt(0, 0), pt(1, 1), false)
+    draw(mut t, mut d, pt(0, 0), pt(2, 2), false)
+    assert d.pixel(0, 0) == CLEAR && d.pixel(3, 3) == RED
+    d.delete_selected()
+    assert d.pixel(3, 3) == CLEAR
+    t.lock_alpha = false
+    t.tool = .Eraser
+    d.select(Selection {})
+    draw(mut t, mut d, pt(0, 3), pt(0, 3), false)
+    assert d.pixel(0, 3) == CLEAR
+}
+
+test "a stroke tells if all it came to was clear" {
+    let d = Document.new(8, 2)
+    for x in 4i64..8 { dot(mut d, x, 0, RED) }
+    let n = steps(d)
+    let t = Tools { fg: INK, lock_alpha: true }
+    draw(mut t, mut d, pt(0, 0), pt(2, 0), false)
+    assert d.take_barred() && !d.take_barred() && steps(d) == n && painted(d) == 4u64
+    // Reaching one that shows is enough, also if it has the colour already.
+    draw(mut t, mut d, pt(2, 0), pt(4, 0), false)
+    assert !d.take_barred() && steps(d) == n + 1u64 && d.pixel(4, 0) == INK && d.pixel(3, 0) == CLEAR
+    draw(mut t, mut d, pt(3, 0), pt(4, 0), false)
+    assert !d.take_barred() && steps(d) == n + 1u64
+    // Beside the image and outside the selection there's something else in the way.
+    draw(mut t, mut d, pt(-3, 0), pt(-2, 0), false)
+    assert !d.take_barred()
+    select_box(mut d, pt(5, 0), pt(6, 1))
+    draw(mut t, mut d, pt(0, 0), pt(1, 0), false)
+    assert !d.take_barred()
+    d.select(Selection {})
+    // Only where a shape ends up counts, not where it was on the way.
+    t.tool = .Line
+    assert t.press(mut d, pt(0, 0), false, false) == .Started
+    t.drag(mut d, pt(7, 0), false)
+    t.release(mut d, pt(1, 0), false)
+    assert d.take_barred()
+    assert t.press(mut d, pt(0, 0), false, false) == .Started
+    t.cancel(mut d)
+    assert !d.take_barred()
+    t.tool = .Fill
+    assert t.press(mut d, pt(0, 0), false, false) == .Done && d.take_barred()
+    assert t.press(mut d, pt(7, 0), false, false) == .Done && !d.take_barred() && d.pixel(6, 0) == INK
+    // Without the lock there's nothing to tell.
+    t.lock_alpha = false
+    assert t.press(mut d, pt(0, 0), false, false) == .Done && !d.take_barred() && d.pixel(0, 0) == INK
+}

@@ -293,6 +293,6 @@ fn App.state_json(a: App, win: Seen) -> str {
     let files = "\"project\":${pix.path_json(a.path)},\"export\":${pix.path_json(a.export_path)}"
     let layers = "\"activeLayer\":${d.active},\"layerCount\":${d.layers.len()},\"paletteSize\":${d.palette.len()}"
     let view = "\"tool\":\"${a.tool_text()}\",\"brushSize\":${t.brush.size},\"zoom\":${at.zoom},\"panX\":${at.x},\"panY\":${at.y},\"showGrid\":${a.grid}"
-    let tiles = "\"showTileGrid\":${a.show_tiles},\"tileGridX\":${g.x},\"tileGridY\":${g.y},\"tileGridWidth\":${g.w},\"tileGridHeight\":${g.h},\"repeatX\":${t.tiling.across},\"repeatY\":${t.tiling.down},\"symmetryX\":${t.symmetry.across},\"symmetryY\":${t.symmetry.down}"
+    let tiles = "\"showTileGrid\":${a.show_tiles},\"tileGridX\":${g.x},\"tileGridY\":${g.y},\"tileGridWidth\":${g.w},\"tileGridHeight\":${g.h},\"repeatX\":${t.tiling.across},\"repeatY\":${t.tiling.down},\"symmetryX\":${t.symmetry.across},\"symmetryY\":${t.symmetry.down},\"lockTransparency\":${t.lock_alpha}"
     "{\"width\":${d.w},\"height\":${d.h},$files,${d.history_json()},$layers,$view,$tiles,\"windowWidth\":${win.w},\"windowHeight\":${win.h},\"totalTimeMs\":${a.edit_ms},\"layers\":${d.layers_json()},\"selection\":$selection}"
 }

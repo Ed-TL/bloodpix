@@ -54,6 +54,7 @@ fn tool_bar(mut v: ui.View<Msg>, a: App) {
             let s = a.tools.symmetry
             icon_button(mut v, a, "across", TOOL_PT, .Mirror { across: true }, s.across, true, Hint { text: a.tr("Left-right symmetry"), keys: "S", below: false }, Msg.ToggleSymmetry { across: true })
             icon_button(mut v, a, "down", TOOL_PT, .Mirror { across: false }, s.down, true, Hint { text: a.tr("Top-bottom symmetry"), keys: "Shift+S", below: false }, Msg.ToggleSymmetry { across: false })
+            icon_button(mut v, a, "lock", TOOL_PT, .LockAlpha, a.tools.lock_alpha, true, Hint { text: a.tr("Lock transparency"), keys: "A", below: false }, Msg.ToggleLockAlpha)
         }
     }
 }

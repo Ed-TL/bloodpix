@@ -64,6 +64,7 @@ Tile horizontally | Toista vaakasuunnassa
 Tile vertically | Toista pystysuunnassa
 Left-right symmetry | Symmetria vasen–oikea
 Top-bottom symmetry | Symmetria ylä–ala
+Lock transparency | Lukitse läpinäkyvyys
 Language of the system | Järjestelmän kieli
 
 # Tools and their options
@@ -333,6 +334,8 @@ A palette can have {} colours. | Paletissa voi olla {} väriä.
 {} is hidden, so it can't be painted on. | {} on piilotettu, joten sille ei voi piirtää.
 {} is locked, so it can't be pasted on. | {} on lukittu, joten sille ei voi liittää.
 {} is hidden, so it can't be pasted on. | {} on piilotettu, joten sille ei voi liittää.
+Transparency is locked, so nothing can be erased. | Läpinäkyvyys on lukittu, joten mitään ei voi pyyhkiä.
+Transparency is locked, so only pixels that have colour can be painted. | Läpinäkyvyys on lukittu, joten piirtää voi vain pikseleihin, joissa on jo väriä.
 Those layers are all hidden or locked, so they can't be changed. | Kaikki nuo tasot on piilotettu tai lukittu, joten niitä ei voi muuttaa.
 The layer is empty, so there are no colours for a palette. | Taso on tyhjä, joten siinä ei ole värejä palettiin.
 Generated a palette of one colour. | Luotiin yhden värin paletti.

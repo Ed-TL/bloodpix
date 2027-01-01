@@ -27,6 +27,8 @@ pub enum Press {
     Done
     /// The active layer is hidden or locked.
     ReadOnly
+    /// It would only have cleared pixels, and transparency is locked.
+    AlphaLocked
 }
 
 /// A drag of a grip: where it began, what was selected then, and what it has come to. `source` is what was lifted, once
@@ -57,6 +59,8 @@ pub struct Tools {
     tiling: Tiling = Tiling {}
     /// Strokes, shapes and fills are repeated on the other side of an axis.
     symmetry: Symmetry = Symmetry {}
+    /// Strokes, shapes and fills change the colours of pixels that show, but not how transparent any pixel is.
+    lock_alpha: bool = false
     /// The copy where the selection was last worked on: how many images it's to the right of the original, and below it.
     home: Point = Point {}
     /// The path of a lasso being drawn, by pixel corners.
@@ -164,7 +168,9 @@ fn Tools.start_at(mut t: Tools, mut d: Document, p: Point, second: bool, shift: 
         if !t.moving { return .Ignored }
     }
     if (if t.tool.selects() { t.moving } else { t.tool != .Picker }) && d.active_read_only() { return .ReadOnly }
-    t.color = if t.tool == .Eraser { CLEAR } else if second { t.bg } else { t.fg }
+    let color = if t.tool == .Eraser { CLEAR } else if second { t.bg } else { t.fg }
+    if t.lock_alpha && t.tool.paints() && color.a() == 0u8 { return .AlphaLocked }
+    t.color = color
     t.second = second
     t.shift = shift
     t.start = p
@@ -173,7 +179,7 @@ fn Tools.start_at(mut t: Tools, mut d: Document, p: Point, second: bool, shift: 
     match t.tool {
         .Picker => { let _ = t.pick(d, p, second) }
         .Fill => {
-            d.begin_stroke(if t.fill_all { "Fill all regions" } else { "Flood fill" })
+            d.begin_stroke(if t.fill_all { "Fill all regions" } else { "Flood fill" }, t.lock_alpha)
             // Each side by the colour that it has there, as the sides can differ.
             for r in t.symmetry.mirrored(Rect { x0: p.x, y0: p.y, x1: p.x + 1, y1: p.y + 1 }, d.w, d.h) {
                 if r.is_empty() { continue }
@@ -195,16 +201,16 @@ fn Tools.start_at(mut t: Tools, mut d: Document, p: Point, second: bool, shift: 
         }
         .Transform => ()
         .Pencil | .Eraser => {
-            d.begin_stroke(if t.tool == .Eraser { "Eraser" } else { "Pencil" })
+            d.begin_stroke(if t.tool == .Eraser { "Eraser" } else { "Pencil" }, t.lock_alpha)
             let from = if shift { t.stroke_end ?? p } else { p }
             t.paint_line(mut d, from, p)
         }
         .Line => {
-            d.begin_stroke("Line")
+            d.begin_stroke("Line", t.lock_alpha)
             t.paint_shape(mut d, .Line, p, shift)
         }
         .Shape => {
-            d.begin_stroke(match t.shape { .Rectangle => "Rectangle", .Ellipse => "Ellipse" })
+            d.begin_stroke(match t.shape { .Rectangle => "Rectangle", .Ellipse => "Ellipse" }, t.lock_alpha)
             t.paint_shape(mut d, .Shape, p, shift)
         }
     }

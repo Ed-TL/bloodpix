@@ -1,0 +1,61 @@
+/// Locking transparency in the window: its button, key and menu, and what's said when nothing is painted.
+namespace bloodpix
+
+fn said(mut a: App) -> str {
+    let .Some(n) = std.mem.replace(mut a.notice, .None) else { return "" }
+    n.text.clone()
+}
+
+test "with transparency locked, strokes stay on what's painted, and it's said when they can't" {
+    let a = editor(1.0)
+    drag(mut a, .Left, (3, 4), (9, 4), NONE)
+    send(mut a, .ToggleLockAlpha)
+    a.tools.fg = pix.WHITE
+    drag(mut a, .Left, (6, 0), (6, 8), NONE)
+    assert a.doc.pixel(6, 4) == pix.WHITE && a.doc.pixel(6, 3) == pix.CLEAR && a.doc.pixel(5, 4) != pix.WHITE && said(mut a) == ""
+    drag(mut a, .Left, (20, 20), (22, 20), NONE)
+    assert a.doc.pixel(20, 20) == pix.CLEAR && said(mut a) == "Transparency is locked, so only pixels that have colour can be painted."
+    send(mut a, .SetTool { tool: .Fill })
+    drag(mut a, .Left, (20, 20), (20, 20), NONE)
+    assert a.doc.pixel(20, 20) == pix.CLEAR && said(mut a) == "Transparency is locked, so only pixels that have colour can be painted."
+    send(mut a, .SetTool { tool: .Eraser })
+    drag(mut a, .Left, (6, 4), (6, 4), NONE)
+    assert a.doc.pixel(6, 4) == pix.WHITE && said(mut a) == "Transparency is locked, so nothing can be erased." && a.held is .None
+    // Not in the middle of a stroke.
+    send(mut a, .ToggleLockAlpha)
+    let (x, y) = middle_of(a, 6, 4)
+    send(mut a, .Down { button: .Left, x, y, mods: NONE })
+    send(mut a, .ToggleLockAlpha)
+    assert !a.tools.lock_alpha
+    send(mut a, .Up { button: .Left, x, y, mods: NONE })
+    assert a.doc.pixel(6, 4) == pix.CLEAR && said(mut a) == ""
+    // Another image can be empty, so it starts without.
+    send(mut a, .ToggleLockAlpha)
+    a.show(pix.Document.new(8, 8), .None)
+    assert !a.tools.lock_alpha
+}
+
+test "the button, the key and the View menu lock transparency" {
+    let a = editor(1.0)
+    let scene = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+    let lock = ui.key("window").child("frame").child("middle").child("tools").child("items").child("lock")
+    // It fits in the smallest window.
+    assert scene.rect_of(lock) is .Some(r) && r.y + r.h <= 640.0 - STATUS_H
+    click(mut scene, mut a, mut sh, lock.child("hit"))
+    assert a.tools.lock_alpha
+    scene.input_with(mut a, .Move { x: 300.0, y: 300.0 }, paint, act)
+    for (key, shift, want) in [(97u32, false, false), (65u32, false, true), (65u32, true, true)] {
+        scene.input_with(mut a, .Key { key: letter(key), mods: ui.Mods { shift } }, paint, act)
+        assert a.tools.lock_alpha == want
+    }
+    // Ctrl+A still selects everything.
+    scene.input_with(mut a, .Key { key: letter(97u32), mods: ui.Mods { cmd: true } }, paint, act)
+    assert a.tools.lock_alpha && a.doc.selection.count == 1200u64
+    click(mut scene, mut a, mut sh, ui.key("window").child("frame").child("top").child("menus").child("View"))
+    assert menu_groups(a)[3][2].ticked
+    click(mut scene, mut a, mut sh, ui.key("window").child("menu").child("frame").child("list").child("item").index(50u64).child("hit"))
+    assert !a.tools.lock_alpha && a.menu is .Closed
+    scene.close()
+}

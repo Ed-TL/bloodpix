@@ -164,6 +164,7 @@ fn english_groups(a: App) -> Vec<Vec<MenuItem>> {
             [
                 MenuItem { label: "Left-right symmetry", keys: "S", ticked: a.tools.symmetry.across, msg: .ToggleSymmetry { across: true } },
                 MenuItem { label: "Top-bottom symmetry", keys: "Shift+S", ticked: a.tools.symmetry.down, msg: .ToggleSymmetry { across: false } },
+                MenuItem { label: "Lock transparency", keys: "A", ticked: a.tools.lock_alpha, msg: .ToggleLockAlpha },
             ],
             // Each language has its own name, so that it's found by those who don't know the other one.
             [
