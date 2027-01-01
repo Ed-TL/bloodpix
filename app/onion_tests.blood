@@ -1,0 +1,141 @@
+/// The onion skin in a window that's only in memory: the key, the button, the menu and the card.
+namespace bloodpix
+
+/// Presses a key, and draws.
+fn press_key(mut scene: ui.Scene<Msg>, mut a: App, mut sh: ui.FakeShell, key: ui.KeyIn) {
+    scene.input_with(mut a, .Key { key }, paint, act)
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, paint)
+}
+
+test "F3, a button and the View menu switch the onion skin" {
+    let a = animated(1u64, 3u64)
+    let sh = ui.FakeShell {}
+    let scene = open_scene(mut a, mut sh, 900.0, 640.0)
+    assert a.look().onion is .None
+    press_key(mut scene, mut a, mut sh, .F { n: 3u8 })
+    assert a.look().onion == .Some(pix.Onion {}) && a.notice is .None
+    click(mut scene, mut a, mut sh, head_id("edit", "onion"))
+    assert a.look().onion is .None && scene.focused() == canvas_id()
+    click(mut scene, mut a, mut sh, ui.key("window").child("frame").child("top").child("menus").child("View"))
+    let groups = menu_groups(a)
+    assert groups[4][1].msg is .ToggleOnion && !groups[4][1].ticked && groups[4][2].msg is .OpenOnion
+    click(mut scene, mut a, mut sh, ui.key("window").child("menu").child("frame").child("list").child("item").index(65u64).child("hit"))
+    assert a.look().onion is .Some(_) && a.menu is .Closed
+    scene.close()
+}
+
+test "the onion skin is away while the animation plays or colours are tried out" {
+    let a = animated(1u64, 3u64)
+    send(mut a, .ToggleOnion)
+    send(mut a, .TogglePlay)
+    assert a.playing is .Some(_) && a.look().onion is .None
+    // Switching it meanwhile doesn't stop the animation.
+    send(mut a, .ToggleOnion)
+    send(mut a, .ToggleOnion)
+    assert a.playing is .Some(_)
+    send(mut a, .TogglePlay)
+    assert a.look().onion is .Some(_)
+    send(mut a, .OpenTune { tune: .Light { brightness: 0, contrast: 0 } })
+    assert a.is_trying() && a.look().onion is .None
+    send(mut a, .CloseDialog)
+    assert a.look().onion is .Some(_)
+}
+
+test "with one frame it tells why nothing shows, and it shows once there's another" {
+    let a = editor(1.0)
+    send(mut a, .ToggleOnion)
+    assert a.notice is .Some(n) && n.text == "There's only one frame. The onion skin shows once there are more." && a.doc.ghosts(a.onion).is_empty()
+    a.notice = .None
+    send(mut a, .ToggleOnion)
+    assert a.notice is .None
+    send(mut a, .ToggleOnion)
+    send(mut a, .AddFrame { copies: false })
+    assert a.doc.ghosts(a.look().onion ?? pix.Onion { before: 0, after: 0 }).len() == 1u64
+}
+
+test "the card's numbers, slider and choices change what shows" {
+    let a = animated(1u64, 5u64)
+    let scene = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
+    let sh = ui.FakeShell {}
+    wait(mut scene, mut a, mut sh, 1u64)
+    ui.dispatch_with(mut scene, mut a, .OpenOnion, paint, act)
+    wait(mut scene, mut a, mut sh, 2u64)
+    assert a.show_onion && scene.focused() == onion_start_id() && a.count_field.selected() == "1"
+    type_in(mut scene, mut a, mut sh, "3")
+    tab(mut scene, mut a, mut sh)
+    // One past the limit becomes the limit.
+    type_in(mut scene, mut a, mut sh, "99")
+    assert a.look().onion == .Some(pix.Onion { before: 3, after: pix.MOST_GHOSTS }) && a.count_field.value == "${pix.MOST_GHOSTS}"
+    press_key(mut scene, mut a, mut sh, .Down)
+    assert a.onion.after == pix.MOST_GHOSTS - 1
+    // The slider goes by its place.
+    let card = card_id("onion")
+    let r = scene.rect_of(card.child("strength").child("slider").child("hit")) ?? ui.Rect.zero()
+    assert r.w == CARD_ROOM
+    drag_over(mut scene, mut a, mut sh, [(r.x + r.w * 0.5, r.y + 10.0), (r.x + r.w - 1.0, r.y + 10.0)])
+    assert a.onion.strength == 100 && scene.focused() == a.card_end_id()
+    drag_over(mut scene, mut a, mut sh, [(r.x + r.w * 0.5, r.y + 10.0), (r.x + 1.0, r.y + 10.0)])
+    assert a.onion.strength == 10
+    for (row, index, want) in [("tint", 1u64, pix.Onion { before: 3, after: 9, strength: 10, tint: false }), ("place", 1u64, pix.Onion { before: 3, after: 9, strength: 10, tint: false, front: true }), ("tint", 0u64, pix.Onion { before: 3, after: 9, strength: 10, front: true })] {
+        click(mut scene, mut a, mut sh, card.child(row).child("choices").index(index).child("hit"))
+        assert a.onion == want && scene.focused() == a.card_end_id()
+    }
+    // Tab goes round, and Enter closes the card. What was chosen stays.
+    tab(mut scene, mut a, mut sh)
+    assert scene.focused() == onion_start_id()
+    press_key(mut scene, mut a, mut sh, .Enter)
+    assert a.dialog is .Closed && a.show_onion && a.onion.before == 3 && a.doc.history.undo.is_empty()
+    ui.dispatch_with(mut scene, mut a, .OpenOnion, paint, act)
+    wait(mut scene, mut a, mut sh, 3u64)
+    click(mut scene, mut a, mut sh, card.child("buttons").child("hide"))
+    assert a.dialog is .Closed && !a.show_onion && a.onion.before == 3
+    scene.close()
+}
+
+test "the card fits beside the image in both languages, and nothing is painted meanwhile" {
+    for finnish in [false, true] {
+        let a = animated(1u64, 2u64)
+        if finnish { a = in_finnish(move a) }
+        let scene = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
+        let sh = ui.FakeShell {}
+        wait(mut scene, mut a, mut sh, 1u64)
+        ui.dispatch_with(mut scene, mut a, .OpenOnion, paint, act)
+        wait(mut scene, mut a, mut sh, 2u64)
+        let r = scene.rect_of(card_id("onion")) ?? ui.Rect.zero()
+        assert r.w == CARD_W && r.x + r.w <= 900.0 && r.y + r.h <= 640.0 && a.has_card()
+        let c = scene.rect_of(ui.key("window").child("onion").child("rest").child("middle").child("work").child("canvas")) ?? ui.Rect.zero()
+        drag_over(mut scene, mut a, mut sh, [(c.x + 200.0, c.y + 100.0), (c.x + 240.0, c.y + 120.0)])
+        assert c.w > 0.0 && a.doc.history.undo.is_empty()
+        // Not in the middle of a stroke either.
+        send(mut a, .CloseDialog)
+        assert a.dialog is .Closed && a.show_onion
+        a.tools.press(mut a.doc, pix.Point { x: 1, y: 1 }, false, false)
+        send(mut a, .OpenOnion)
+        assert a.tools.active() && a.dialog is .Closed
+        scene.close()
+    }
+}
+
+/// Two frames of which the second one shows, with a pixel at `x` in the first one.
+fn two_frames(x: i64) -> pix.Document {
+    let d = pix.Document.new(40, 30)
+    d.begin_stroke("Edit")
+    d.paint(pix.Run { y: 4, x0: x, x1: x + 1 }, pix.WHITE)
+    d.end_stroke()
+    let _ = d.add_frame()
+    d
+}
+
+test "another image of the same size has nothing of the one that was open before" {
+    let (a, b) = (editor(1.0), editor(1.0))
+    a.show(two_frames(3), .None)
+    send(mut a, .ToggleOnion)
+    assert a.draw_scene(600, 400)
+    let old = a.canvas.bytes.clone()
+    a.show(two_frames(30), .None)
+    assert a.draw_scene(600, 400) && a.canvas.bytes != old
+    // As if it were the first one that was opened.
+    b.show(two_frames(30), .None)
+    send(mut b, .ToggleOnion)
+    assert b.draw_scene(600, 400) && a.canvas.bytes == b.canvas.bytes
+}

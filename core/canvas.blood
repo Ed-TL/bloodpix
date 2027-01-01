@@ -14,9 +14,9 @@ pub struct TileGrid { x: i64 = 0, y: i64 = 0, w: i64 = 16, h: i64 = 16 }
 
 /// Everything besides the document that the canvas's look depends on. `scale` is screen pixels per point. `march` is how
 /// far the outline's dashes have moved, in 256ths of the way from one dash to the next. `home` is the copy that has the outline
-/// when not all of them do, counted in images from the original.
+/// when not all of them do, counted in images from the original. `onion` tells which other frames show through.
 @derive(Copy, Eq)
-pub struct Look { pose: Pose, scale: f64 = 1.0, grid: bool = false, tiles: Option<TileGrid> = .None, cursor: Option<Cursor> = .None, march: u32 = 0u32, frame: Option<Frame> = .None, axes: Option<Axes> = .None, tiling: Tiling = Tiling {}, home: Point = Point {} }
+pub struct Look { pose: Pose, scale: f64 = 1.0, grid: bool = false, tiles: Option<TileGrid> = .None, cursor: Option<Cursor> = .None, march: u32 = 0u32, frame: Option<Frame> = .None, axes: Option<Axes> = .None, tiling: Tiling = Tiling {}, home: Point = Point {}, onion: Option<Onion> = .None }
 
 /// The symmetry whose axes show.
 fn Look.symmetry(look: Look) -> Symmetry { if look.axes is .Some(a) { a.symmetry } else { Symmetry {} } }
@@ -48,6 +48,7 @@ pub struct Canvas {
     priv look: Look = Look { pose: Pose {} }
     /// The blended image, then halved copies of it for zooming out. Those are made when first needed.
     priv levels: Vec<Image> = []
+    priv skin: Skin = Skin {}
     priv shade: Vec<u32> = []
     priv shade_px: i64 = 0
     priv line: Vec<u32> = []
@@ -122,11 +123,16 @@ fn contrast(c: u32) -> u32 {
     if light >= 32768u32 { 0xff000000u32 } else { 0xffffffffu32 }
 }
 
-/// Blends the visible layers of `r` into `out`. `row` is room to work in.
-fn flatten(d: Document, r: Rect, mut out: Image, mut row: Vec<u32>) {
+/// Blends the visible layers of `r` into `out`, with the `skin` between them. `row` is room to work in.
+fn flatten(d: Document, r: Rect, mut out: Image, mut row: Vec<u32>, skin: Skin = Skin {}) {
     out.erase(r)
     let first = true
-    for n in 0u64..d.layers.len() {
+    for n in 0u64..d.layers.len() + 1u64 {
+        if n == skin.under && !skin.area.is_empty() {
+            skin.lay(r, mut out)
+            first = false
+        }
+        if n == d.layers.len() { break }
         let l = d.layers[n]
         if !l.visible || l.opacity == 0u8 { continue }
         let opacity = l.opacity.to_u32()
@@ -202,7 +208,7 @@ fn halve(full: Image, r: Rect, mut half: Image) {
 
 /// Brings the blended image up to date in `r`, and the halved copies that exist with it.
 fn Canvas.refresh(mut c: Canvas, d: Document, r: Rect) {
-    flatten(d, r, mut c.levels[0], mut c.row)
+    flatten(d, r, mut c.levels[0], mut c.row, c.skin)
     let part = r
     for i in 1u64..c.levels.len() {
         part = Rect { x0: part.x0 / 2, y0: part.y0 / 2, x1: (part.x1 + 1) / 2, y1: (part.y1 + 1) / 2 }
@@ -290,7 +296,13 @@ pub fn Canvas.draw(mut c: Canvas, mut d: Document, w: i64, h: i64, look: Look, p
         || look.pose != c.look.pose || look.scale != c.look.scale || look.grid != c.look.grid || look.tiles != c.look.tiles || look.tiling != c.look.tiling || look.symmetry() != c.look.symmetry()
     let damage = d.take_damage()
     let changed = Rect {}
-    if c.levels.is_empty() || c.levels[0].w != d.w || c.levels[0].h != d.h { damage = .All }
+    let other = c.levels.is_empty() || c.levels[0].w != d.w || c.levels[0].h != d.h
+    let onion = look.onion ?? Onion {}
+    let ghosts: Vec<Ghost> = if look.onion is .Some(o) { d.ghosts(o) } else { [] }
+    if other || !c.skin.is_of(d, onion, ghosts) {
+        c.skin.make(d, onion, move ghosts)
+        damage = .All
+    }
     match damage {
         .None => ()
         .Region { rect } => {

@@ -1,5 +1,5 @@
 /// The card over the side panel where something is tried out on the image: an adjustment of the colours or a new palette, or
-/// what a sprite sheet or the tile grid is like. The canvas shows the result all the while.
+/// what a sprite sheet, the tile grid or the onion skin is like. The canvas shows the result all the while.
 namespace bloodpix
 
 /// It covers the side panel from edge to edge, but nothing of the canvas.
@@ -25,6 +25,7 @@ fn App.card_key(a: App) -> str {
         .Tune { tune: .Outline { .. }, .. } => "outline"
         .Sheet | .Replace { .. } => "sheet"
         .Tiles => "tiles"
+        .Onion => "onion"
         _ => "tune"
     }
 }
@@ -36,7 +37,7 @@ fn App.card_end_id(a: App) -> ui.Id { card_id(a.card_key()).child("buttons").chi
 pub fn App.is_trying(a: App) -> bool { a.dialog is .Tune { .. } | .Reduce { .. } }
 
 /// Whether any card is open. The pointer only moves the view then.
-pub fn App.has_card(a: App) -> bool { a.is_trying() || a.dialog is .Sheet | .Replace { .. } | .Tiles }
+pub fn App.has_card(a: App) -> bool { a.is_trying() || a.dialog is .Sheet | .Replace { .. } | .Tiles | .Onion }
 
 /// The card itself, as high as the window if it's `tall`. `buttons` go at its end, and the last of them has to be "apply".
 /// Enter does what `apply` says.

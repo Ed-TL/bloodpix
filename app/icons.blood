@@ -24,7 +24,7 @@ pub enum Icon {
     Next { back: bool }
     /// To the first or the last one.
     End { back: bool }
-    Play, Halt, Even, Film, Link
+    Play, Halt, Even, Film, Link, Onion
 }
 
 const ICON_WIDTH: f32 = 1.5
@@ -276,6 +276,15 @@ fn draw_icon(mut v: ui.View<Msg>, icon: Icon, ink: ui.Color) {
             .Link => {
                 p.circle(mut c, 7.0, 10.0, 3.5)
                 p.circle(mut c, 13.0, 10.0, 3.5)
+            }
+            .Onion => {
+                // Its outline with the tip at the top, and one skin inside.
+                for side in [-1.0f32, 1.0f32] {
+                    c.quad_bezier(at(10.0, 2.8), at(10.0 + side * 0.4, 5.8), at(10.0 + side * 3.6, 7.2), p.st)
+                    c.quad_bezier(at(10.0 + side * 3.6, 7.2), at(10.0 + side * 9.4, 10.6), at(10.0 + side * 4.6, 15.2), p.st)
+                    c.quad_bezier(at(10.0 + side * 4.6, 15.2), at(10.0 + side * 2.6, 16.8), at(10.0, 16.8), p.st)
+                    c.quad_bezier(at(10.0, 8.0), at(10.0 + side * 5.6, 12.0), at(10.0 + side * 1.6, 14.4), p.st)
+                }
             }
             .Film => {
                 p.path(mut c, [(3.5, 5.0), (16.5, 5.0), (16.5, 15.0), (3.5, 15.0)], true)

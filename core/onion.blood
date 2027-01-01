@@ -1,0 +1,176 @@
+/// The onion skin: frames before and after the shown one, faintly, as a help for drawing a movement. Only the canvas shows it, so
+/// it never gets into the document or its files.
+namespace pix
+
+/// The most frames that show through on each side.
+pub const MOST_GHOSTS: i64 = 10
+
+/// How many frames show through on each side, and how strongly the nearest ones do, in percent. The farther ones are fainter. With
+/// `tint` the earlier frames are red and the later ones blue. They're behind the picture, or over it if `front`.
+@derive(Copy, Eq, Show)
+pub struct Onion { before: i64 = 1, after: i64 = 1, strength: i64 = 50, tint: bool = true, front: bool = false }
+
+/// The same, or the nearest that it can be.
+pub fn Onion.limited(o: Onion) -> Onion {
+    Onion { before: std.num.clamp(o.before, 0i64, MOST_GHOSTS), after: std.num.clamp(o.after, 0i64, MOST_GHOSTS), strength: std.num.clamp(o.strength, 10i64, 100i64), ..o }
+}
+
+/// A frame that shows through: whether it's one of the later ones, and how strong it is, up to 255.
+@derive(Copy, Eq, Show)
+pub struct Ghost { frame: u64, later: bool, alpha: u32 }
+
+/// The frames that show through, and the nearest one last. They stay within the shown frame's tag, if it has one with more frames.
+/// In a tag that starts over from its other end, so do they.
+pub fn Document.ghosts(d: Document, how: Onion) -> Vec<Ghost> {
+    let o = how.limited()
+    let out: Vec<Ghost> = []
+    let course = d.course(d.frame)
+    let round = d.tag_at(d.frame) is .Some(_) && course.from < course.to && (course.way == .Forward || course.way == .Backward)
+    if course.from == course.to { course = d.course(d.frame, true) }
+    let n = (course.to - course.from + 1u64).to_i64()
+    for far in 1i64..std.num.max(o.before, o.after) + 1 {
+        for later in [false, true] {
+            let most = if later { o.after } else { o.before }
+            if far > most { continue }
+            let at = (d.frame - course.from).to_i64() + (if later { far } else { -far })
+            if round { at -= at.div_floor(n) * n }
+            if at < 0 || at >= n { continue }
+            let frame = course.from + at.to_u64()
+            if frame == d.frame || (out.any { g => g.frame == frame }) { continue }
+            out.push(Ghost { frame, later, alpha: (o.strength * 255 * (most - far + 1) / (most * 100)).to_u32() })
+        }
+    }
+    out.reverse()
+    out
+}
+
+/// What the tinted frames turn towards.
+priv const EARLIER: u32 = 0xff3c3cffu32
+priv const LATER: u32 = 0xffff8c3cu32
+
+/// A colour halfway from how light it is to the tint.
+fn washed(p: u32, later: bool) -> u32 {
+    let light = ((p & 255u32) * 77u32 + ((p >> 8u32) & 255u32) * 151u32 + ((p >> 16u32) & 255u32) * 28u32) >> 8u32
+    let to = if later { LATER } else { EARLIER }
+    let out = p & 0xff000000u32
+    for shift in [0u32, 8u32, 16u32] { out = out | (((light + ((to >> shift) & 255u32)) / 2u32) << shift) }
+    out
+}
+
+/// The frames that show through as one picture, and what it was made of.
+struct Skin {
+    /// Only the part that has something, and where it goes.
+    image: Image = Image { w: 0, h: 0, px: [] }
+    area: Rect = Rect {}
+    /// How many of the lowest layers are under it.
+    under: u64 = 0u64
+    ghosts: Vec<Ghost> = []
+    onion: Onion = Onion {}
+    frame: u64 = 0u64
+    others: u64 = 0u64
+}
+
+/// Whether making it again would give the same.
+fn Skin.is_of(s: Skin, d: Document, onion: Onion, ghosts: Vec<Ghost>) -> bool {
+    if ghosts.is_empty() { return s.ghosts.is_empty() }
+    s.onion == onion && s.frame == d.frame && s.others == d.others && s.ghosts == ghosts
+}
+
+/// Whether anything of the layer can be seen.
+fn Layer.shows(l: Layer) -> bool { l.visible && l.opacity != 0u8 }
+
+/// The layer that's the background: the lowest of several that show, if it covers the whole image in any of these frames. They'd
+/// hide everything behind them otherwise.
+fn Document.backdrop(d: Document, ghosts: Vec<Ghost>) -> Option<u64> {
+    let low: Option<u64> = .None
+    for n in 0u64..d.layers.len() {
+        let l = d.layers[n]
+        if !l.shows() { continue }
+        if low is .None {
+            low = .Some(n)
+            continue
+        }
+        // There's one above it.
+        let b = d.layers[low ?? 0u64]
+        return if b.opacity == 255u8 && (ghosts.any { g => b.cels[first_linked(b.cels, g.frame)].covers(d.w, d.h) }) { low } else { .None }
+    }
+    .None
+}
+
+/// Whether nothing shows through it on a `w` by `h` image.
+fn Cel.covers(c: Cel, w: i64, h: i64) -> bool {
+    if c.area != (Rect { x0: 0, y0: 0, x1: w, y1: h }) { return false }
+    for p in c.px { if p >> 24u32 != 255u32 { return false } }
+    true
+}
+
+/// Makes it of the `ghosts`. A layer that has the same picture in such a frame as in the shown one isn't drawn again. The
+/// background isn't either, and together with the lowest layers that stay the same, it goes under the others.
+fn Skin.make(mut s: Skin, d: Document, onion: Onion, move ghosts: Vec<Ghost>) {
+    s.image = Image { w: 0, h: 0, px: [] }
+    s.area = Rect {}
+    s.onion = onion
+    s.frame = d.frame
+    s.others = d.others
+    s.ghosts = move ghosts
+    if s.ghosts.is_empty() { return }
+    let back = d.backdrop(s.ghosts)
+    s.under = 0u64
+    for n in 0u64..d.layers.len() {
+        let l = d.layers[n]
+        if !onion.front && l.shows() && back != .Some(n) && !(s.ghosts.all { g => l.shares(g.frame, d.frame) }) { break }
+        s.under = n + 1u64
+    }
+    // The layer and the cel of everything in each of the frames. It's empty if the shown frame has the same picture.
+    let parts: Vec<Vec<(u64, u64)>> = []
+    for g in s.ghosts {
+        let found: Vec<(u64, u64)> = []
+        for n in 0u64..d.layers.len() {
+            let l = d.layers[n]
+            if !l.shows() || back == .Some(n) { continue }
+            let at = first_linked(l.cels, g.frame)
+            if l.cels[at].area.is_empty() { continue }
+            s.area = s.area.join(l.cels[at].area)
+            found.push((n, at))
+        }
+        parts.push(move found)
+    }
+    if s.area.is_empty() { return }
+    let (left, wide) = (s.area.x0, s.area.w())
+    s.image = Image.new(wide, s.area.h())
+    // A row at a time, so that two dots far apart don't cost everything between them.
+    let row = Vec.filled<u32>(wide.to_u64(), 0u32)
+    for k in 0u64..s.ghosts.len() {
+        let g = s.ghosts[k]
+        for y in s.area.y0..s.area.y1 {
+            let (from, to) = (wide, 0i64)
+            for (n, at) in parts[k] {
+                let c = d.layers[n].cels[at]
+                if y < c.area.y0 || y >= c.area.y1 { continue }
+                let px = ((y - c.area.y0) * c.area.w()).to_u64()
+                let x = (c.area.x0 - left).to_u64()
+                let opacity = d.layers[n].opacity.to_u32()
+                for i in 0u64..c.area.w().to_u64() { row[x + i] = blend_over(row[x + i], c.px[px + i], opacity) }
+                from = std.num.min(from, c.area.x0 - left)
+                to = std.num.max(to, c.area.x1 - left)
+            }
+            let out = ((y - s.area.y0) * wide).to_u64()
+            for x in from..to {
+                let i = x.to_u64()
+                let p = row[i]
+                row[i] = 0u32
+                if p >> 24u32 != 0u32 { s.image.px[out + i] = blend_over(s.image.px[out + i], if onion.tint { washed(p, g.later) } else { p }, g.alpha) }
+            }
+        }
+    }
+}
+
+/// Puts what it has in `r` over `out`.
+fn Skin.lay(s: Skin, r: Rect, mut out: Image) {
+    let a = s.area.common(r)
+    for y in a.y0..a.y1 {
+        let from = s.image.index(a.x0 - s.area.x0, y - s.area.y0)
+        let to = out.index(a.x0, y)
+        for i in 0u64..a.w().to_u64() { if s.image.px[from + i] >> 24u32 != 0u32 { out.px[to + i] = blend_over(out.px[to + i], s.image.px[from + i], 255u32) } }
+    }
+}

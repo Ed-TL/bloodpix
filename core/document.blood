@@ -61,6 +61,8 @@ pub struct Document {
     selection_rev: u64 = 0u64
     /// Goes up with every visible change.
     revision: u64 = 1u64
+    /// Goes up when something besides the pixels of the shown frame can have changed.
+    others: u64 = 1u64
     priv next_id: u64
     priv next_number: u64
     priv next_link: u32 = 1u32
@@ -150,6 +152,8 @@ pub fn Document.take_damage(mut d: Document) -> Damage {
 fn Document.changed(mut d: Document, what: Damage) {
     d.damage = d.damage.join(what)
     d.revision += 1u64
+    // Strokes and what's being tried out are only about those.
+    if !d.drawing { d.others += 1u64 }
 }
 
 pub fn Document.index_of(d: Document, id: u64) -> Option<u64> {

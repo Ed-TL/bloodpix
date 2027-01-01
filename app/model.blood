@@ -31,6 +31,8 @@ pub enum Dialog {
     Overwrite { path: str, job: Job }
     /// The size and the place of the tile grid.
     Tiles
+    /// Which frames show through, and how.
+    Onion
     Unsaved { next: Next }
     /// A copy of unsaved work that was left behind.
     Rescue { found: Found }
@@ -83,6 +85,9 @@ pub struct App {
     /// The grid of tiles, which is also what a sprite sheet cuts its frames with, and whether it shows.
     tiles: pix.TileGrid = pix.TileGrid {}
     show_tiles: bool = false
+    /// Which other frames show through, and whether they do.
+    onion: pix.Onion = pix.Onion {}
+    show_onion: bool = false
     path: Option<str> = .None
     /// The PNG file that this image was opened from or last exported to.
     export_path: Option<str> = .None
@@ -387,6 +392,13 @@ pub enum Msg {
     /// Opens the card for the tile grid.
     OpenTiles
     TilesDone { show: bool }
+    /// Lets the frames before and after show through, or stops that.
+    ToggleOnion
+    /// Opens the card for it.
+    OpenOnion
+    /// `done` once a slider is let go or a choice is made.
+    SetOnion { how: pix.Onion, done: bool }
+    OnionDone { show: bool }
     /// One of the numbers in those cards has got the keyboard, or lost it.
     AtCount { part: CountPart }
     AwayCount { part: CountPart }
@@ -451,6 +463,7 @@ pub fn App.show(mut a: App, move doc: pix.Document, path: Option<str>) {
     // The gesture belongs to the old document, and gives back what was selected there.
     a.stop_gesture()
     a.doc = move doc
+    a.canvas.forget()
     a.path = path.clone()
     a.export_path = .None
     a.import_path = .None
@@ -567,7 +580,7 @@ pub fn App.look(a: App) -> pix.Look {
     // While something is tried out, its handles would only cover colours that are being looked at.
     if !a.has_card() && a.tools.frame(a.doc, a.stage()) is .Some(f) { frame = .Some(pix.Frame { hot: a.grip(), ..f }) }
     let axes: Option<pix.Axes> = if a.shows_axes() { .Some(pix.Axes { symmetry: a.tools.symmetry, hot: a.hot_axis() }) } else { .None }
-    pix.Look { pose: a.view.at, scale: a.scale, grid: a.grid, tiles: if a.show_tiles { .Some(a.tiles) } else { .None }, cursor, march: a.march, frame, axes, tiling: a.tools.tiling, home: a.tools.home }
+    pix.Look { pose: a.view.at, scale: a.scale, grid: a.grid, tiles: if a.show_tiles { .Some(a.tiles) } else { .None }, cursor, march: a.march, frame, axes, tiling: a.tools.tiling, home: a.tools.home, onion: a.onion_now() }
 }
 
 /// The colour that the colour panel edits, or its controls on a card.
@@ -1130,7 +1143,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .AtNumber { part } => a.numbers_at = part
         .BackToNumber => a.numbers_ready = false
         .GoRound { back } => {
-            if back { cmds.focus(a.card_end_id()) } else if a.dialog is .Sheet { cmds.focus(sheet_start_id()) } else if a.dialog is .Tiles { cmds.focus(tiles_start_id()) } else if a.is_recoloring() { cmds.focus(recolor_start_id()) } else {
+            if back { cmds.focus(a.card_end_id()) } else if a.dialog is .Sheet { cmds.focus(sheet_start_id()) } else if a.dialog is .Tiles { cmds.focus(tiles_start_id()) } else if a.dialog is .Onion { cmds.focus(onion_start_id()) } else if a.is_recoloring() { cmds.focus(recolor_start_id()) } else {
                 a.numbers_at = .First
                 a.numbers_ready = false
             }
@@ -1170,6 +1183,27 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .TilesDone { show } => {
             a.show_tiles = show
+            a.dialog = .Closed
+            cmds.focus(canvas_id())
+        }
+        .ToggleOnion => {
+            a.toggle_onion()
+            if !a.is_busy() { cmds.focus(canvas_id()) }
+        }
+        .OpenOnion => {
+            if !a.tools.active() && !a.is_typing() {
+                a.show_onion = true
+                a.dialog = .Onion
+                cmds.focus(onion_start_id())
+            }
+        }
+        // Enter closes the card then.
+        .SetOnion { how, done } => {
+            a.onion = how.limited()
+            if done { cmds.focus(a.card_end_id()) }
+        }
+        .OnionDone { show } => {
+            a.show_onion = show
             a.dialog = .Closed
             cmds.focus(canvas_id())
         }

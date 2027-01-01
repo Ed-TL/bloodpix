@@ -161,6 +161,20 @@ Tags | Animaation osat
 {}: frames {} to {} | {}: ruudut {}–{}
 Link with the frame before. Drag over the dots to select several. | Linkitä edelliseen ruutuun. Valitse useita vetämällä pisteiden yli.
 Link the selected frames | Linkitä valitut ruudut
+Onion skin | Sipulinkuori
+Onion skin settings… | Sipulinkuoren asetukset…
+Onion skin: the frames before and after show faintly | Sipulinkuori: edelliset ja seuraavat ruudut näkyvät haaleina
+There's only one frame. The onion skin shows once there are more. | Ruutuja on vain yksi. Sipulinkuori näkyy, kun niitä on enemmän.
+Only the canvas shows it. It's never in saved or exported pictures. | Näkyy vain piirtoalueella, ei koskaan tallennetuissa tai viedyissä kuvissa.
+Frames before | Edellisiä
+Frames after | Seuraavia
+Strength | Voimakkuus
+Colours of the frames | Ruutujen värit
+Red and blue | Puna-sininen
+Their own | Omat värit
+Place | Paikka
+Behind | Takana
+In front | Edessä
 Layers that are hidden or locked were left out. | Piilotetut ja lukitut tasot jätettiin pois.
 Linked: painting here changes the other linked frames too. Click to unlink. | Linkitetty: piirtäminen muuttaa muitakin linkitettyjä ruutuja. Napsauta, niin linkitys poistuu.
 Stop | Pysäytä

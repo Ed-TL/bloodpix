@@ -1,0 +1,44 @@
+/// The onion skin in the window: switching it on, and the card that tells which frames show through and how.
+namespace bloodpix
+
+fn onion_start_id() -> ui.Id { card_id("onion").child("frames").child("one").child("value") }
+
+/// The colours that tell the earlier frames from the later ones.
+fn earlier_ink() -> ui.Color { ui.Color.from_rgb(0xff5c5cu32, 1.0) }
+fn later_ink() -> ui.Color { ui.Color.from_rgb(0x5ca0ffu32, 1.0) }
+
+/// The onion skin if it shows now. It doesn't while the animation plays, or while colours are being tried out.
+fn App.onion_now(a: App) -> Option<pix.Onion> { if a.show_onion && a.playing is .None && !a.is_trying() { .Some(a.onion) } else { .None } }
+
+fn App.toggle_onion(mut a: App) {
+    a.show_onion = !a.show_onion
+    if a.show_onion && a.doc.times.len() == 1u64 { a.say(a.tr("There's only one frame. The onion skin shows once there are more."), false) }
+}
+
+fn onion_card(mut v: ui.View<Msg>, a: App) {
+    let how = a.onion
+    try_card(mut v, a, "onion", a.tr("Onion skin"), false, Msg.OnionDone { show: true }, { mut v =>
+        view_keys(mut v)
+        count_pair(mut v, a, "frames", ("Frames before", .Before), ("Frames after", .After))
+        v.col("strength", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                v.text_box("label", a.tr("Strength"), .Fill, .Hug, text_style(mut v, 12.0, ui.FACE_REGULAR, ink().muted))
+                v.text("value", "${how.strength} %", number_style(mut v, 12.0, ink().text, .Right))
+            }
+            number_slider(mut v, a.tr("Strength"), Scale { value: how.strength, low: 10, high: 100 }, { strength, done => Msg.SetOnion { how: pix.Onion { strength, ..how }, done } }, { by => Msg.SetOnion { how: pix.Onion { strength: how.strength + by, ..how }, done: false } })
+        }
+        choice_row(mut v, a, "tint", "Colours of the frames", [
+            Choice { label: "Red and blue", on: how.tint, msg: .SetOnion { how: pix.Onion { tint: true, ..how }, done: true } }
+            Choice { label: "Their own", on: !how.tint, msg: .SetOnion { how: pix.Onion { tint: false, ..how }, done: true } }
+        ])
+        choice_row(mut v, a, "place", "Place", [
+            Choice { label: "Behind", on: !how.front, msg: .SetOnion { how: pix.Onion { front: false, ..how }, done: true } }
+            Choice { label: "In front", on: how.front, msg: .SetOnion { how: pix.Onion { front: true, ..how }, done: true } }
+        ])
+        card_note(mut v, a.tr(if a.doc.times.len() == 1u64 { "There's only one frame. The onion skin shows once there are more." } else { "Only the canvas shows it. It's never in saved or exported pictures." }))
+    }) { mut v =>
+        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+        dialog_button(mut v, "hide", a.tr("Hide"), .Secondary, false, Msg.OnionDone { show: false })
+        dialog_button(mut v, "apply", a.tr("Done"), .Primary, false, Msg.OnionDone { show: true })
+    }
+}

@@ -129,7 +129,7 @@ fn App.play_on(mut a: App) {
 fn App.plays_through(a: App, m: Msg) -> bool {
     if m is .Down { button, .. } { return a.space || button == .Middle }
     m is .TogglePlay | .PlayAll | .PlayDue | .Move { .. } | .Up { .. } | .Stop | .Leave | .Wheel { .. } | .Space { .. } | .Mods { .. } | .Focused { .. }
-        | .March | .Fit | .ActualSize | .Zoom { .. } | .ToggleGrid | .ToggleTiles | .ToggleTiling { .. } | .ToggleTimeline | .TurnStrip { .. } | .OpenMenu { .. } | .Pick { .. }
+        | .March | .Fit | .ActualSize | .Zoom { .. } | .ToggleGrid | .ToggleTiles | .ToggleOnion | .ToggleTiling { .. } | .ToggleTimeline | .TurnStrip { .. } | .OpenMenu { .. } | .Pick { .. }
         | .Hover { .. } | .HoverTag { .. } | .Unhover | .TipDue | .NoticeOver | .Sized | .CopyDue
 }
 
@@ -405,6 +405,7 @@ fn strip_head(mut v: ui.View<Msg>, a: App) {
             let (from, to) = a.link_span().frames()
             let tip = if linked { "Linked: painting here changes the other linked frames too. Click to unlink." } else if from < to { "Link the selected frames" } else { "Link with the frame before. Drag over the dots to select several." }
             icon_button(mut v, a, "link", 26.0, .Link, linked, a.playing is .None && (linked || to > 0u64), Hint { text: a.tr(tip) }, Msg.ToggleLink)
+            icon_button(mut v, a, "onion", 26.0, .Onion, a.show_onion, true, Hint { text: a.tr("Onion skin: the frames before and after show faintly"), keys: "F3" }, Msg.ToggleOnion)
         }
         v.row("time", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 5.0 }) { mut v =>
             v.text("label", a.tr("Time"), text_style(mut v, 12.0, ui.FACE_REGULAR, t.muted))
@@ -609,6 +610,7 @@ fn draw_strip(mut c: ui.canvas.Ctx, a: App, shown: u64, wide: f32) {
     let t = ink()
     let high = CEL_H * STRIP_ROWS.to_f32()
     let (frames, layers) = (a.doc.times.len(), a.doc.layers.len())
+    let ghosts: Vec<pix.Ghost> = if a.onion_now() is .Some(o) { a.doc.ghosts(o) } else { [] }
     for row in 0u64..STRIP_ROWS {
         if a.row_layer(row) is .Some(l) && l == a.doc.active { fill_box(mut c, 0.0, NUMBERS_H + row.to_f32() * CEL_H, wide, CEL_H, hover_ink()) }
     }
@@ -617,6 +619,8 @@ fn draw_strip(mut c: ui.canvas.Ctx, a: App, shown: u64, wide: f32) {
         let frame = carried_to(a.strip.first + k, a.strip.carry)
         let on = frame == a.doc.frame
         if on { fill_box(mut c, x, 0.0, CEL_W, NUMBERS_H + high, if a.strip.carry is .None { press_ink() } else { edge_ink() }) }
+        // The ones that show through.
+        for g in ghosts { if g.frame == frame { fill_box(mut c, x + 5.0, NUMBERS_H - 3.0, CEL_W - 10.0, 2.0, if g.later { later_ink() } else { earlier_ink() }) } }
         for row in 0u64..STRIP_ROWS {
             let .Some(l) = a.row_layer(row) else { break }
             let (mid, y) = (x + CEL_W * 0.5, NUMBERS_H + (row.to_f32() + 0.5) * CEL_H)

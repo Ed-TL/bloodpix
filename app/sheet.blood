@@ -2,9 +2,9 @@
 /// The canvas shows the sheet meanwhile.
 namespace bloodpix
 
-/// A number of these cards. The first four are the tile grid's.
+/// A number of these cards. The first four are the tile grid's, and the last two the onion skin's.
 @derive(Copy, Eq, Show)
-pub enum CountPart { TileW, TileH, TileX, TileY, Columns, Rows, Padding, Margin, Inner, Extrusion, MostW, MostH }
+pub enum CountPart { TileW, TileH, TileX, TileY, Columns, Rows, Padding, Margin, Inner, Extrusion, MostW, MostH, Before, After }
 
 /// The sheets while their card is open.
 pub struct SheetWork {
@@ -150,7 +150,7 @@ fn count_box(mut v: ui.View<Msg>, a: App, key: str, label: str, part: CountPart)
             v.text_field("value", name, f, spec) { move change => Msg.EditCount { part, change } }
         }
         step_keys(mut v, .Up, .Down, { by => Msg.StepCount { part, by } })
-        if part == .TileW && a.dialog is .Tiles { v.on_key(.Tab, ui.Mods { shift: true }, Msg.GoRound { back: true }) }
+        if (part == .TileW && a.dialog is .Tiles) || part == .Before { v.on_key(.Tab, ui.Mods { shift: true }, Msg.GoRound { back: true }) }
         v.on_input_masked(ui.InputMask.of(.Focus).union(ui.InputMask.of(.Blur))) { move e => .Send(if e.kind is .Focus { Msg.AtCount { part } } else { Msg.AwayCount { part } }) }
     }
 }
@@ -231,11 +231,17 @@ fn App.count(a: App, part: CountPart) -> i64 {
         .Extrusion => s.extrusion
         .MostW => s.max_w
         .MostH => s.max_h
+        .Before => a.onion.before
+        .After => a.onion.after
     }
 }
 
 /// Changes a number, or takes the nearest that it can be.
 fn App.set_count(mut a: App, part: CountPart, n: i64) {
+    if part == .Before || part == .After {
+        a.onion = (if part == .Before { pix.Onion { before: n, ..a.onion } } else { pix.Onion { after: n, ..a.onion } }).limited()
+        return
+    }
     let was = a.sheet_how()
     let how = (match part {
         .TileW => pix.Sheeting { frame_w: n, ..was }
@@ -250,6 +256,7 @@ fn App.set_count(mut a: App, part: CountPart, n: i64) {
         .Extrusion => pix.Sheeting { extrusion: n, ..was }
         .MostW => pix.Sheeting { max_w: n, ..was }
         .MostH => pix.Sheeting { max_h: n, ..was }
+        _ => was
     }).limited()
     if how == was { return }
     a.tiles = pix.TileGrid { x: how.origin_x, y: how.origin_y, w: how.frame_w, h: how.frame_h }

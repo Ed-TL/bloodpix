@@ -1,0 +1,251 @@
+namespace pix
+
+/// The frames that show through when frame `at` shows: the nearest one last, and the later ones with a plus.
+fn through(mut d: Document, at: u64, o: Onion) -> str {
+    let _ = d.show_frame(at)
+    let out: Vec<str> = []
+    for g in d.ghosts(o) { out.push("${if g.later { "+" } else { "-" }}${g.frame}") }
+    std.text.join(out, " ")
+}
+
+test "the frames on both sides show through, and those of a tag that starts over go around" {
+    let d = film(8u64)
+    let one = Onion {}
+    let two = Onion { before: 2, after: 2 }
+    for (at, want, more) in [(0u64, "+1", "+2 +1"), (3u64, "+4 -2", "+5 -1 +4 -2"), (7u64, "-6", "-5 -6")] { assert through(mut d, at, one) == want && through(mut d, at, two) == more }
+    assert through(mut d, 3u64, Onion { before: 0, after: 3 }) == "+6 +5 +4" && through(mut d, 3u64, Onion { before: 0, after: 0 }) == ""
+    // The last frame of the tag comes before its first one, and none that don't have the tag show.
+    for (way, first, last) in [(Way.Forward, "+3 -5", "+2 -4"), (Way.Backward, "+3 -5", "+2 -4"), (Way.PingPong, "+3", "-4"), (Way.PingPongBackward, "+3", "-4")] {
+        d.tags = [Tag { name: "Run", from: 2u64, to: 5u64, way }]
+        assert through(mut d, 2u64, one) == first && through(mut d, 5u64, one) == last && through(mut d, 3u64, one) == "+4 -2"
+        // Outside it, all frames count.
+        assert through(mut d, 6u64, one) == "+7 -5" && through(mut d, 0u64, one) == "+1"
+    }
+    // Each shows once, however short the tag is.
+    d.tags = [Tag { name: "Two", from: 2u64, to: 3u64 }, Tag { name: "One", from: 5u64, to: 5u64 }]
+    assert through(mut d, 2u64, Onion { before: 9, after: 9 }) == "-3" && through(mut d, 5u64, one) == "+6 -4"
+}
+
+test "the nearest frames are the strongest, and the numbers have their limits" {
+    let d = film(8u64)
+    assert d.show_frame(4u64)
+    let g = d.ghosts(Onion { before: 4, after: 1, strength: 80 })
+    assert (g.map { k => k.alpha }) == [51u32, 102u32, 153u32, 204u32, 204u32] && (g.map { k => k.frame }) == [0u64, 1u64, 2u64, 5u64, 3u64]
+    assert (Onion { before: -1, after: 99, strength: 0 }).limited() == (Onion { before: 0, after: MOST_GHOSTS, strength: 10 })
+}
+
+/// What the canvas shows of a `w` pixels wide image, one letter for each pixel of its first row.
+fn seen(mut c: Canvas, mut d: Document, onion: Option<Onion>) -> str {
+    let look = Look { pose: Pose { zoom: 8.0 }, onion }
+    let _ = c.draw(mut d, d.w * 8, d.h * 8, look)
+    let out = ""
+    for x in 0i64..d.w {
+        let p = c.levels[0].px[x.to_u64()]
+        let (r, b) = (p & 255u32, (p >> 16u32) & 255u32)
+        out = "$out${if p >> 24u32 == 0u32 { "." } else if p == RED.bits { "R" } else if p == BLUE.bits { "B" } else if p == GREY.bits { "G" } else if r > b + 20u32 { "r" } else if b > r + 20u32 { "b" } else { "?" }}"
+    }
+    out
+}
+
+/// A grey background and a red dot that goes right by one pixel in each of three frames. The second one shows.
+fn mover(back: bool) -> Document {
+    let d = Document.new(5, 1)
+    if back {
+        fill_layer(mut d, GREY)
+        assert d.add_layer()
+    }
+    dot(mut d, 1, 0, RED)
+    for i in 1i64..3 {
+        assert d.add_frame(true)
+        dot(mut d, i, 0, CLEAR)
+        dot(mut d, i + 1, 0, RED)
+    }
+    assert d.show_frame(1u64)
+    d
+}
+
+test "the frames show faintly behind the picture, but over the background" {
+    let c = Canvas {}
+    let d = mover(false)
+    assert seen(mut c, mut d, .None) == "..R.." && seen(mut c, mut d, .Some(Onion {})) == ".rRb."
+    // Another frame, and back.
+    assert d.show_frame(2u64) && seen(mut c, mut d, .Some(Onion {})) == "..rR." && d.show_frame(0u64) && seen(mut c, mut d, .Some(Onion {})) == ".Rb.." && seen(mut c, mut d, .None) == ".R..."
+    // The background is a copy in each frame, and it would hide everything.
+    let b = mover(true)
+    assert seen(mut c, mut b, .Some(Onion {})) == "GrRbG" && seen(mut c, mut b, .None) == "GGRGG"
+    // Also when it's linked, and when a new frame doesn't have it yet.
+    assert b.link_frames([0u64], 0u64, 2u64) && seen(mut c, mut b, .Some(Onion {})) == "GrRbG"
+    let e = mover(true)
+    assert e.add_frame() && seen(mut c, mut e, .Some(Onion {})) == "..rb."
+    // What has a hole is no background, and neither is the only layer.
+    let h = mover(true)
+    for f in [0u64, 2u64] { assert h.show_frame(f); h.set_active(0u64); dot(mut h, 4, 0, CLEAR) }
+    assert h.show_frame(1u64) && seen(mut c, mut h, .Some(Onion {})) == "GGRGG"
+    h.set_visible(h.layers[1].id, false)
+    assert seen(mut c, mut h, .Some(Onion {})) == "GGGGG"
+}
+
+test "the frames can have their own colours, and go over the picture" {
+    let c = Canvas {}
+    let d = Document.new(3, 1)
+    dot(mut d, 0, 0, BLUE)
+    dot(mut d, 1, 0, BLUE)
+    assert d.add_frame()
+    dot(mut d, 1, 0, RED)
+    let own = Onion { tint: false, strength: 100 }
+    assert seen(mut c, mut d, .Some(own)) == "BR." && seen(mut c, mut d, .Some(Onion { front: true, ..own })) == "BB."
+    // It's blue in the earlier frame, and turns reddish.
+    assert seen(mut c, mut d, .Some(Onion { strength: 100 })) == "rR." && seen(mut c, mut d, .Some(Onion { front: true })) == "rr."
+    assert seen(mut c, mut d, .Some(Onion { before: 0 })) == ".R."
+}
+
+test "a layer that's the same picture in both frames doesn't show through" {
+    let c = Canvas {}
+    let d = mover(false)
+    // Another dot, which stays where it is.
+    assert d.add_layer() && d.show_frame(0u64)
+    dot(mut d, 2, 0, BLUE)
+    assert d.link_frames([1u64], 0u64, 2u64) && d.show_frame(1u64)
+    let front = Onion { front: true, strength: 100, tint: false }
+    assert seen(mut c, mut d, .Some(front)) == ".RBR."
+    // On its own it does.
+    assert d.unlink_frames([1u64], 1u64, 1u64) && d.show_frame(1u64)
+    d.set_active(1u64)
+    dot(mut d, 2, 0, CLEAR)
+    assert seen(mut c, mut d, .Some(front)) == ".RBR." && seen(mut c, mut d, .None) == "..R.."
+    d.set_visible(d.layers[1].id, false)
+    assert seen(mut c, mut d, .Some(front)) == ".RRR."
+}
+
+test "nothing of the onion skin gets into the document or its files" {
+    let d = mover(true)
+    let (before, rev, n) = (d.to_png()?, d.revision, steps(d))
+    let c = Canvas {}
+    assert seen(mut c, mut d, .Some(Onion { front: true })) != seen(mut c, mut d, .None)
+    let _ = seen(mut c, mut d, .Some(Onion { front: true }))
+    assert d.to_png()? == before && d.revision == rev && steps(d) == n && d.color_at(1, 0) == GREY && d.color_at(3, 0) == GREY
+}
+
+test "a stroke leaves the picture of the other frames as it was made" {
+    let d = mover(true)
+    let c = Canvas {}
+    let _ = seen(mut c, mut d, .Some(Onion {}))
+    let was = d.others
+    let t = Tools { fg: BLUE }
+    draw(mut t, mut d, pt(0, 0), pt(0, 0), false)
+    assert d.others == was && seen(mut c, mut d, .Some(Onion {})) == "BrRbG"
+    assert d.undo() && seen(mut c, mut d, .Some(Onion {})) == "GrRbG"
+}
+
+test "the onion skin takes no more room than what's in it, and none when it's off" {
+    let d = Document.new(50, 40)
+    dot(mut d, 7, 5, RED)
+    dot(mut d, 9, 6, RED)
+    assert d.add_frame()
+    let c = Canvas {}
+    let look = Look { pose: Pose { zoom: 2.0 }, onion: .Some(Onion {}) }
+    assert c.draw(mut d, 100, 80, look) && c.skin.area == (Rect { x0: 7, y0: 5, x1: 10, y1: 7 }) && c.skin.image.px.len() == 6u64
+    look.onion = .None
+    assert c.draw(mut d, 100, 80, look) && c.skin.image.px.is_empty() && !c.draw(mut d, 100, 80, look)
+    // Nor when the other frames are empty.
+    look.onion = .Some(Onion { before: 0 })
+    assert c.draw(mut d, 100, 80, look) == false && c.skin.image.px.is_empty()
+}
+
+/// The same as `Canvas.draw` blends, one pixel at a time and from whole pictures.
+fn slow_blend(d: Document, o: Onion) -> Vec<u32> {
+    let ghosts = d.ghosts(o)
+    let n = d.layers.len()
+    let pictures: Vec<Vec<Image>> = []
+    for g in ghosts {
+        let all: Vec<Image> = []
+        for l in 0u64..n { all.push(picture(d, l, g.frame)) }
+        pictures.push(move all)
+    }
+    let visible: Vec<u64> = []
+    for l in 0u64..n { if d.layers[l].visible && d.layers[l].opacity > 0u8 { visible.push(l) } }
+    let back = n
+    if visible.len() > 1u64 && d.layers[visible[0]].opacity == 255u8 {
+        for k in 0u64..ghosts.len() {
+            if !d.layers[visible[0]].shares(ghosts[k].frame, d.frame) && (pictures[k][visible[0]].px.all { p => p >> 24u32 == 255u32 }) { back = visible[0] }
+        }
+    }
+    // The lowest layer that the frames go under.
+    let over = n
+    for l in visible {
+        if o.front || l == back || (ghosts.all { g => d.layers[l].shares(g.frame, d.frame) }) { continue }
+        over = l
+        break
+    }
+    let out: Vec<u32> = []
+    for i in 0u64..(d.w * d.h).to_u64() {
+        let mixed: u32 = 0
+        for k in 0u64..ghosts.len() {
+            let p: u32 = 0
+            for l in visible { if l != back && !d.layers[l].shares(ghosts[k].frame, d.frame) { p = blend_over(p, pictures[k][l].px[i], d.layers[l].opacity.to_u32()) } }
+            if p >> 24u32 != 0u32 { mixed = blend_over(mixed, if o.tint { washed(p, ghosts[k].later) } else { p }, ghosts[k].alpha) }
+        }
+        let sum: u32 = 0
+        for l in 0u64..n + 1u64 {
+            if l == over { sum = blend_over(sum, mixed, 255u32) }
+            if l < n && d.layers[l].visible { sum = blend_over(sum, d.layers[l].image.px[i], d.layers[l].opacity.to_u32()) }
+        }
+        out.push(sum)
+    }
+    out
+}
+
+test "the canvas is right after any edits with the onion skin on" {
+    let k = Dice { n: 44u64 }
+    let (mixed, backs): (u64, u64) = (0u64, 0u64)
+    for round in 0u64..50u64 {
+        let d = k.patchy(k.within(2, 12), k.within(2, 9))
+        if round % 2u64 == 0u64 { fill_layer(mut d, GREY) }
+        for _ in 0u64..1u64 + round % 2u64 { assert d.add_layer() }
+        let c = Canvas {}
+        let look = Look { pose: Pose { zoom: if round % 3u64 == 0u64 { 0.5 } else { 3.0 }, x: 2.0, y: 1.0 }, onion: .Some(Onion {}) }
+        let o = Onion {}
+        for _ in 0u64..60u64 {
+            let frames = d.times.len()
+            // Backgrounds are mostly left alone, as almost any edit makes them something else.
+            let low = if round % 2u64 == 0u64 && d.layers.len() > 1u64 && k.roll(20u64) != 0u64 { 1u64 } else { 0u64 }
+            let layer = low + k.roll(d.layers.len() - low)
+            d.set_active(layer)
+            match k.roll(14u64) {
+                0u64 | 1u64 | 2u64 => dot(mut d, k.within(0, d.w), k.within(0, d.h), if k.roll(4u64) == 0u64 { CLEAR } else { Color { bits: k.roll(0x1_0000_0000u64).to_u32() } })
+                3u64 => if frames < 7u64 { assert d.add_frame(k.roll(3u64) != 0u64) }
+                4u64 => { let _ = d.delete_frame() }
+                5u64 | 6u64 => { let _ = d.show_frame(k.roll(frames)) }
+                7u64 => { let _ = d.move_frame(k.roll(frames), k.roll(frames)) }
+                8u64 => { let from = k.roll(frames); let _ = d.link_frames([layer], from, std.num.min(from + 2u64, frames - 1u64)) }
+                9u64 => { let _ = d.unlink_frames([layer], 0u64, frames - 1u64) }
+                10u64 => for _ in 0u64..k.roll(5u64) { let _ = if k.roll(3u64) == 0u64 { d.redo() } else { d.undo() } }
+                11u64 => {
+                    let id = d.layers[layer].id
+                    if k.roll(2u64) == 0u64 { d.set_opacity(id, k.roll(256u64).to_u8()) } else { d.set_visible(id, k.roll(4u64) != 0u64) }
+                }
+                12u64 => {
+                    o = Onion { before: k.within(0, 4), after: k.within(0, 4), strength: k.within(10, 101), tint: k.roll(2u64) == 0u64, front: k.roll(4u64) == 0u64 }
+                    look.onion = if k.roll(6u64) == 0u64 { .None } else { .Some(o) }
+                }
+                _ => {
+                    let from = k.roll(frames)
+                    d.tags = if k.roll(3u64) == 0u64 { [] } else { [Tag { name: "t", from, to: from + k.roll(frames - from), way: if k.roll(2u64) == 0u64 { .Forward } else { .PingPong } }] }
+                }
+            }
+            // In the middle of a stroke too.
+            let strokes = k.roll(4u64) == 0u64 && !d.active_read_only()
+            if strokes {
+                d.begin_stroke("Edit")
+                d.paint(Run { y: k.within(0, d.h), x0: 0, x1: k.within(1, d.w) }, RED)
+            }
+            let _ = c.draw(mut d, 40, 30, look)
+            let want = slow_blend(d, look.onion ?? Onion { before: 0, after: 0 })
+            assert c.levels[0].px == want && c.bytes == fresh(mut d, 40, 30, look)
+            if !c.skin.area.is_empty() { mixed += 1u64 }
+            if c.skin.ghosts.len() > 0u64 && d.backdrop(c.skin.ghosts) is .Some(_) { backs += 1u64 }
+            if strokes { d.end_stroke() }
+        }
+    }
+    assert mixed > 800u64 && backs > 100u64
+}

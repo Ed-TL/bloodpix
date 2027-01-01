@@ -158,7 +158,6 @@ fn english_groups(a: App) -> Vec<Vec<MenuItem>> {
                 MenuItem { label: "Pixel grid", keys: "Ctrl+Shift+'", ticked: a.grid, msg: .ToggleGrid },
                 MenuItem { label: "Tile grid", keys: "Ctrl+'", ticked: a.show_tiles, msg: .ToggleTiles },
                 MenuItem { label: "Tile grid size…", msg: .OpenTiles },
-                MenuItem { label: "Timeline", ticked: a.strip.open, msg: .ToggleTimeline },
             ],
             [
                 MenuItem { label: "Tile horizontally", ticked: a.tools.tiling.across, msg: .ToggleTiling { across: true } },
@@ -168,6 +167,11 @@ fn english_groups(a: App) -> Vec<Vec<MenuItem>> {
                 MenuItem { label: "Left-right symmetry", keys: "S", ticked: a.tools.symmetry.across, msg: .ToggleSymmetry { across: true } },
                 MenuItem { label: "Top-bottom symmetry", keys: "Shift+S", ticked: a.tools.symmetry.down, msg: .ToggleSymmetry { across: false } },
                 MenuItem { label: "Lock transparency", keys: "A", ticked: a.tools.lock_alpha, msg: .ToggleLockAlpha },
+            ],
+            [
+                MenuItem { label: "Timeline", ticked: a.strip.open, msg: .ToggleTimeline },
+                MenuItem { label: "Onion skin", keys: "F3", ticked: a.show_onion, msg: .ToggleOnion },
+                MenuItem { label: "Onion skin settings…", msg: .OpenOnion },
             ],
             // Each language has its own name, so that it's found by those who don't know the other one.
             [
@@ -309,6 +313,7 @@ fn dialog_layer(mut v: ui.View<Msg>, a: App) {
             replace_dialog(mut v, a, files)
         }
         .Tiles => tiles_card(mut v, a)
+        .Onion => onion_card(mut v, a)
         .Unsaved { next } => unsaved_dialog(mut v, a, next)
         .Overwrite { path, .. } => overwrite_dialog(mut v, a, path)
         .Rescue { found } => rescue_dialog(mut v, a, found)

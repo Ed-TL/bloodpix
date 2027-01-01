@@ -124,6 +124,7 @@ fn shortcuts(mut v: ui.View<Msg>) {
     v.key(letter(44u32), none, Msg.StepBrush { by: -1 })
     v.key(letter(46u32), none, Msg.StepBrush { by: 1 })
     view_keys(mut v)
+    v.key(.F { n: 3u8 }, none, Msg.ToggleOnion)
     v.key(letter(39u32), ctrl, Msg.ToggleTiles)
     v.key(letter(39u32), ctrl_shift, Msg.ToggleGrid)
     v.key(letter(122u32), ctrl, Msg.Undo)
