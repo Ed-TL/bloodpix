@@ -188,7 +188,13 @@ pub struct App {
     left_copies: Vec<Found> = []
     /// How sprite sheets are made, apart from the grid of their frames, and whether a JSON file goes with each.
     sheeting: pix.Sheeting = pix.Sheeting {}
+    /// Whether this image's sheet is made of the frames of its animation, if it has one, and not of what `sheeting` says.
+    sheet_moves: bool = true
     sheet_json: bool = true
+    /// The form of those files, the pattern of the frames' names in Aseprite's form, and the field for that.
+    sheet_form: pix.SheetForm = .Own
+    sheet_names: str = pix.PLAIN_NAMES
+    names_field: ui.TextField = ui.TextField {}
     sheet: SheetWork = SheetWork {}
     /// Where this image's sheet went last, and every file that was written with it.
     sheet_path: Option<str> = .None
@@ -201,9 +207,11 @@ pub struct App {
     language: Language = .System
     system_finnish: bool = false
     words: Words = Words {}
-    /// Where the choice is kept, and whether it's still to be written there.
+    /// The settings file, or an empty text if there's none, and what it has of this window's choices.
     settings_path: str = ""
-    unsaved_settings: bool = false
+    kept: Kept = Kept {}
+    /// What was written there last, also if that didn't work.
+    tried: Kept = Kept {}
 }
 
 pub enum Msg {
@@ -385,6 +393,8 @@ pub enum Msg {
     OpenSheet
     SetSheeting { how: pix.Sheeting }
     SetSheetJson { on: bool }
+    SetSheetForm { form: pix.SheetForm }
+    EditNames { change: ui.FieldChange }
     /// Shows the next sheet, or the one before, when there's one for each layer.
     TurnSheet { by: i64 }
     /// Asks where the sheet goes. `replace` is the answer to the question about files that are there already.
@@ -467,6 +477,7 @@ pub fn App.show(mut a: App, move doc: pix.Document, path: Option<str>) {
     a.path = path.clone()
     a.export_path = .None
     a.import_path = .None
+    a.sheet_moves = true
     a.sheet_path = .None
     a.sheet_files.clear()
     a.edit_ms = 0u64
@@ -957,7 +968,6 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Flip { across } => a.flip(across)
         .SetLanguage { language } => {
             a.set_language(language)
-            a.unsaved_settings = true
         }
         .AddLayer => { if a.doc.no_room(1u64) is .Some(why) { a.say(a.tr(why), true) } else { let _ = a.doc.add_layer() } }
         .DuplicateLayer => {
@@ -1173,6 +1183,12 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.sheet_json = on
             cmds.focus(a.card_end_id())
         }
+        .SetSheetForm { form } => {
+            a.sheet_form = form
+            a.see_names()
+            cmds.focus(a.card_end_id())
+        }
+        .EditNames { change } => a.edit_names(change)
         .TurnSheet { by } => a.turn_sheet(by)
         .ExportSheet { replace } => { if !a.sheet.docs.is_empty() && replace == (a.dialog is .Replace { .. }) { a.job = .Some(.ExportSheet) } }
         .OpenTiles => {

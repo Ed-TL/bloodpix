@@ -494,8 +494,7 @@ pub fn Document.frames_json(d: Document) -> str {
     for ms in d.times { out.push("$ms") }
     let tags: Vec<str> = []
     for t in d.tags {
-        let way = match t.way { .Forward => "forward", .Backward => "backward", .PingPong => "pingpong", .PingPongBackward => "pingpong_backward" }
-        tags.push("{\"name\":${quoted(t.name)},\"from\":${t.from},\"to\":${t.to},\"direction\":\"$way\",\"repeat\":${t.times}}")
+        tags.push("{\"name\":${quoted(t.name)},\"from\":${t.from},\"to\":${t.to},\"direction\":\"${t.way.word()}\",\"repeat\":${t.times}}")
     }
     "\"frame\":${d.frame},\"frameCount\":${d.times.len()},\"frameTimesMs\":[${std.text.join(out, ",")}],\"tags\":[${std.text.join(tags, ",")}]"
 }
@@ -556,7 +555,7 @@ pub fn Document.info_text(d: Document, f: Facts) -> str {
 // ---- Sprite sheets
 
 /// How a command wants its sheets. The JSON files go next to the images unless `json` says where.
-pub struct SheetOrder { how: Sheeting = Sheeting {}, json: Option<str> = .None, writes_json: bool = true }
+pub struct SheetOrder { how: Sheeting = Sheeting {}, json: Option<str> = .None, writes_json: bool = true, form: SheetForm = .Own, names: str = PLAIN_NAMES }
 
 /// Reads the options of the `sheet` command from word `from` on.
 pub fn sheet_order(words: [str], from: u64) -> SheetOrder fails { Refused } {
@@ -584,13 +583,13 @@ pub fn sheet_order(words: [str], from: u64) -> SheetOrder fails { Refused } {
             }
             _ => ()
         }
-        let known: Vec<str> = ["--source", "--frame", "--origin", "--arrangement", "--grid", "--packing", "--layers", "--mode", "--trim", "--padding", "--margin", "--inner", "--extrude", "--max"]
+        let known: Vec<str> = ["--source", "--frame", "--origin", "--arrangement", "--grid", "--packing", "--layers", "--mode", "--trim", "--padding", "--margin", "--inner", "--extrude", "--max", "--format", "--filename-format"]
         if !known.contains(flag) { fail Refused { why: "Unknown sheet option ${words[i - 1u64]}." } }
         if i >= words.len { fail Refused { why: "Missing value for $flag." } }
         i += 1u64
         match flag {
             "--source" => {
-                s.source = match low { "sprite" => .Layers, "grid" => .Cells, _ => fail Refused { why: "Source must be sprite or grid." } }
+                s.source = match low { "sprite" => .Layers, "grid" => .Cells, "frames" => .Frames, _ => fail Refused { why: "Source must be sprite, grid, or frames." } }
                 sourced = true
             }
             "--frame" => {
@@ -625,6 +624,12 @@ pub fn sheet_order(words: [str], from: u64) -> SheetOrder fails { Refused } {
             "--margin" => s.margin = count_in(next, 0, MAX_SPACING, "sheet margin")?
             "--inner" => s.inner = count_in(next, 0, MAX_SPACING, "inner padding")?
             "--extrude" => s.extrusion = count_in(next, 0, MAX_SPACING, "extrusion")?
+            // These two are like Aseprite's own.
+            "--format" => out.form = if form_called(low) is .Some(f) { f } else { fail Refused { why: "Format must be bloodpix, json-hash, or json-array." } }
+            "--filename-format" => {
+                if next.len() > MOST_PATTERN { fail Refused { why: "The filename format is too long." } }
+                out.names = next
+            }
             _ => {
                 let (w, h) = pair_in(next, 1, 65536, "maximum sheet size")?
                 s.max_w = w
@@ -632,7 +637,8 @@ pub fn sheet_order(words: [str], from: u64) -> SheetOrder fails { Refused } {
             }
         }
     }
-    if s.source == .Layers && s.separate { fail Refused { why: "Separate layer export needs --source grid." } }
+    if s.source == .Layers && s.separate { fail Refused { why: "Separate layer export needs --source grid or frames." } }
+    if s.source == .Frames && s.skip_empty { fail Refused { why: "Frames of an animation can't be left out, as its times would change." } }
     out.how = s
     out
 }

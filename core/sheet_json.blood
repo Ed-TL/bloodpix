@@ -1,0 +1,176 @@
+/// The JSON of a sprite sheet as Aseprite writes it, for games that read that, and the names that its frames get there.
+namespace pix
+
+pub const APP_VERSION: str = "0.1.0"
+
+/// The form of a sheet's JSON file: bloodpix's own, or Aseprite's with the frames by their names or in a list.
+@derive(Copy, Eq, Show)
+pub enum SheetForm { Own, Hash, Array }
+
+/// Its name on the command line and in the settings.
+pub fn SheetForm.word(f: SheetForm) -> str { match f { .Own => "bloodpix", .Hash => "json-hash", .Array => "json-array" } }
+pub fn form_called(word: str) -> Option<SheetForm> {
+    for f in [SheetForm.Own, SheetForm.Hash, SheetForm.Array] { if f.word() == word { return .Some(f) } }
+    .None
+}
+
+/// Only the number of the frame, from 0.
+pub const PLAIN_NAMES: str = "{frame}"
+/// How long the pattern of the names can be, in bytes.
+pub const MOST_PATTERN: u64 = 200u64
+
+/// How a sheet's JSON file is written. `names` is the pattern of the frames' names, where nothing is the same as `PLAIN_NAMES`,
+/// and `sprite` the file that the image is from. Both are only for Aseprite's forms.
+@derive(Eq)
+pub struct SheetText { form: SheetForm = .Own, names: str = PLAIN_NAMES, sprite: str = "" }
+
+/// The JSON in the form that `how` asks for. `file` is the name of the sheet's image.
+pub fn Sheet.to_text(s: Sheet, how: SheetText, file: str) -> str { if how.form == .Own { s.to_json(file) } else { s.to_aseprite(how, file) } }
+
+// ---- Names
+
+/// The name of frame `i`: the pattern with what's in braces filled in like in Aseprite. What isn't known there stays as it is.
+pub fn Sheet.frame_name(s: Sheet, how: SheetText, i: u64) -> str {
+    let out = ""
+    let around: Option<(Option<u64>, Option<u64>)> = .None
+    let text = if how.names == "" { PLAIN_NAMES } else { how.names }
+    let at: u64 = 0
+    while at < text.len() {
+        let open = find_byte(text, 123u8, at)
+        out.push(text[at..open])
+        if open == text.len() { break }
+        let close = find_byte(text, 125u8, open)
+        if close == text.len() {
+            out.push(text[open..text.len()])
+            break
+        }
+        let word = text[open + 1u64..close].clone()
+        // There can be many tags, so they're looked through only once, and only if they're needed.
+        if around is .None && (word.starts_with("tag") || word == "innertag" || word == "outertag") { around = .Some(s.tags_around(i)) }
+        out.push(s.filling(how.sprite, word, i, around ?? (.None, .None)) ?? "{$word}")
+        at = close + 1u64
+    }
+    out
+}
+
+/// Where the next `b` is from `from` on, or the end.
+pub fn find_byte(text: str, b: u8, from: u64) -> u64 {
+    let at = from
+    while at < text.len() && text.byte(at) != b { at += 1u64 }
+    at
+}
+
+/// What `{word}` stands for in the name of frame `i`, which has these tags around it. None if nothing is called that.
+fn Sheet.filling(s: Sheet, sprite: str, word: str, i: u64, around: (Option<u64>, Option<u64>)) -> Option<str> {
+    let (inner, outer) = around
+    if word.starts_with("tagframe") {
+        // Nothing outside of tags, as long as it's a number.
+        let number = counted(if inner is .Some(t) { i - s.tags[t].from } else { 0u64 }, word[8u64..word.len()])
+        return if number is .Some(_) && inner is .None { .Some("") } else { number }
+    }
+    if word.starts_with("frame") { return counted(i, word[5u64..word.len()]) }
+    let name = base_name(sprite)
+    match word {
+        "title" => .Some(stem(name))
+        "layer" => .Some(s.names[i].clone())
+        "tag" | "innertag" => .Some(if inner is .Some(t) { s.tags[t].name.clone() } else { "" })
+        "outertag" => .Some(if outer is .Some(t) { s.tags[t].name.clone() } else { "" })
+        "duration" => .Some("${s.time_of(i)}")
+        "name" => .Some(name)
+        "extension" => .Some(if stem(name) == name { "" } else { name[stem(name).len() + 1u64..name.len()].clone() })
+        "fullname" => .Some(sprite.clone())
+        "path" => {
+            let dir = folder(sprite)
+            .Some(if dir == "" { "." } else if dir.len() == 1u64 { dir } else { dir[0u64..dir.len() - 1u64].clone() })
+        }
+        // bloodpix has neither.
+        "group" | "slice" => .Some("")
+        _ => .None
+    }
+}
+
+/// `n` counted from the number in `from`, with at least as many digits: `001` gives 001 for the first. None if `from` isn't one.
+fn counted(n: u64, from: str) -> Option<str> {
+    if from.len() > 9u64 { return .None }
+    let start: u64 = 0
+    for k in 0u64..from.len() {
+        let b = from.byte(k)
+        if b < 48u8 || b > 57u8 { return .None }
+        start = start * 10u64 + (b - 48u8).to_u64()
+    }
+    let out = "${start + n}"
+    while out.len() < from.len() { out = "0$out" }
+    .Some(out)
+}
+
+/// The shortest and the longest tag of frame `i`, and the first of those that are as long.
+fn Sheet.tags_around(s: Sheet, i: u64) -> (Option<u64>, Option<u64>) {
+    let (inner, outer): (Option<u64>, Option<u64>) = (.None, .None)
+    for k in 0u64..s.tags.len() {
+        let t = s.tags[k]
+        if !t.has(i) { continue }
+        let long = t.to - t.from
+        if inner is .None || (inner is .Some(n) && long < s.tags[n].to - s.tags[n].from) { inner = .Some(k) }
+        if outer is .None || (outer is .Some(n) && long > s.tags[n].to - s.tags[n].from) { outer = .Some(k) }
+    }
+    (inner, outer)
+}
+
+/// Whether some frames have the same name. Only one of them can be found by it.
+pub fn Sheet.repeats_names(s: Sheet, how: SheetText) -> bool {
+    let seen = Map.new<str, bool>()
+    for i in 0u64..s.frames.len() {
+        let name = s.frame_name(how, i)
+        if seen.contains(name) { return true }
+        seen.insert(name, true)
+    }
+    false
+}
+
+/// How long all the names of the sheets can be together, in bytes.
+const MOST_NAMES: u64 = 268_435_456u64
+
+/// Whether the names are too long to be written. A short pattern can have the whole path of the file many times.
+pub fn Sheets.names_too_long(a: Sheets, how: SheetText) -> bool {
+    if how.form == .Own { return false }
+    let total: u64 = 0
+    for s in a.sheets {
+        for i in 0u64..s.frames.len() {
+            total += s.frame_name(how, i).len()
+            if total > MOST_NAMES { return true }
+        }
+    }
+    false
+}
+pub const LONG_NAMES: str = "The names of the frames are too long."
+
+// ---- The file
+
+/// How long frame `i` shows. The cells and layers of a picture show as long as the picture.
+fn Sheet.time_of(s: Sheet, i: u64) -> u32 { if s.times.is_empty() { s.shown_ms } else { s.times[i] } }
+
+fn Sheet.to_aseprite(s: Sheet, how: SheetText, file: str) -> str {
+    let named = how.form == .Hash
+    let out: Vec<u8> = []
+    out.push_bytes(std.bytes.of_str("{ \"frames\": ${if named { "{" } else { "[" }}\n"))
+    for i in 0u64..s.frames.len() {
+        let f = s.frames[i]
+        let (name, r, p) = (quoted(s.frame_name(how, i)), f.place, f.part)
+        out.push_bytes(std.bytes.of_str(if named { "   $name: {\n" } else { "   {\n    \"filename\": $name,\n" }))
+        out.push_bytes(std.bytes.of_str("    \"frame\": ${short_box(r.x0, r.y0, r)},\n    \"rotated\": false,\n    \"trimmed\": ${p.w() != f.w || p.h() != f.h},\n"))
+        out.push_bytes(std.bytes.of_str("    \"spriteSourceSize\": ${short_box(p.x0, p.y0, p)},\n    \"sourceSize\": { \"w\": ${f.w}, \"h\": ${f.h} },\n    \"duration\": ${s.time_of(i)}\n   }${if i + 1u64 < s.frames.len() { "," } else { "" }}\n"))
+    }
+    let tags: Vec<str> = []
+    for t in s.tags {
+        // It says how many times only if it isn't over and over.
+        let times = if t.times == 0u16 { "" } else { " \"repeat\": \"${t.times}\"," }
+        let way = match t.way { .Forward => "forward", .Backward => "reverse", .PingPong => "pingpong", .PingPongBackward => "pingpong_reverse" }
+        let c = t.color
+        let ink = "${Color.rgba(c.r(), c.g(), c.b(), 255u8).to_hex()}${if c.a() == 255u8 { "ff" } else { c.to_hex()[6u64..8u64] }}"
+        tags.push("\n   { \"name\": ${quoted(t.name)}, \"from\": ${t.from}, \"to\": ${t.to}, \"direction\": \"$way\",$times \"color\": \"#$ink\" }")
+    }
+    out.push_bytes(std.bytes.of_str(" ${if named { "}" } else { "]" }},\n \"meta\": {\n  \"app\": \"bloodpix\",\n  \"version\": \"$APP_VERSION\",\n  \"image\": ${quoted(file)},\n  \"format\": \"RGBA8888\",\n"))
+    out.push_bytes(std.bytes.of_str("  \"size\": { \"w\": ${s.image.w}, \"h\": ${s.image.h} },\n  \"scale\": \"1\",\n  \"frameTags\": [${std.text.join(tags, ",")}\n  ],\n  \"slices\": [\n  ]\n }\n}\n"))
+    std.text.from_utf8_lossy(out)
+}
+fn short_box(x: i64, y: i64, size: Rect) -> str { "{ \"x\": $x, \"y\": $y, \"w\": ${size.w()}, \"h\": ${size.h()} }" }

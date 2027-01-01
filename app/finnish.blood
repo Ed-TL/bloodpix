@@ -285,9 +285,8 @@ The layer has no others. | Tasolla ei ole muita.
 
 # Sprite sheets and the tile grid
 Export sprite sheet | Vie spritearkki
-A frame is | Ruudut otetaan
-a grid cell | ruutuverkosta
-a layer | tasoista
+Frames from | Ruutujen lähde
+Animation | Animaatio
 Visible | Näkyvät
 All | Kaikki
 Selected | Valitut
@@ -313,6 +312,14 @@ Fill the tightest rows | Täytä ahtaimmat rivit
 Sides are powers of two | Sivut kahden potensseja
 Square sheet | Neliön muotoinen arkki
 Write a JSON file too | Kirjoita myös JSON
+Form of the JSON | JSONin muoto
+Frames in a list | Ruudut listana
+Names of the frames | Ruutujen nimet
+Some frames have the same name, and a game would find only one of them. | Joillakin ruuduilla on sama nimi, ja peli löytäisi niistä vain yhden.
+The names of the frames are too long. | Ruutujen nimet ovat liian pitkiä.
+The first one is {}. | Ensimmäinen on {}.
+These are filled in: {}. | Nämä täydennetään: {}.
+{} counts from one, and {} has three digits. | {} laskee ykkösestä, ja {} on kolminumeroinen.
 Width at most | Leveys enintään
 Height at most | Korkeus enintään
 Export… | Vie…
@@ -330,6 +337,9 @@ From the top | Ylhäältä
 Click a frame to see its numbers. | Ruudun luvut näkyvät napsauttamalla sitä.
 Frame {}: layer {}. | Ruutu {}: taso {}.
 Frame {}: column {}, row {}. | Ruutu {}: sarake {}, rivi {}.
+Frame {}: frame {} of the animation, {} ms. | Ruutu {}: animaation ruutu {}, {} ms.
+Tag: {}. | Animaation osa: {}.
+Tags: {}. | Animaation osat: {}.
 It's at {}, {} and {} × {}. | Se on kohdassa {}, {} ja kooltaan {} × {}.
 Cut from {} × {}, starting at {}, {}. | Rajattu koosta {} × {} alkaen kohdasta {}, {}.
 Frame {} looks the same. | Ruutu {} on samanlainen.

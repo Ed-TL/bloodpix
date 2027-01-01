@@ -7,6 +7,9 @@ pub const MOST_TAGS: u64 = 1000u64
 @derive(Copy, Eq, Show)
 pub enum Way { Forward, Backward, PingPong, PingPongBackward }
 
+/// Its name for other programs.
+pub fn Way.word(w: Way) -> str { match w { .Forward => "forward", .Backward => "backward", .PingPong => "pingpong", .PingPongBackward => "pingpong_backward" } }
+
 /// The frames from `from` to `to`, that one too. `times` tells a game how many times they play, or 0 if nothing says that. Black
 /// stands for no colour.
 @derive(Eq)

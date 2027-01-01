@@ -93,8 +93,13 @@ test "sheet options give a sheet order" {
     assert o.how == Sheeting { source: .Cells, frame_w: 8, frame_h: 4, origin_x: 1, origin_y: 2, arrangement: .Grid, best_fit: true, columns: 3, rows: 2, power_of_two: true, square: true, merge: true, skip_empty: true, layers: .All, separate: true, trim: .Each, padding: 1, margin: 2, inner: 3, extrusion: 4, max_w: 100, max_h: 200 }
     assert o.json == .Some("b.json") && o.writes_json
     let plain = sheet_order(["--source", "sprite", "--frame", "4x4", "--json", "--no-json"], 0u64)?
-    assert plain.how.source == .Layers && plain.json is .None && !plain.writes_json
-    for (line, why) in [("--frame", "Missing value for --frame."), ("--frame 8", "frame size must be <width>x<height>."), ("--wat 3", "Unknown sheet option --wat."), ("--mode separate", "Separate layer export needs --source grid."), ("--trim a", "Trim must be none, frame, or global.")] {
+    assert plain.how.source == .Layers && plain.json is .None && !plain.writes_json && plain.form == .Own && plain.names == PLAIN_NAMES
+    let like = sheet_order(split_words("--format JSON-Hash --filename-format \"{title} #{Tag} {frame001}\"")?, 0u64)?
+    assert like.form == .Hash && like.names == "{title} #{Tag} {frame001}" && sheet_order(["--format", "json-array"], 0u64)?.form == .Array && sheet_order(["--format", "bloodpix"], 0u64)?.form == .Own
+    assert sheet_order(["--filename-format", "a".repeat(MOST_PATTERN)], 0u64)?.names.len() == MOST_PATTERN
+    assert (try { let _ = sheet_order(["--filename-format", "a".repeat(MOST_PATTERN + 1u64)], 0u64)?; "" } catch { e => e.why }) == "The filename format is too long."
+    assert sheet_order(["--mode", "separate", "--source", "frames"], 0u64)?.how == Sheeting { source: .Frames, separate: true }
+    for (line, why) in [("--frame", "Missing value for --frame."), ("--frame 8", "frame size must be <width>x<height>."), ("--wat 3", "Unknown sheet option --wat."), ("--mode separate", "Separate layer export needs --source grid or frames."), ("--source frames --ignore-empty", "Frames of an animation can't be left out, as its times would change."), ("--source wat", "Source must be sprite, grid, or frames."), ("--trim a", "Trim must be none, frame, or global."), ("--format json", "Format must be bloodpix, json-hash, or json-array."), ("--filename-format", "Missing value for --filename-format.")] {
         assert (try { let _ = sheet_order(split_words(line)?, 0u64)?; "" } catch { e => e.why }) == why
     }
 }

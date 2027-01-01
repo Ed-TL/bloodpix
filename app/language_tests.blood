@@ -131,8 +131,8 @@ test "every text in the code has a Finnish one, and there are no others" {
             found.insert(text.clone(), true)
         }
         let english: Vec<str> = ["control.blood", "command.blood", "paths.blood"]
-        // Keys, the names of the languages and of layers, and the beginnings of what's joined above.
-        let kept: Vec<str> = ["Alt", "Del", "Home", "End", "Enter", "English", "Suomi", "Layer", "Layer {}", "The picture stays {} the {}.", "Changes {}.", "Changes the selected pixels of {}.", "{} × {} {}. A sprite sheet cuts its frames with the same grid.", "A palette must have from {} to {} colors.", "A palette image must have a single row of {} to {} pixels."]
+        // Keys, the names of the languages, of Aseprite and of layers, and the beginnings of what's joined above.
+        let kept: Vec<str> = ["Alt", "Del", "Home", "End", "Enter", "English", "Suomi", "Aseprite", "Layer", "Layer {}", "The picture stays {} the {}.", "Changes {}.", "Changes the selected pixels of {}.", "{} × {} {}. A sprite sheet cuts its frames with the same grid.", "A palette must have from {} to {} colors.", "A palette image must have a single row of {} to {} pixels."]
         let missing: Vec<str> = []
         let files: u64 = 0
         for dir in ["app", "core"] {
@@ -233,11 +233,11 @@ test "the choice is kept on the disk" {
         let path = "${dir.path()}/new/settings.toml"
         let a = editor(1.0)
         a.load_settings(path)
-        assert a.language == .System && !std.sys.Fs.exists(path)?
+        assert a.language == .System && !std.sys.Fs.exists(path)? && !a.has_choices()
         send(mut a, .SetLanguage { language: .Finnish })
-        assert a.unsaved_settings && a.is_finnish()
+        assert a.has_choices() && a.is_finnish()
         a.save_settings()
-        assert a.notice is .None
+        assert a.notice is .None && !a.has_choices()
         let b = editor(1.0)
         b.load_settings(path)
         assert b.language == .Finnish && b.is_finnish()
@@ -247,10 +247,11 @@ test "the choice is kept on the disk" {
         b.save_settings()
         let text = std.sys.Fs.read_text(path)?
         assert language_in(text) == .Some(.English) && text.contains("[mine]\nx = 1")
-        // What can't be read isn't written over.
+        // What can't be read isn't written over, and that's told only once.
         std.sys.Fs.write_atomic(path, [0xffu8, 0xfeu8, 0x00u8])?
+        b.set_language(.Finnish)
         b.save_settings()
-        assert b.notice is .Some(n) && n.bad && std.sys.Fs.read_regular_bounded(path, 100u64)?.len() == 3u64
+        assert b.notice is .Some(n) && n.bad && !b.has_choices() && std.sys.Fs.read_regular_bounded(path, 100u64)?.len() == 3u64
         let c = editor(1.0)
         c.load_settings(path)
         assert c.language == .System
@@ -268,7 +269,7 @@ test "the View menu changes the language at once, and the controls stay where th
         let last = groups.len() - 1u64
         assert groups[last][item].label == (if language == .Finnish { "Suomi" } else { "English" }) && !groups[last][item].ticked
         click(mut scene, mut a, mut sh, ui.key("window").child("menu").child("frame").child("list").child("item").index(last * 16u64 + item).child("hit"))
-        assert a.language == language && a.menu is .Closed && a.unsaved_settings
+        assert a.language == language && a.menu is .Closed
     }
     // The ids don't depend on the language.
     for id in [canvas_id(), layers_id().child("head").child("add").child("hit"), ui.key("window").child("frame").child("middle").child("tools").child("items").child("Pencil").child("hit")] { assert scene.rect_of(id) is .Some(_) }

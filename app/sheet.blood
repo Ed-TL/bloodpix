@@ -17,6 +17,9 @@ pub struct SheetWork {
     shown: u64 = 0u64
     /// The frame that was clicked.
     picked: Option<u64> = .None
+    /// What its first frame is called in Aseprite's form, and whether the file would have a name twice.
+    first_name: str = ""
+    same_names: bool = false
     /// The view of the image, for when the card closes.
     was: pix.View = pix.View {}
     was_fitted: bool = false
@@ -32,17 +35,18 @@ fn tiles_start_id() -> ui.Id { card_id("tiles").child("size").child("one").child
 // ---- The cards
 
 fn sheet_card(mut v: ui.View<Msg>, a: App) {
-    let how = a.sheeting
+    let how = pix.Sheeting { source: a.sheet_source(), ..a.sheeting }
     let cells = how.source == .Cells
     let layers = a.doc.layers.len() > 1u64
+    let sources: Vec<Choice> = []
+    if a.doc.times.len() > 1u64 { sources.push(Choice { label: "Animation", on: how.source == .Frames, msg: .SetSheeting { how: pix.Sheeting { source: .Frames, ..how } } }) }
+    sources.push(Choice { label: "Grid", on: cells, msg: .SetSheeting { how: pix.Sheeting { source: .Cells, ..how } } })
+    sources.push(Choice { label: "Layers", on: how.source == .Layers, msg: .SetSheeting { how: pix.Sheeting { source: .Layers, ..how } } })
     try_card(mut v, a, "sheet", a.tr("Export sprite sheet"), true, Msg.ExportSheet { replace: false }, { mut v =>
         view_keys(mut v)
         v.stack("options", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.scroll("list", ui.Box { style: v.style(ui.Style { scroll_fade_top: 16u8 }), w: .Fill, h: .Fill, gap: 14.0, pad: ui.Insets { left: RING_ROOM, top: RING_ROOM, right: RING_ROOM, bottom: FADE_PT } }) { mut v =>
-                choice_row(mut v, a, "source", "A frame is", [
-                    Choice { label: "a grid cell", on: cells, msg: .SetSheeting { how: pix.Sheeting { source: .Cells, ..how } } }
-                    Choice { label: "a layer", on: !cells, msg: .SetSheeting { how: pix.Sheeting { source: .Layers, ..how } } }
-                ])
+                choice_row(mut v, a, "source", "Frames from", sources)
                 if cells { tile_counts(mut v, a) }
                 if layers {
                     choice_row(mut v, a, "layers", "Layers", [
@@ -51,7 +55,7 @@ fn sheet_card(mut v: ui.View<Msg>, a: App) {
                         Choice { label: "Selected", on: how.layers == .Chosen, msg: .SetSheeting { how: pix.Sheeting { layers: .Chosen, ..how } } }
                     ])
                 }
-                if layers && cells { option_box(mut v, a, "separate", "A sheet for each layer", how.separate, pix.Sheeting { separate: !how.separate, ..how }) }
+                if layers && how.source != .Layers { option_box(mut v, a, "separate", "A sheet for each layer", how.separate, pix.Sheeting { separate: !how.separate, ..how }) }
                 choice_row(mut v, a, "arrangement", "Layout", [
                     Choice { label: "Packed", on: how.arrangement == .Packed, msg: .SetSheeting { how: pix.Sheeting { arrangement: .Packed, ..how } } }
                     Choice { label: "Grid", on: how.arrangement == .Grid, msg: .SetSheeting { how: pix.Sheeting { arrangement: .Grid, ..how } } }
@@ -68,11 +72,18 @@ fn sheet_card(mut v: ui.View<Msg>, a: App) {
                 count_pair(mut v, a, "edges", ("Around frames", .Inner), ("Repeat edges", .Extrusion))
                 v.col("boxes", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
                     option_box(mut v, a, "merge", "Merge equal frames", how.merge, pix.Sheeting { merge: !how.merge, ..how })
-                    option_box(mut v, a, "empty", "Leave out empty frames", how.skip_empty, pix.Sheeting { skip_empty: !how.skip_empty, ..how })
+                    if how.source != .Frames { option_box(mut v, a, "empty", "Leave out empty frames", how.skip_empty, pix.Sheeting { skip_empty: !how.skip_empty, ..how }) }
                     if how.arrangement == .Packed { option_box(mut v, a, "tight", "Fill the tightest rows", how.best_fit, pix.Sheeting { best_fit: !how.best_fit, ..how }) }
                     option_box(mut v, a, "power", "Sides are powers of two", how.power_of_two, pix.Sheeting { power_of_two: !how.power_of_two, ..how })
                     option_box(mut v, a, "square", "Square sheet", how.square, pix.Sheeting { square: !how.square, ..how })
                     ui.kit.checkbox(mut v, "json", a.tr("Write a JSON file too"), if a.sheet_json { .Checked } else { .Unchecked }, Msg.SetSheetJson { on: !a.sheet_json }, DARK)
+                }
+                if a.sheet_json {
+                    choice_row(mut v, a, "form", "Form of the JSON", [
+                        Choice { label: "bloodpix", on: a.sheet_form == .Own, msg: .SetSheetForm { form: .Own } }
+                        Choice { label: "Aseprite", on: a.sheet_form != .Own, msg: .SetSheetForm { form: if a.sheet_form == .Own { .Hash } else { a.sheet_form } } }
+                    ])
+                    if a.sheet_form != .Own { names_box(mut v, a) }
                 }
                 count_pair(mut v, a, "most", ("Width at most", .MostW), ("Height at most", .MostH))
             }
@@ -93,6 +104,19 @@ fn sheet_card(mut v: ui.View<Msg>, a: App) {
 
 fn option_box(mut v: ui.View<Msg>, a: App, key: str, label: str, on: bool, how: pix.Sheeting) {
     ui.kit.checkbox(mut v, key, a.tr(label), if on { .Checked } else { .Unchecked }, Msg.SetSheeting { how }, DARK)
+}
+
+/// What only Aseprite's form has: names for the frames, or a list of them.
+fn names_box(mut v: ui.View<Msg>, a: App) {
+    let list = a.sheet_form == .Array
+    ui.kit.checkbox(mut v, "list", a.tr("Frames in a list"), if list { .Checked } else { .Unchecked }, Msg.SetSheetForm { form: if list { .Hash } else { .Array } }, DARK)
+    v.col("names", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+        let label = a.tr("Names of the frames")
+        v.text("label", label, text_style(mut v, 12.0, ui.FACE_REGULAR, ink().muted))
+        v.text_field("value", label, a.names_field, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: field_style(mut v, "value", 12.5, !a.sheet.same_names) }) { move change => Msg.EditNames { change } }
+        if a.sheet.same_names { v.col("twice", ui.Box { w: .Fill, h: .Hug }) { mut v => size_note(mut v, .Some(a.tr("Some frames have the same name, and a game would find only one of them.")), "") } }
+        card_note(mut v, a.names_note())
+    }
 }
 
 /// What the sheet has come to: its size, which one it is, and what there is to say about it or about the clicked frame.
@@ -191,7 +215,11 @@ fn App.sheet_note(a: App) -> str {
 fn App.frame_note(a: App, i: u64) -> str {
     let s = a.sheet.made.sheets[a.sheet.shown]
     let f = s.frames[i]
-    let out = if a.sheeting.source == .Layers { a.fill("Frame {}: layer {}.", ["$i", s.names[i].clone()]) } else { a.tr("Frame $i: column ${f.column}, row ${f.row}.") }
+    let out = match a.sheet_source() {
+        .Layers => a.fill("Frame {}: layer {}.", ["$i", s.names[i].clone()])
+        .Cells => a.tr("Frame $i: column ${f.column}, row ${f.row}.")
+        .Frames => a.moving_note(i, f.number, s)
+    }
     out = "$out ${a.tr("It's at ${f.place.x0}, ${f.place.y0} and ${f.place.w()} × ${f.place.h()}.")}"
     if f.part.w() != f.w || f.part.h() != f.h { out = "$out ${a.tr("Cut from ${f.w} × ${f.h}, starting at ${f.part.x0}, ${f.part.y0}.")}" }
     let twins: Vec<u64> = []
@@ -202,6 +230,22 @@ fn App.frame_note(a: App, i: u64) -> str {
     let most = if twins.len() > 9u64 { 8u64 } else { twins.len() }
     for k in 1u64..most { names = "$names, ${twins[k]}" }
     "$out ${if twins.len() > most { a.fill("Frames {} and {} more look the same.", [names, "${twins.len() - most}"]) } else { a.fill("Frames {} look the same.", [names]) }}"
+}
+
+/// Frame `i` of the sheet is frame `at` of the animation. The timeline counts them from 1, and the sheet and its file from 0.
+fn App.moving_note(a: App, i: u64, at: u64, s: pix.Sheet) -> str {
+    let out = a.tr("Frame $i: frame ${at + 1u64} of the animation, ${s.times[i]} ms.")
+    let tags: Vec<str> = []
+    for t in s.tags { if t.has(at) { tags.push(t.name.clone()) } }
+    if tags.is_empty() { return out }
+    "$out ${a.fill(if tags.len() == 1u64 { "Tag: {}." } else { "Tags: {}." }, [std.text.join(tags, ", ")])}"
+}
+
+/// What the first frame is called, and what there is for the names.
+fn App.names_note(a: App) -> str {
+    let out = a.fill("These are filled in: {}.", ["{title}, {layer}, {tag}, {tagframe}, {frame}, {duration}"])
+    out = "$out ${a.fill("{} counts from one, and {} has three digits.", ["{frame1}", "{frame001}"])}"
+    if a.sheet.docs.is_empty() { out } else { "${a.fill("The first one is {}.", [a.sheet.first_name.clone()])} $out" }
 }
 
 fn App.tiles_note(a: App) -> str {
@@ -260,7 +304,7 @@ fn App.set_count(mut a: App, part: CountPart, n: i64) {
     }).limited()
     if how == was { return }
     a.tiles = pix.TileGrid { x: how.origin_x, y: how.origin_y, w: how.frame_w, h: how.frame_h }
-    a.sheeting = pix.Sheeting { separate: a.sheeting.separate, ..how }
+    a.sheeting = pix.Sheeting { separate: a.sheeting.separate, source: a.sheeting.source, ..how }
     a.make_sheets()
 }
 
@@ -292,19 +336,50 @@ fn App.step_count(mut a: App, part: CountPart, by: i64) {
     a.show_count(part)
 }
 
+// ---- The JSON file
+
+/// How the JSON files are written now.
+fn App.sheet_text(a: App) -> pix.SheetText { pix.SheetText { form: a.sheet_form, names: a.sheet_names.clone(), sprite: if a.path is .Some(p) { p.clone() } else { a.import_path.clone() ?? "" } } }
+
+/// Finds out what the frames are called now.
+fn App.see_names(mut a: App) {
+    a.sheet.first_name = ""
+    a.sheet.same_names = false
+    if a.sheet_form == .Own || a.sheet.docs.is_empty() { return }
+    let how = a.sheet_text()
+    a.sheet.first_name = a.sheet.made.sheets[a.sheet.shown].frame_name(how, 0u64)
+    // A list can have them.
+    if how.form == .Hash { a.sheet.same_names = a.sheet.made.sheets.any { s => s.repeats_names(how) } }
+}
+
+/// Without any pattern the names are as they were at first.
+fn App.edit_names(mut a: App, change: ui.FieldChange) {
+    let was = a.names_field.clone()
+    let .Some(text) = edited(mut a.names_field, change, .Any) else { return }
+    if !is_pattern(text) {
+        a.names_field = move was
+        return
+    }
+    a.sheet_names = if text == "" { pix.PLAIN_NAMES.clone() } else { text }
+    a.see_names()
+}
+
 // ---- Making the sheets
 
 /// How the sheets are made now, with the tile grid as the grid of the frames.
-fn App.sheet_how(a: App) -> pix.Sheeting { pix.Sheeting { frame_w: a.tiles.w, frame_h: a.tiles.h, origin_x: a.tiles.x, origin_y: a.tiles.y, separate: a.sheeting.separate && a.doc.layers.len() > 1u64, ..a.sheeting } }
+fn App.sheet_how(a: App) -> pix.Sheeting { pix.Sheeting { source: a.sheet_source(), frame_w: a.tiles.w, frame_h: a.tiles.h, origin_x: a.tiles.x, origin_y: a.tiles.y, separate: a.sheeting.separate && a.doc.layers.len() > 1u64, ..a.sheeting } }
+
+fn App.sheet_source(a: App) -> pix.FrameSource { if a.sheet_moves && a.doc.times.len() > 1u64 { .Frames } else { a.sheeting.source } }
 
 fn App.open_sheet(mut a: App) {
     if a.tools.active() || a.is_typing() { return }
-    // One layer would be one frame.
-    if a.doc.layers.len() == 1u64 { a.sheeting.source = .Cells }
+    // One layer would be one frame. Of an animation that has to be chosen, and then it stays.
+    if a.doc.layers.len() == 1u64 && a.doc.times.len() == 1u64 { a.sheeting.source = .Cells }
     a.view.settle()
     a.sheet = SheetWork { open: true, was: a.view, was_fitted: a.fitted }
     a.dialog = .Sheet
     a.fitted = true
+    a.names_field.set(a.sheet_names)
     a.make_sheets()
 }
 
@@ -343,6 +418,7 @@ fn App.show_sheet(mut a: App) {
         let m = a.sheet.made.sheets[a.sheet.shown].image
         a.sheet.docs.push(pix.Document.from_image(pix.Image { w: m.w, h: m.h, px: m.px.clone() }))
     }
+    a.see_names()
     a.canvas.forget()
     let (w, h) = a.scene_size()
     if !a.view.shows(w, h) { a.fitted = true }
@@ -351,13 +427,14 @@ fn App.show_sheet(mut a: App) {
 
 fn App.set_sheeting(mut a: App, how: pix.Sheeting) {
     let grid = how.arrangement == .Grid && a.sheeting.arrangement != .Grid
-    a.sheeting = how
-    // A grid starts out with the cells as they are in the image, or with the layers in as many rows as columns.
+    if a.doc.times.len() > 1u64 { a.sheet_moves = how.source == .Frames }
+    a.sheeting = pix.Sheeting { source: if how.source == .Frames { a.sheeting.source } else { how.source }, ..how }
+    // A grid starts out with the cells as they are in the image, or with the others in as many rows as columns.
     if grid && how.columns == 1 && how.rows == 1 {
-        let n = a.doc.layers.len().to_i64()
+        let n = (if how.source == .Frames { a.doc.times.len() } else { a.doc.layers.len() }).to_i64()
         let columns = if how.source == .Cells { (a.doc.w - a.tiles.x) / a.tiles.w } else { n.to_f64().sqrt().ceil().to_i64() }
         let rows = if how.source == .Cells { (a.doc.h - a.tiles.y) / a.tiles.h } else { (n + columns - 1) / columns }
-        a.sheeting = (pix.Sheeting { columns, rows, ..how }).limited()
+        a.sheeting = (pix.Sheeting { columns, rows, ..a.sheeting }).limited()
     }
     a.make_sheets()
 }
@@ -454,13 +531,15 @@ fn App.write_sheets(mut a: App, path: str) needs { std.sys.Fs } {
     let targets = a.sheet_targets(path)
     // All of them are made before the first one is written.
     let files: Vec<(str, Vec<u8>)> = []
+    let how = a.sheet_text()
+    if a.sheet_json && a.sheet.made.names_too_long(how) { return a.say("${a.tr("The sprite sheet wasn't exported.")} ${a.tr(pix.LONG_NAMES)}", true) }
     for i in 0u64..targets.len() {
         let s = a.sheet.made.sheets[i]
         let bytes = try { s.image.to_png()? } catch { e => return a.say("${a.tr("The sprite sheet wasn't exported.")} ${a.tr(e.why)}", true) }
         files.push((targets[i].0.clone(), move bytes))
         if targets[i].1 is .Some(json) {
             let text: Vec<u8> = []
-            text.push_bytes(std.bytes.of_str(s.to_json(pix.base_name(targets[i].0))))
+            text.push_bytes(std.bytes.of_str(s.to_text(how, pix.base_name(targets[i].0))))
             files.push((json.clone(), move text))
         }
     }

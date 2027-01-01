@@ -419,3 +419,76 @@ test "the user can only give up a file dialog while it's open" {
     send(mut a, .Escape)
     assert a.stop_asking
 }
+
+test "an animation makes a sheet of its frames, until something else is chosen for the image" {
+    let a = animated(2u64, 5u64)
+    a.sheeting = pix.Sheeting { source: .Cells, arrangement: .Row, ..a.sheeting }
+    send(mut a, .OpenSheet)
+    assert a.sheet_source() == .Frames && sheet_sides(a) == "${a.doc.w * 5} × ${a.doc.h}, 5"
+    // Changing something else keeps that, and a grid gets as many rows as columns.
+    let how = pix.Sheeting { source: a.sheet_source(), ..a.sheeting }
+    send(mut a, .SetSheeting { how: pix.Sheeting { arrangement: .Grid, ..how } })
+    assert a.sheet_source() == .Frames && a.sheeting.columns == 3 && a.sheeting.rows == 2
+    a.set_count(.Padding, 2)
+    assert a.sheet_source() == .Frames && a.sheeting.source == .Cells && a.sheeting.padding == 2 && a.sheet.made.sheets[0].frames.len() == 5u64
+    a.set_count(.Padding, 0)
+    // The layers of the shown frame, as they were asked for before there were animations.
+    send(mut a, .SetSheeting { how: pix.Sheeting { source: .Layers, arrangement: .Column, ..how } })
+    assert sheet_sides(a) == "${a.doc.w} × ${a.doc.h * 2}, 2" && a.sheet.made.sheets[0].times.is_empty()
+    send(mut a, .CloseDialog)
+    send(mut a, .OpenSheet)
+    assert a.sheet_source() == .Layers
+    send(mut a, .CloseDialog)
+    // The next image starts over, and one without an animation has the other choice.
+    a.show(animated(1u64, 2u64).doc.clone(), .None)
+    send(mut a, .OpenSheet)
+    assert a.sheet_source() == .Frames && sheet_sides(a).ends_with(", 2")
+    // Its only layer can be chosen, and that stays too.
+    send(mut a, .SetSheeting { how: pix.Sheeting { source: .Layers, ..how } })
+    send(mut a, .CloseDialog)
+    send(mut a, .OpenSheet)
+    assert a.sheet_source() == .Layers && sheet_sides(a).ends_with(", 1")
+    send(mut a, .CloseDialog)
+    a.show(layered(3u64, 0u64).doc.clone(), .None)
+    send(mut a, .OpenSheet)
+    assert a.sheet_source() == .Layers && sheet_sides(a).ends_with(", 3")
+}
+
+test "a frame of the animation is told by its number on the timeline, its time and its tags" {
+    for finnish in [false, true] {
+        let a = animated(1u64, 4u64)
+        if finnish { a = in_finnish(move a) }
+        let _ = a.doc.set_times(2u64, 3u64, 250u32)
+        a.doc.tags = [pix.Tag { name: "Run", from: 1u64, to: 3u64 }, pix.Tag { name: "Hit 7", from: 2u64, to: 2u64 }]
+        send(mut a, .SetSheeting { how: pix.Sheeting { source: .Frames, arrangement: .Row } })
+        send(mut a, .OpenSheet)
+        for (i, english, other) in [(0u64, "Frame 0: frame 1 of the animation, 100 ms. It's at ", "Ruutu 0: animaation ruutu 1, 100 ms. Se on "), (1u64, "Frame 1: frame 2 of the animation, 100 ms. Tag: Run. ", "Ruutu 1: animaation ruutu 2, 100 ms. Animaation osa: Run. "), (2u64, "Frame 2: frame 3 of the animation, 250 ms. Tags: Run, Hit 7. ", "Ruutu 2: animaation ruutu 3, 250 ms. Animaation osat: Run, Hit 7. ")] {
+            a.pick_frame(pix.Point { x: a.doc.w * i.to_i64(), y: 0 })
+            assert a.sheet.picked == .Some(i) && a.sheet_note().starts_with(if finnish { other } else { english })
+        }
+    }
+}
+
+test "the animation is the first thing that the card offers, and empty frames can't be left out then" {
+    let a = animated(2u64, 3u64)
+    let scene = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
+    let sh = ui.FakeShell {}
+    wait(mut scene, mut a, mut sh, 1u64)
+    ui.dispatch_with(mut scene, mut a, .OpenSheet, paint, act)
+    wait(mut scene, mut a, mut sh, 2u64)
+    let list = card_id("sheet").child("options").child("list")
+    let source = list.child("source").child("choices")
+    let empty = list.child("boxes").child("empty")
+    assert scene.rect_of(source.index(2u64)) is .Some(_) && scene.rect_of(empty) is .None && scene.rect_of(list.child("separate")) is .Some(_)
+    for (i, want) in [(2u64, pix.FrameSource.Layers), (1u64, pix.FrameSource.Cells), (0u64, pix.FrameSource.Frames)] {
+        click(mut scene, mut a, mut sh, source.index(i).child("hit"))
+        assert a.sheet_source() == want && a.sheet.open && (scene.rect_of(empty) is .None) == (want == .Frames) && (scene.rect_of(list.child("size")) is .Some(_)) == (want == .Cells)
+    }
+    // Only an animation has three things to choose from.
+    send(mut a, .CloseDialog)
+    a.show(layered(2u64, 0u64).doc.clone(), .None)
+    ui.dispatch_with(mut scene, mut a, .OpenSheet, paint, act)
+    wait(mut scene, mut a, mut sh, 3u64)
+    assert scene.rect_of(source.index(1u64)) is .Some(_) && scene.rect_of(source.index(2u64)) is .None
+    scene.close()
+}

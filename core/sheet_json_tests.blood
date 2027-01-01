@@ -1,0 +1,143 @@
+/// The JSON of a sprite sheet in Aseprite's form, and the names of its frames.
+namespace pix
+
+/// The frames of `blinking`, where the first two are red and the third is blue, with three tags.
+fn with_tags() -> Document {
+    let d = blinking()
+    d.tags = [
+        Tag { name: "All", from: 0u64, to: 2u64, way: .Backward }
+        Tag { name: "Run \"1\"", from: 1u64, to: 2u64, way: .PingPongBackward, times: 3u16, color: RED }
+        Tag { name: "Hit", from: 1u64, to: 1u64, way: .PingPong, color: Color.rgba(1u8, 2u8, 3u8, 4u8) }
+    ]
+    d
+}
+fn named(names: str) -> SheetText { SheetText { form: .Hash, names: names.clone(), sprite: "C:/art/old/hero.v2.ase" } }
+
+test "the JSON is just as Aseprite writes it" {
+    let s = with_tags().sheets(Sheeting { source: .Frames, arrangement: .Row, trim: .Each }, [])?.sheets[0]
+    let want = """
+{ "frames": {
+   "0": {
+    "frame": { "x": 0, "y": 0, "w": 1, "h": 1 },
+    "rotated": false,
+    "trimmed": true,
+    "spriteSourceSize": { "x": 0, "y": 0, "w": 1, "h": 1 },
+    "sourceSize": { "w": 2, "h": 1 },
+    "duration": 100
+   },
+   "1": {
+    "frame": { "x": 1, "y": 0, "w": 1, "h": 1 },
+    "rotated": false,
+    "trimmed": true,
+    "spriteSourceSize": { "x": 0, "y": 0, "w": 1, "h": 1 },
+    "sourceSize": { "w": 2, "h": 1 },
+    "duration": 40
+   },
+   "2": {
+    "frame": { "x": 2, "y": 0, "w": 1, "h": 1 },
+    "rotated": false,
+    "trimmed": true,
+    "spriteSourceSize": { "x": 1, "y": 0, "w": 1, "h": 1 },
+    "sourceSize": { "w": 2, "h": 1 },
+    "duration": 40
+   }
+ },
+ "meta": {
+  "app": "bloodpix",
+  "version": "VERSION",
+  "image": "a.png",
+  "format": "RGBA8888",
+  "size": { "w": 3, "h": 1 },
+  "scale": "1",
+  "frameTags": [
+   { "name": "All", "from": 0, "to": 2, "direction": "reverse", "color": "#000000ff" },
+   { "name": "Run \\"1\\"", "from": 1, "to": 2, "direction": "pingpong_reverse", "repeat": "3", "color": "#ff0000ff" },
+   { "name": "Hit", "from": 1, "to": 1, "direction": "pingpong", "color": "#01020304" }
+  ],
+  "slices": [
+  ]
+ }
+}
+"""
+    assert s.to_text(named("{frame}"), "a.png").trim() == want.trim().replace("VERSION", APP_VERSION)
+    assert s.to_text(named(""), "a.png") == s.to_text(named(PLAIN_NAMES), "a.png") && s.to_text(named(""), "a.png").ends_with("]\n }\n}\n")
+    assert s.to_text(SheetText {}, "a.png") == s.to_json("a.png")
+}
+
+test "the frames can be in a list, where their names are inside them" {
+    let d = with_tags()
+    d.tags.clear()
+    let s = d.sheets(Sheeting { source: .Frames, arrangement: .Row }, [])?.sheets[0]
+    let text = s.to_text(SheetText { form: .Array, names: "a\"{frame1}", sprite: "" }, "a.png")
+    assert text.starts_with("{ \"frames\": [\n   {\n    \"filename\": \"a\\\"1\",\n    \"frame\": { \"x\": 0, \"y\": 0, \"w\": 2, \"h\": 1 },\n    \"rotated\": false,\n    \"trimmed\": false,\n")
+    assert text.contains("    \"duration\": 100\n   },\n   {\n    \"filename\": \"a\\\"2\",\n") && text.contains("    \"duration\": 40\n   }\n ],\n \"meta\": {\n") && text.contains("  \"frameTags\": [\n  ],\n")
+}
+
+test "what's in braces is filled in like in Aseprite" {
+    let s = with_tags().sheets(Sheeting { source: .Frames }, [])?.sheets[0]
+    for (pattern, names) in [
+        ("{frame}", ["0", "1", "2"]),
+        ("{frame1}", ["1", "2", "3"]),
+        ("{frame001}", ["001", "002", "003"]),
+        ("{frame000}", ["000", "001", "002"]),
+        ("{frame98}", ["98", "99", "100"]),
+        ("{title} #{tag} {tagframe}.{extension}", ["hero.v2 #All 0.ase", "hero.v2 #Hit 0.ase", "hero.v2 #Run \"1\" 1.ase"]),
+        ("{innertag}/{outertag}/{tagframe01}", ["All/All/01", "Hit/All/01", "Run \"1\"/All/02"]),
+        ("{name}|{path}|{duration}", ["hero.v2.ase|C:/art/old|100", "hero.v2.ase|C:/art/old|40", "hero.v2.ase|C:/art/old|40"]),
+        ("{fullname}{layer}{group}{slice}", ["C:/art/old/hero.v2.ase", "C:/art/old/hero.v2.ase", "C:/art/old/hero.v2.ase"]),
+        // What isn't known stays, and so does a brace without the other.
+        ("ä{wat}{frames}{frame-1}{}}{frame", ["ä{wat}{frames}{frame-1}{}}{frame", "ä{wat}{frames}{frame-1}{}}{frame", "ä{wat}{frames}{frame-1}{}}{frame"]),
+        ("{frame9999999999}{Frame}", ["{frame9999999999}{Frame}", "{frame9999999999}{Frame}", "{frame9999999999}{Frame}"]),
+    ] { for i in 0u64..3u64 { assert s.frame_name(named(pattern), i) == names[i] } }
+}
+
+test "a frame without a tag and an image without a file have empty names there" {
+    let d = with_tags()
+    d.tags = [Tag { name: "Hit", from: 1u64, to: 1u64 }]
+    let s = d.sheets(Sheeting { source: .Frames }, [])?.sheets[0]
+    let how = SheetText { form: .Hash, names: "[{tag}{innertag}{outertag}{tagframe1}{tagframe}{tagframes}]" }
+    assert s.frame_name(how, 0u64) == "[{tagframes}]" && s.frame_name(how, 1u64) == "[HitHitHit10{tagframes}]"
+    assert s.frame_name(SheetText { names: "{title}{name}{extension}{fullname}{path}" }, 0u64) == "."
+    for (file, want) in [("cat", "cat||.|cat"), ("/cat.png", "cat|png|/|cat.png"), ("art\\cat.png", "cat|png|art|cat.png")] {
+        assert s.frame_name(SheetText { names: "{title}|{extension}|{path}|{name}", sprite: file.clone() }, 0u64) == want
+    }
+}
+
+test "of tags that are as long, the first one names the frame" {
+    let d = with_tags()
+    d.tags = [Tag { name: "A", from: 0u64, to: 1u64 }, Tag { name: "B", from: 1u64, to: 2u64 }]
+    let s = d.sheets(Sheeting { source: .Frames }, [])?.sheets[0]
+    assert s.frame_name(named("{innertag}{outertag}"), 1u64) == "AA" && s.frame_name(named("{innertag}{outertag}{tagframe}"), 2u64) == "BB1"
+}
+
+test "frames with the same name are noticed" {
+    let s = with_tags().sheets(Sheeting { source: .Frames }, [])?.sheets[0]
+    assert !s.repeats_names(named("{frame}")) && !s.repeats_names(named("")) && !s.repeats_names(named("{tag}"))
+    assert s.repeats_names(named("{outertag}")) && s.repeats_names(named("cat"))
+}
+
+test "names that would fill the memory are refused" {
+    let d = Document.new(128, 128)
+    let made = d.sheets(Sheeting { source: .Cells, frame_w: 1, frame_h: 1 }, [])?
+    // The most frames that a sheet can have, with twenty paths in each name.
+    assert made.sheets[0].frames.len() == MAX_FRAMES.to_u64()
+    let names = "{fullname}".repeat(20u64)
+    assert !made.names_too_long(SheetText { form: .Array, names: names.clone(), sprite: "a".repeat(819u64) })
+    for (form, want) in [(SheetForm.Array, true), (SheetForm.Hash, true), (SheetForm.Own, false)] { assert made.names_too_long(SheetText { form, names: names.clone(), sprite: "a".repeat(820u64) }) == want }
+}
+
+test "layers and cells have names and a time too" {
+    let d = blinking()
+    let _ = d.add_layer()
+    let (low, top) = (d.layers[0].id, d.layers[1].id)
+    d.rename(low, "Low")
+    d.rename(top, "Top")
+    let _ = d.show_frame(2u64)
+    let layers = d.sheets(Sheeting { source: .Layers, arrangement: .Row }, [])?.sheets[0]
+    assert layers.frame_name(named("{layer} {frame}"), 0u64) == "Low 0" && layers.frame_name(named("{layer}"), 1u64) == "Top"
+    // They're of the frame that shows.
+    let text = layers.to_text(named("{layer}"), "a.png")
+    assert text.contains("   \"Top\": {\n") && text.contains("\"duration\": 40\n") && !text.contains("\"duration\": 100") && text.contains("\"frameTags\": [\n  ],")
+    let cells = d.sheets(Sheeting { source: .Cells, frame_w: 1, frame_h: 1, arrangement: .Row }, [])?.sheets[0]
+    assert cells.to_text(named("{frame01}{tag}{tagframe}"), "a.png").contains("   \"02\": {\n    \"frame\": { \"x\": 1, \"y\": 0, \"w\": 1, \"h\": 1 },")
+}

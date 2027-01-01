@@ -45,6 +45,14 @@ test "sheets go to the files that were asked for" {
         assert play(mut s, dir, "new 8 4\nfill red\nlayer add Top\nfill blue\nsheet \"DIRa.png\" --frame 4x4\nsheet \"DIRb.png\" --frame 4x4 --mode separate --json \"DIRdata.txt\"\nsheet \"DIRc.png\" --no-json")? == ""
         for name in ["a.png", "a.json", "b_Layer_1.png", "b_Top.png", "data_Layer_1.txt", "data_Top.txt", "c.png"] { assert std.sys.Fs.exists(dir.join(name)?)? }
         for name in ["b.png", "b_Top.json", "c.json"] { assert !std.sys.Fs.exists(dir.join(name)?)? }
+        // The frames of an animation, with their times.
+        assert play(mut s, dir, "new 4 4\nfill red\nframe add\nframe time 1 30\nsheet \"DIRrun.png\" --source frames --arrangement horizontal")? == ""
+        let text = std.sys.Fs.read_text(dir.join("run.json")?)?
+        assert text.contains("\"duration\": 100,") && text.contains("\"duration\": 30,") && text.contains("\"tags\": []")
+        // And as Aseprite would write them, with the name of the file that was opened.
+        assert play(mut s, dir, "save \"DIRhero.vkpx\"\nsheet \"DIRlike.png\" --source frames --format json-hash --filename-format \"{title} {frame1}\"")? == ""
+        let like = std.sys.Fs.read_text(dir.join("like.json")?)?
+        assert like.contains("   \"hero 2\": {\n") && like.contains("\"duration\": 30\n") && like.contains("\"image\": \"like.png\",")
         assert with_ending("a.b/cat.png", "_x") == "a.b/cat_x.png"
         // Two files in one place are refused before either is written, however the place is said.
         for json in ["DIRnew.png", "DIR./NEW.PNG", "DIRnew.png. "] {

@@ -1,8 +1,6 @@
 /// The program for scripts: no window, only files and text.
 namespace bloodpix_cli
 
-const VERSION: str = "0.1.0"
-
 const HELP: str = """
 bloodpix_cli - edits bloodpix projects and images without a window
 
@@ -66,7 +64,8 @@ Pivots: top-left, top, top-right, left, center, right, bottom-left, bottom, bott
 Anchors use the same names.
 
 Sprite sheet options (sheet command):
-  --source <sprite|grid>   sprite = one frame per layer (default), grid = canvas cells
+  --source <sprite|grid|frames>  sprite = one frame per layer (default), grid = canvas cells,
+                           frames = frames of the animation, whose times and tags go to the JSON
   --frame <w>x<h>          grid frame size in pixels (default 16x16; implies --source grid)
   --origin <x>,<y>         grid frame origin (default 0,0; implies --source grid)
   --arrangement <auto|grid|horizontal|vertical>  (default auto)
@@ -82,6 +81,10 @@ Sprite sheet options (sheet command):
   --max <w>x<h>            maximum sheet size (default 4096x4096)
   --pow2 | --square | --merge-duplicates | --ignore-empty
   --json [file]            write metadata JSON (default <output>.json)
+  --format <bloodpix|json-hash|json-array>  form of the JSON; the last two are Aseprite's (default bloodpix)
+  --filename-format <text>  names of the frames in Aseprite's forms (default {frame}), with {title}, {layer}, {tag},
+                           {innertag}, {outertag}, {frame}, {tagframe}, {duration} and others filled in;
+                           {frame1} counts from 1 and {frame001} from 001
   --no-json                skip the metadata JSON
 
 Controlling an open window:
@@ -99,7 +102,7 @@ fn run(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { pix.Refused } {
     let json = n == 3u64 && args[2].lower() == "--json"
     match name {
         "--help" | "-h" => print(HELP.trim())?
-        "--version" => print("bloodpix_cli $VERSION")?
+        "--version" => print("bloodpix_cli ${pix.APP_VERSION}")?
         "info" => {
             usage(n == 2u64 || json, "bloodpix_cli info <file> [--json]")?
             let s = Session.new(true, false)

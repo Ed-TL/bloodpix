@@ -99,6 +99,8 @@ fn Session.sheet(s: Session, path: str, words: [str], from: u64) needs { std.sys
         }
         files.push((image, json))
     }
+    let how = pix.SheetText { form: order.form, names: order.names.clone(), sprite: s.facts.source.clone() ?? "" }
+    if order.writes_json && made.names_too_long(how) { fail pix.Refused { why: pix.LONG_NAMES } }
     for i in 0u64..made.sheets.len() {
         let sheet = made.sheets[i]
         let (image, json) = files[i].clone()
@@ -106,7 +108,8 @@ fn Session.sheet(s: Session, path: str, words: [str], from: u64) needs { std.sys
         write_file(image, bytes, "export")?
         s.tell("Exported $image (${sheet.image.w}x${sheet.image.h}, ${sheet.frames.len()} frames)")?
         if json == "" { continue }
-        write_file(json, std.bytes.of_str(sheet.to_json(pix.base_name(image))), "write")?
+        if order.form == .Hash && sheet.repeats_names(how) { std.sys.Stdio.eprintln("warning: Some frames have the same name, and a game would find only one of them.") }
+        write_file(json, std.bytes.of_str(sheet.to_text(how, pix.base_name(image))), "write")?
         s.tell("Wrote $json")?
     }
 }

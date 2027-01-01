@@ -1,5 +1,5 @@
 /// The language of the interface. The code has the texts in English, and the Finnish ones are found by those. The choice is kept
-/// in a settings file like vkpix's.
+/// in a settings file like vkpix's, together with the onion skin and the form of the sprite sheets' JSON.
 namespace bloodpix
 
 /// What the user has chosen. Without a choice it's Finnish if the system is.
@@ -91,7 +91,7 @@ fn App.decimal(a: App, text: str) -> str { if a.is_finnish() { text.replace(".",
 
 // ---- The settings file
 
-priv const MOST_SETTINGS: u64 = 1_000_000u64
+const MOST_SETTINGS: u64 = 1_000_000u64
 
 /// The key of a line like `key = "value"`.
 priv fn key_of(line: str) -> str {
@@ -117,48 +117,59 @@ priv fn part_at(line: str, was: str) -> str {
     "[${bare(t[1u64..end])}]"
 }
 
-/// The language that the settings say. None if they don't say any that there is.
-fn language_in(settings: str) -> Option<Language> {
-    let part = ""
+/// Where the value of a line like `key = "value"` starts and ends. In quotes it can have a `#` too.
+priv fn value_at(line: str) -> (u64, u64) {
+    let from = std.num.min(pix.find_byte(line, 61u8, 0u64) + 1u64, line.len())
+    while from < line.len() && (line.byte(from) == 32u8 || line.byte(from) == 9u8) { from += 1u64 }
+    if from == line.len() || line.byte(from) != 34u8 { return (from, pix.find_byte(line, 35u8, from)) }
+    let to = from + 1u64
+    while to < line.len() && line.byte(to) != 34u8 { to += if line.byte(to) == 92u8 { 2u64 } else { 1u64 } }
+    (from, std.num.min(to + 1u64, line.len()))
+}
+
+/// What the settings say about `key` in `part`, with its quotes but without what's said after it. None if they don't have it.
+fn setting_in(settings: str, part: str, key: str) -> Option<str> {
+    let at = ""
     for line in settings.lines() {
-        part = part_at(line, part)
-        if part != "[view]" || key_of(line) != "language" { continue }
-        for l in [Language.System, Language.English, Language.Finnish] {
-            let after = line.split("=")
-            if after.len() > 1u64 && after[1].trim().starts_with("\"${l.code()}\"") { return .Some(l) }
-        }
+        at = part_at(line, at)
+        if at != part || key_of(line) != key { continue }
+        let (from, to) = value_at(line)
+        return .Some(line[from..to].trim())
     }
     .None
 }
 
-/// The settings with another language. Everything else in them stays.
-fn with_language(settings: str, l: Language) -> str {
-    let own = "language = \"${l.code()}\""
+/// A value in the settings. `note` is for telling what it can be, if they don't have that part yet.
+struct Setting { part: str, key: str, value: str, note: str = "" }
+
+/// The settings with this value instead of the one that's there. Everything else in them stays.
+fn with_setting(settings: str, s: Setting) -> str {
+    let own = "${s.key} = ${s.value}"
     let out: Vec<str> = []
-    let part = ""
+    let at = ""
     let done = false
     for line in settings.split("\n") {
         let end = if line.ends_with("\r") { "\r" } else { "" }
-        part = part_at(line, part)
-        if !done && part == "[view]" && key_of(line) == "language" {
+        at = part_at(line, at)
+        if !done && at == s.part && key_of(line) == s.key {
             // What's said after the value stays too.
-            let note = line.split("#")
-            out.push("$own${if note.len() > 1u64 { "   #${line[note[0].len() + 1u64..line.len() - end.len()]}" } else { "" }}$end")
+            let said = pix.find_byte(line, 35u8, value_at(line).1)
+            out.push("$own${if said < line.len() { "   ${line[said..line.len() - end.len()]}" } else { "" }}$end")
             done = true
         } else { out.push(line.clone()) }
     }
     if !done {
-        let at: u64 = 0
-        while at < out.len() && part_at(out[at], "") != "[view]" { at += 1u64 }
-        if at < out.len() {
-            let end = if out[at].ends_with("\r") { "\r" } else { "" }
-            out.insert(at + 1u64, "$own$end") ?? ()
+        let place: u64 = 0
+        while place < out.len() && part_at(out[place], "") != s.part { place += 1u64 }
+        if place < out.len() {
+            let end = if out[place].ends_with("\r") { "\r" } else { "" }
+            out.insert(place + 1u64, "$own$end") ?? ()
         } else {
             if out.len() == 1u64 && out[0] == "" { out.clear() }
             while !out.is_empty() && out[out.len() - 1u64].trim() == "" { out.truncate(out.len() - 1u64) }
             if !out.is_empty() { out.push("") }
-            out.push("[view]")
-            out.push("$own   # \"system\" (the language of the system), \"en\" (English) or \"fi\" (Finnish)")
+            out.push(s.part.clone())
+            out.push("$own${s.note}")
             out.push("")
         }
     }
@@ -167,29 +178,128 @@ fn with_language(settings: str, l: Language) -> str {
     text
 }
 
+/// The language that the settings say. None if they don't say any that there is.
+fn language_in(settings: str) -> Option<Language> {
+    let said = setting_in(settings, "[view]", "language") ?? ""
+    for l in [Language.System, Language.English, Language.Finnish] { if said == "\"${l.code()}\"" { return .Some(l) } }
+    .None
+}
+
+fn with_language(settings: str, l: Language) -> str { with_setting(settings, Setting { part: "[view]", key: "language", value: "\"${l.code()}\"", note: "   # \"system\" (the language of the system), \"en\" (English) or \"fi\" (Finnish)" }) }
+
+/// The onion skin that the settings say, and whether it shows. What they don't say is as in a new window.
+fn onion_in(settings: str) -> (pix.Onion, bool) {
+    let o = pix.Onion {}
+    let read = pix.Onion {
+        before: onion_count(settings, "before", o.before), after: onion_count(settings, "after", o.after), strength: onion_count(settings, "strength", o.strength)
+        tint: onion_flag(settings, "tint", o.tint), front: onion_flag(settings, "front", o.front)
+    }
+    (read.limited(), onion_flag(settings, "show", false))
+}
+fn onion_count(settings: str, key: str, other: i64) -> i64 {
+    let text = setting_in(settings, "[onion]", key) ?? ""
+    if text == "" { other } else { tune_number(text) ?? other }
+}
+fn onion_flag(settings: str, key: str, other: bool) -> bool { match setting_in(settings, "[onion]", key) ?? "" { "true" => true, "false" => false, _ => other } }
+
+/// The settings with what's in `now` of the onion skin but wasn't in `was`.
+fn with_onion(settings: str, was: Kept, now: Kept) -> str {
+    let out = settings.clone()
+    let (o, n) = (was.onion, now.onion)
+    // A new one goes above the others.
+    for (key, old, value) in [("front", "${o.front}", "${n.front}"), ("tint", "${o.tint}", "${n.tint}"), ("strength", "${o.strength}", "${n.strength}"), ("after", "${o.after}", "${n.after}"), ("before", "${o.before}", "${n.before}"), ("show", "${was.show_onion}", "${now.show_onion}")] {
+        if value != old { out = with_setting(out, Setting { part: "[onion]", key: key.clone(), value: value.clone() }) }
+    }
+    out
+}
+
+/// The form of the sprite sheets' JSON files that the settings say, and the pattern of the frames' names in them.
+fn sheet_in(settings: str) -> (pix.SheetForm, str) {
+    let form = pix.form_called(unquoted(setting_in(settings, "[sheet]", "json") ?? "") ?? "") ?? .Own
+    let names = unquoted(setting_in(settings, "[sheet]", "names") ?? "") ?? ""
+    (form, if names != "" && is_pattern(names) { names } else { pix.PLAIN_NAMES.clone() })
+}
+
+/// The text of a value in quotes, as `pix.quoted` writes it. None if it's something else.
+fn unquoted(value: str) -> Option<str> {
+    if value.len() < 2u64 || value.byte(0u64) != 34u8 { return .None }
+    let out: Vec<u8> = []
+    let i: u64 = 1
+    while i < value.len() && value.byte(i) != 34u8 {
+        if value.byte(i) == 92u8 {
+            i += 1u64
+            // A name has no others.
+            if i == value.len() || (value.byte(i) != 34u8 && value.byte(i) != 92u8) { return .None }
+        }
+        out.push(value.byte(i))
+        i += 1u64
+    }
+    if i + 1u64 == value.len() { .Some(std.text.from_utf8_lossy(out)) } else { .None }
+}
+
+/// Whether `text` can be the pattern of the frames' names: one line that isn't too long.
+fn is_pattern(text: str) -> bool {
+    for i in 0u64..text.len() { if text.byte(i) < 32u8 || text.byte(i) == 127u8 { return false } }
+    text.len() <= pix.MOST_PATTERN
+}
+
+/// The settings with the form and the names in `now` that weren't so in `was`.
+fn with_sheet(settings: str, was: Kept, now: Kept) -> str {
+    let out = settings.clone()
+    if now.names != was.names { out = with_setting(out, Setting { part: "[sheet]", key: "names", value: pix.quoted(now.names) }) }
+    if now.form != was.form { out = with_setting(out, Setting { part: "[sheet]", key: "json", value: "\"${now.form.word()}\"" }) }
+    out
+}
+
+/// What the settings file keeps of a window.
+@derive(Eq, Show)
+pub struct Kept { language: Language = .System, onion: pix.Onion = pix.Onion {}, show_onion: bool = false, form: pix.SheetForm = .Own, names: str = pix.PLAIN_NAMES }
+
 /// The settings on the disk. Empty if there are none yet, and nothing if they can't be read.
 fn read_settings(path: str) -> Option<str> needs { std.sys.Fs } {
     let bytes = try { std.sys.Fs.read_regular_bounded(path, MOST_SETTINGS)? } catch { e => return if e.kind is .NotFound { .Some("") } else { .None } }
     try { Option<str>.Some(bytes.to_str()?) } catch { _ => .None }
 }
 
-/// Takes the language from the settings in `path`, which is where the choice is kept from now on.
+/// Takes what's kept from the settings in `path`, which is where it goes from now on.
 fn App.load_settings(mut a: App, path: str) needs { std.sys.Fs } {
     a.settings_path = path.clone()
-    a.set_language(language_in(read_settings(path) ?? "") ?? .System)
+    let text = read_settings(path) ?? ""
+    a.set_language(language_in(text) ?? .System)
+    let (onion, shows) = onion_in(text)
+    a.onion = onion
+    a.show_onion = shows
+    let (form, names) = sheet_in(text)
+    a.sheet_form = form
+    a.sheet_names = names
+    a.kept = a.to_keep()
+    a.tried = a.to_keep()
 }
 
-/// Writes the choice of language. Another window can have changed the rest, so the file is read again first.
+fn App.to_keep(a: App) -> Kept { Kept { language: a.language, onion: a.onion, show_onion: a.show_onion, form: a.sheet_form, names: a.sheet_names.clone() } }
+
+/// Whether something was chosen that isn't in the settings yet. The card where it's chosen has to close first.
+fn App.has_choices(a: App) -> bool {
+    if a.settings_path == "" || ((a.dialog is .Onion || a.sheet.open) && !a.quit) { return false }
+    let now = a.to_keep()
+    now != a.kept && now != a.tried
+}
+
+/// Writes what was chosen here. Another window can have changed the rest, so the file is read again first. If it can't be written,
+/// that's told once, and it's written together with the next choice.
 fn App.save_settings(mut a: App) needs { std.sys.Fs } {
-    if a.settings_path == "" { return }
+    let (was_kept, now_kept) = (a.kept.clone(), a.to_keep())
+    a.tried = now_kept.clone()
     let done = false
     if read_settings(a.settings_path) is .Some(was) {
-        let now = with_language(was, a.language)
-        done = now == was || (try {
+        let now = if now_kept.language == was_kept.language { was.clone() } else { with_language(was, a.language) }
+        now = with_sheet(with_onion(now, was_kept, now_kept), was_kept, now_kept)
+        // What's too long couldn't be read again.
+        done = now == was || (now.len() <= MOST_SETTINGS && try {
             std.sys.Fs.make_dir_all(pix.folder(a.settings_path))?
             std.sys.Fs.write_durable(a.settings_path, std.bytes.of_str(now), .Stable)?
             true
         } catch { _ => false })
     }
-    if !done { a.say(a.tr("The settings can't be saved."), true) }
+    if done { a.kept = now_kept } else { a.say(a.tr("The settings can't be saved."), true) }
 }

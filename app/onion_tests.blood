@@ -139,3 +139,76 @@ test "another image of the same size has nothing of the one that was open before
     send(mut b, .ToggleOnion)
     assert b.draw_scene(600, 400) && a.canvas.bytes == b.canvas.bytes
 }
+
+test "the settings file tells the onion skin" {
+    let plain = pix.Onion {}
+    let all = pix.Onion { before: 3, after: 0, strength: 80, tint: false, front: true }
+    for (text, want) in [
+        ("", (plain, false)),
+        ("[onion]\nshow = true\nbefore = 3\nafter = 0\nstrength = 80\ntint = false\nfront = true\n", (all, true)),
+        ("[onion]\r\n  before=3  # mine\r\n\r\n[view]\r\nafter = 4\r\n", (pix.Onion { before: 3, ..plain }, false)),
+        // What can't be is as near to it as possible, or as in a new window.
+        ("[onion]\nbefore = 99999999999999999999\nafter = -2\nstrength = 1\nshow = yes\ntint = \"false\"\n", (pix.Onion { before: pix.MOST_GHOSTS, after: 0, strength: 10 }, false)),
+        ("[onion]\nbefore =\nafter = 1.5\nstrength = lots\nfront\n", (plain, false)),
+    ] { assert onion_in(text) == want }
+    let (none, every) = (Kept {}, Kept { onion: all, show_onion: true })
+    assert with_onion("", none, every) == "[onion]\nshow = true\nbefore = 3\nafter = 0\nstrength = 80\ntint = false\nfront = true\n"
+    let was = "[onion] # mine\r\nbefore = 1 # one\r\n\r\n[view]\r\nlanguage = \"fi\"\r\n"
+    let now = with_onion(was, none, every)
+    assert onion_in(now) == (all, true) && language_in(now) == .Some(.Finnish) && now.contains("before = 3   # one\r\n") && with_onion(now, none, every) == now
+    // Only what was changed is written.
+    assert with_onion(was, every, Kept { onion: pix.Onion { strength: 30, ..all }, show_onion: true }) == "[onion] # mine\r\nstrength = 30\r\nbefore = 1 # one\r\n\r\n[view]\r\nlanguage = \"fi\"\r\n"
+}
+
+test "the onion skin is as it was left when the program starts again" {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
+        defer dir.close_quiet()
+        let path = "${dir.path()}/settings.toml"
+        let (a, b) = (animated(1u64, 3u64), animated(1u64, 3u64))
+        a.load_settings(path)
+        b.load_settings(path)
+        send(mut a, .OpenOnion)
+        send(mut a, .SetOnion { how: pix.Onion { before: 4, tint: false }, done: true })
+        // Nothing is written for as long as the card is open, unless the program quits.
+        assert !a.has_choices()
+        a.quit = true
+        assert a.has_choices()
+        a.quit = false
+        send(mut a, .OnionDone { show: true })
+        assert a.has_choices()
+        a.save_settings()
+        assert !a.has_choices() && a.notice is .None
+        // Another window changes only what was chosen there.
+        send(mut b, .SetLanguage { language: .Finnish })
+        b.save_settings()
+        let c = animated(1u64, 3u64)
+        c.load_settings(path)
+        assert c.onion == (pix.Onion { before: 4, tint: false }) && c.show_onion && c.language == .Finnish && !c.has_choices()
+        // What another window has chosen since then stays.
+        send(mut b, .SetLanguage { language: .English })
+        b.save_settings()
+        b.onion.strength = 20
+        b.save_settings()
+        send(mut c, .ToggleOnion)
+        assert c.has_choices() && c.onion.strength == 50
+        c.save_settings()
+        a.load_settings(path)
+        assert !a.show_onion && a.onion == (pix.Onion { before: 4, strength: 20, tint: false }) && a.language == .English
+        // A file that would become too long to be read again stays as it is, and that's told.
+        let long: Vec<u8> = [35u8]
+        while long.len() < MOST_SETTINGS { long.push(120u8) }
+        std.sys.Fs.write_atomic(path, long)?
+        send(mut a, .ToggleOnion)
+        a.save_settings()
+        assert a.notice is .Some(n) && n.bad && std.sys.Fs.read_regular_bounded(path, MOST_SETTINGS + 9u64)? == long
+        // It isn't tried over and over, but it goes there with the next choice.
+        assert !a.has_choices() && a.show_onion
+        std.sys.Fs.write_atomic(path, std.bytes.of_str("# short\n"))?
+        send(mut a, .SetLanguage { language: .Finnish })
+        assert a.has_choices()
+        a.save_settings()
+        let text = std.sys.Fs.read_text(path)?
+        assert !a.has_choices() && onion_in(text).1 && language_in(text) == .Some(.Finnish)
+    }
+}

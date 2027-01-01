@@ -18,7 +18,7 @@ fn App.do_pending(mut a: App) -> bool needs { native.Dialogs, native.Clipboard, 
     let asked = a.asking
     let done = std.mem.replace(mut a.share, false)
     if done { a.share_clip() }
-    if std.mem.replace(mut a.unsaved_settings, false) {
+    if a.has_choices() {
         a.save_settings()
         done = true
     }

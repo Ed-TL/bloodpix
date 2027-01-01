@@ -1,0 +1,175 @@
+/// The choice of the sheets' JSON in the card, and how it's kept.
+namespace bloodpix
+
+const ASEPRITE_NAMES: str = "{title} #{tag} {frame}.{extension}"
+
+/// Pastes `text` over what's in the field of the names.
+fn put_names(mut a: App, text: str) {
+    a.names_field.select_all()
+    let operation = if text == "" { ui.FieldOperation.Backspace } else { ui.FieldOperation.Paste }
+    send(mut a, .EditNames { change: ui.FieldChange { operation, selection: a.names_field.selection, text: text.clone() } })
+}
+
+test "the settings file tells the form of the JSON and the names of the frames" {
+    for (text, form, names) in [
+        ("", pix.SheetForm.Own, pix.PLAIN_NAMES.clone()),
+        ("[sheet]\njson = \"json-hash\"\nnames = \"{title} #{tag} {frame}.{extension}\"\n", .Hash, ASEPRITE_NAMES.clone()),
+        ("[sheet]\r\njson=\"json-array\"   # a \"list\"\r\nnames =\"a = \\\"b\\\" \\\\ # ä\" # mine\r\n", .Array, "a = \"b\" \\ # ä"),
+        // What can't be is as in a new window.
+        ("[sheet]\njson = json-hash\nnames = {frame1}\n", .Own, pix.PLAIN_NAMES.clone()),
+        ("[sheet]\njson = \"wat\"\nnames = \"\"\n", .Own, pix.PLAIN_NAMES.clone()),
+        ("[sheet]\njson =\nnames = \"{frame1}\n", .Own, pix.PLAIN_NAMES.clone()),
+        ("[sheet]\njson\nnames = \"a\\", .Own, pix.PLAIN_NAMES.clone()),
+        ("[sheet]\nnames = \"a\\nb\"\n", .Own, pix.PLAIN_NAMES.clone()),
+        ("[sheet]\nnames = \"a\tb\"\n", .Own, pix.PLAIN_NAMES.clone()),
+        ("[sheet]\nnames = \"${"a".repeat(pix.MOST_PATTERN + 1u64)}\"\n", .Own, pix.PLAIN_NAMES.clone()),
+        ("[sheet]\nnames = \"${"a".repeat(pix.MOST_PATTERN)}\"\n", .Own, "a".repeat(pix.MOST_PATTERN)),
+    ] { assert sheet_in(text) == (form, names.clone()) }
+    // Tabs are as good as spaces around the value.
+    let tabs = "[sheet]\nnames\t=\t\"hero #{frame}\"\t# mine\n"
+    assert sheet_in(tabs).1 == "hero #{frame}" && with_sheet(tabs, Kept {}, Kept { names: "a" }) == "[sheet]\nnames = \"a\"   # mine\n"
+    let (none, every) = (Kept {}, Kept { form: .Hash, names: ASEPRITE_NAMES.clone() })
+    assert with_sheet("", none, every) == "[sheet]\njson = \"json-hash\"\nnames = \"$ASEPRITE_NAMES\"\n"
+    // What's said after the values stays, and a `#` in the quotes doesn't start it.
+    let was = "[sheet]\r\nnames = \"#1 {frame}\" # a \"#\" too\r\njson = \"bloodpix\"#one\r\n"
+    let now = with_sheet(was, none, every)
+    assert now == "[sheet]\r\nnames = \"$ASEPRITE_NAMES\"   # a \"#\" too\r\njson = \"json-hash\"   #one\r\n" && sheet_in(now) == (.Hash, ASEPRITE_NAMES.clone()) && with_sheet(now, none, every) == now
+    // Only what was changed is written.
+    assert with_sheet(was, every, Kept { form: .Hash, names: "a\"\\" }) == "[sheet]\r\nnames = \"a\\\"\\\\\"   # a \"#\" too\r\njson = \"bloodpix\"#one\r\n"
+}
+
+test "the form of the JSON and the names are as they were left when the program starts again" {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
+        defer dir.close_quiet()
+        let path = "${dir.path()}/settings.toml"
+        let a = animated(1u64, 3u64)
+        a.load_settings(path)
+        send(mut a, .OpenSheet)
+        send(mut a, .SetSheetForm { form: .Hash })
+        put_names(mut a, "{title} #{frame1}")
+        // Nothing is written for as long as the card is open, unless the program quits.
+        assert a.sheet_names == "{title} #{frame1}" && !a.has_choices()
+        a.quit = true
+        assert a.has_choices()
+        a.quit = false
+        send(mut a, .CloseDialog)
+        assert a.has_choices()
+        a.save_settings()
+        assert !a.has_choices() && a.notice is .None
+        let b = animated(1u64, 3u64)
+        b.load_settings(path)
+        assert b.sheet_form == .Hash && b.sheet_names == "{title} #{frame1}" && !b.has_choices()
+        send(mut b, .OpenSheet)
+        assert b.names_field.value == "{title} #{frame1}" && b.sheet.first_name == " #1"
+    }
+}
+
+test "the file has the form and the names that were chosen" {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, native.Dialogs, FakeClipboard } {
+        let dir = std.r#test.TempDir.with_prefix("bloodpix_test")?
+        defer dir.close_quiet()
+        let a = animated(1u64, 3u64)
+        a.import_path = .Some(dir.join("hero.ase")?)
+        a.sheet_names = "{title} {frame1}"
+        send(mut a, .OpenSheet)
+        send(mut a, .SetSheetForm { form: .Hash })
+        let want = a.sheet.made.sheets[0].to_text(pix.SheetText { form: .Hash, names: "{title} {frame1}", sprite: "hero.ase" }, "run.png")
+        a.write_sheets(dir.join("run.png")?)
+        assert read_text(dir.join("run.json")?) == want && want.contains("   \"hero 3\": {\n") && want.contains("\"image\": \"run.png\",")
+        // Names that are too long are told, and nothing is written.
+        send(mut a, .OpenSheet)
+        let long = pix.Sheeting { source: .Cells, ..a.sheeting }
+        a.show(pix.Document.new(128, 128), .None)
+        a.tiles = pix.TileGrid { w: 1, h: 1 }
+        send(mut a, .OpenSheet)
+        send(mut a, .SetSheeting { how: long })
+        put_names(mut a, "{fullname}".repeat(20u64))
+        a.import_path = .Some("a".repeat(820u64))
+        a.write_sheets(dir.join("long.png")?)
+        assert a.notice is .Some(n) && n.bad && n.text == "The sprite sheet wasn't exported. The names of the frames are too long." && a.sheet.open && !on_disk(dir.join("long.png")?)
+        put_names(mut a, "{title} {frame1}")
+        send(mut a, .CloseDialog)
+        // The project that was saved since then comes before the file it was made from.
+        a.path = .Some(dir.join("knight.vkpx")?)
+        send(mut a, .OpenSheet)
+        assert a.sheet.first_name == "knight 1"
+    }
+}
+
+test "the card tells what the first frame is called, and when a name is there twice" {
+    let a = animated(2u64, 3u64)
+    a.doc.tags = [pix.Tag { name: "Run", from: 0u64, to: 1u64 }]
+    send(mut a, .OpenSheet)
+    assert a.sheet.first_name == ""
+    send(mut a, .SetSheetForm { form: .Hash })
+    assert a.sheet.first_name == "0" && !a.sheet.same_names && a.names_note().starts_with("The first one is 0. These are filled in: {title}, ")
+    put_names(mut a, "{tag}{}")
+    assert a.sheet.first_name == "Run{}" && a.sheet.same_names && a.names_note().starts_with("The first one is Run{}. ")
+    // A list can have the same name many times.
+    send(mut a, .SetSheetForm { form: .Array })
+    assert !a.sheet.same_names && a.sheet.first_name == "Run{}"
+    send(mut a, .SetSheetForm { form: .Hash })
+    assert a.sheet.same_names
+    // The layers have other names, and each of their sheets its own.
+    put_names(mut a, "{layer} {frame}")
+    send(mut a, .SetSheeting { how: pix.Sheeting { source: .Frames, separate: true, ..a.sheeting } })
+    assert a.sheet.first_name == "${a.doc.layers[0].name} 0" && !a.sheet.same_names
+    send(mut a, .TurnSheet { by: 1 })
+    assert a.sheet.first_name == "${a.doc.layers[1].name} 0"
+    // Nothing means the names of a new window, and too long a pattern or another line isn't taken.
+    put_names(mut a, "")
+    assert a.names_field.value == "" && a.sheet_names == pix.PLAIN_NAMES && a.sheet.first_name == "0"
+    put_names(mut a, "a".repeat(pix.MOST_PATTERN + 1u64))
+    assert a.names_field.value == "" && a.sheet_names == pix.PLAIN_NAMES
+}
+
+test "the names are typed in the card, with any letters" {
+    for finnish in [false, true] {
+        let a = animated(1u64, 3u64)
+        if finnish { a = in_finnish(move a) }
+        let scene = ui.Scene.open<Msg>(2048u64, 1280.0, 1400.0)
+        let sh = ui.FakeShell {}
+        wait(mut scene, mut a, mut sh, 1u64)
+        ui.dispatch_with(mut scene, mut a, .OpenSheet, paint, act)
+        wait(mut scene, mut a, mut sh, 2u64)
+        let (own, like, field) = (sheet_part("form").child("choices").index(0u64).child("hit"), sheet_part("form").child("choices").index(1u64).child("hit"), sheet_part("names").child("value"))
+        assert scene.rect_of(own) is .Some(_) && scene.rect_of(field) is .None
+        click(mut scene, mut a, mut sh, like)
+        assert a.sheet_form == .Hash && scene.focused() == card_id("sheet").child("buttons").child("apply")
+        click(mut scene, mut a, mut sh, field)
+        assert scene.focused() == field
+        scene.input_with(mut a, .Key { key: .Char { ch: 97u32 }, mods: ui.Mods { cmd: true } }, paint, act)
+        let view = a.view
+        type_in(mut scene, mut a, mut sh, "b 0+-1=#{frame1}")
+        assert a.sheet_names == "b 0+-1=#{frame1}" && a.names_field.value == a.sheet_names && a.sheet.first_name == "b 0+-1=#1" && a.view == view && !a.space
+        click(mut scene, mut a, mut sh, sheet_part("list").child("action"))
+        assert a.sheet_form == .Array && scene.rect_of(field) is .Some(_)
+        // The warning leaves the rest of what's told where it is.
+        let (twice, note) = (sheet_part("names").child("twice"), sheet_part("names").child("note"))
+        assert scene.rect_of(twice) is .None && scene.rect_of(note) is .Some(_)
+        ui.dispatch_with(mut scene, mut a, .SetSheetForm { form: .Hash }, paint, act)
+        put_names(mut a, "b")
+        wait(mut scene, mut a, mut sh, 3u64)
+        assert a.sheet.same_names && scene.rect_of(twice) is .Some(_) && scene.rect_of(note) is .Some(_)
+        ui.dispatch_with(mut scene, mut a, .SetSheetForm { form: .Array }, paint, act)
+        wait(mut scene, mut a, mut sh, 4u64)
+        // The list stays when the form that's on is chosen again.
+        click(mut scene, mut a, mut sh, like)
+        assert a.sheet_form == .Array
+        click(mut scene, mut a, mut sh, sheet_part("list").child("action"))
+        assert a.sheet_form == .Hash
+        // Enter exports from this field too.
+        click(mut scene, mut a, mut sh, field)
+        scene.input_with(mut a, .Key { key: .Enter }, paint, act)
+        assert a.job is .Some(.ExportSheet)
+        a.job = .None
+        click(mut scene, mut a, mut sh, own)
+        assert a.sheet_form == .Own && scene.rect_of(field) is .None
+        // Without a JSON file it has no form.
+        ui.dispatch_with(mut scene, mut a, .SetSheetJson { on: false }, paint, act)
+        wait(mut scene, mut a, mut sh, 5u64)
+        assert scene.rect_of(own) is .None
+        scene.close()
+    }
+}
